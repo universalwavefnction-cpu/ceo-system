@@ -137,7 +137,7 @@ class Agents(AgentsCase):
         lag = (datetime.now(timezone.utc) - started).total_seconds() - row["elapsed"]
         self.assertLess(abs(lag), 5)
         self.assertEqual(row["sentence"],
-                         f"worker on order 91 visible, {row['elapsed']} s, model: Third line.")
+                         f"building `orders/091-visible.md`, {row['elapsed']} s, model: Third line.")
         status = json.loads(self.ceo_in(self.repo, "status", "--json"))
         self.assertEqual([(one["slug"], one["state"]) for one in status["rows"]],
                          [("091-visible", "in progress")])
@@ -179,9 +179,9 @@ class Agents(AgentsCase):
         lines = status.read_text().splitlines()
         at = lines.index("## Running now")
         self.assertEqual([line.split(":")[0] for line in lines[1:at - 1]],
-                         ["Last tick", "Health", "Free", "Orders", "Sweep"])
+                         ["Last tick", "Health", "Free", "Orders", "Job"])
         self.assertEqual((lines[0], lines[at - 1]), ("# Status", ""))
-        self.assertRegex(lines[at + 1], r"^- worker on order 93 ticked, \d+ s, model: Third line\.$")
+        self.assertRegex(lines[at + 1], r"^- building `orders/093-ticked\.md`, \d+ s, model: Third line\.$")
         self.assertEqual(lines[at + 2:], ["", "## In progress", "- something"])
         self.release.touch()
         self.wait_for((self.run_dir("093-ticked") / "result.json").exists, "the run ended")
@@ -201,7 +201,7 @@ class Agents(AgentsCase):
         rows = self.until(lambda rows: rows and rows[0]["phase"] == "model", "the reviewer's model runs")
         self.assertEqual([(row["role"], row["order"], row["pid"]) for row in rows],
                          [("reviewer", "orders/094-merge.md", review.pid)])
-        self.assertRegex(rows[0]["sentence"], r"^reviewer on order 94 merge, \d+ s, model$")  # no line yet
+        self.assertRegex(rows[0]["sentence"], r"^judging `orders/094-merge\.md`, \d+ s, model$")  # no line yet
         self.release.touch()  # it answers nothing, so its review is made again, by one that finds nothing
         review.communicate(timeout=120)
         clean = self.ceo("review", "orders/094-merge.md", "--reviewer", self.model("clean"))
@@ -224,7 +224,7 @@ class Agents(AgentsCase):
         rows = self.said(1)
         self.assertIn(b"\nFAILED (errors=1)\n", (self.run_dir("097-tools") / "worker.log").read_bytes())
         self.assertEqual([(row["phase"], row["line"]) for row in rows], [("model", "")])
-        self.assertRegex(rows[0]["sentence"], r"^worker on order 97 tools, \d+ s, model$")
+        self.assertRegex(rows[0]["sentence"], r"^building `orders/097-tools\.md`, \d+ s, model$")
         run.communicate(timeout=120)
 
     def test_text_that_ends_in_json_printed_pretty_shows_the_last_line_of_prose_before_it(self):

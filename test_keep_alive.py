@@ -4,6 +4,7 @@ replaced: by the stub of test_door, and by a fake claude first on PATH that keep
 import json
 import os
 import plistlib
+import re
 import shutil
 import signal
 import subprocess
@@ -358,7 +359,8 @@ class Login(KeepAliveCase):
         self.kept.with_name("kept.jsonl.down").write_text(API_ERROR, encoding="utf-8")
         said = self.tick()  # no --worker: every pass probes the default claude
         self.assertIn("ceo: started the run of orders/202-stub.md\n", said)
-        self.assertIn("LOGIN FAILED", said)
+        self.assertIn("Login spent, so nothing new starts with claude-auto -p --permission-mode bypassPermissions "
+                      f"--output-format stream-json --verbose: {LIMIT}.", said)
         self.assertIn("ceo: started the door\n", said)
         self.assertNotIn("204-claude", said)
         self.wait_for(lambda: self.ended("202-stub", "run", lambda r: r["state"] == "done"),
@@ -367,7 +369,7 @@ class Login(KeepAliveCase):
         self.assertEqual(self.git("--git-dir", str(self.origin), "show", "main:201-ready.txt"),
                          "201-ready.txt")
         self.assertFalse(self.run_dir("204-claude").exists())
-        self.assertRegex(self.health()[0], HEALTH + "LOGIN FAILED, 0 retries today$")
+        self.assertRegex(self.health()[0], HEALTH + re.escape(f"Login spent: {LIMIT}, 0 retries today") + "$")
         self.assertEqual([call["stdin"].encode() for call in self.given()], [PROBE])
 
     def test_a_second_cli_whose_login_answers_starts_while_another_fails(self):
@@ -382,7 +384,7 @@ class Login(KeepAliveCase):
         self.file_named("203-auto", "auto")
         self.kept.with_name("kept.jsonl.down").write_text(API_ERROR, encoding="utf-8")
         said = self.tick("--worker", "claude -p")  # the default is claude-auto now
-        self.assertIn("LOGIN FAILED", said)
+        self.assertIn(f"Login spent, so nothing new starts with claude -p: {LIMIT}.", said)
         self.assertIn("ceo: started the run of orders/203-auto.md\n", said)
         self.wait_for(lambda: self.ended("203-auto", "run", lambda r: r["state"] == "done"),
                       "the second CLI built while claude's login failed")
@@ -394,7 +396,7 @@ class Login(KeepAliveCase):
         calls = [json.loads(line) for line in self.kept.with_name("kept.jsonl.b").read_text().splitlines()]
         self.assertEqual([call["stdin"].encode() == PROBE for call in calls], [True, False])
         self.assertEqual(calls[0]["argv"][1:], ["-p", "--setting-sources", "project"])
-        self.assertRegex(self.health()[0], HEALTH + "LOGIN FAILED, 0 retries today$")
+        self.assertRegex(self.health()[0], HEALTH + re.escape(f"Login spent: {LIMIT}, 0 retries today") + "$")
 
     def test_a_hold_on_every_start_written_by_hand_holds_the_door_too(self):
         with open(self.repo / "ceo.toml", "a") as conf:
@@ -424,9 +426,9 @@ class Login(KeepAliveCase):
         down = self.kept.with_name("kept.jsonl.down")
         down.write_text(API_ERROR, encoding="utf-8")  # the probe meets the weekly limit
         work = ("--worker", self.model("build"), "--reviewer", "claude -p")
-        said = f"ceo: LOGIN FAILED, so nothing new starts with claude -p: it did not answer: {LIMIT}.\n"
+        said = f"ceo: Login spent, so nothing new starts with claude -p: {LIMIT}.\n"
         self.assertEqual(self.tick(*work), said + "ceo: started the run of orders/085-waits.md\n")
-        self.assertRegex(self.health()[0], HEALTH + "LOGIN FAILED, 0 retries today$")
+        self.assertRegex(self.health()[0], HEALTH + re.escape(f"Login spent: {LIMIT}, 0 retries today") + "$")
         events = [json.loads(line) for line in
                   (self.repo / ".ceo" / "events.jsonl").read_text().splitlines()]
         self.assertEqual([(found["event"], found["slug"], found["sentence"]) for found in events
@@ -461,12 +463,12 @@ class Login(KeepAliveCase):
         down = self.kept.with_name("kept.jsonl.down")
         down.write_text(API_ERROR, encoding="utf-8")  # the worker's claude meets the weekly limit
         work = ("--worker", "claude -p")  # no order: a pass that starts nothing
-        said = f"ceo: LOGIN FAILED, so nothing new starts with claude -p: it did not answer: {LIMIT}.\n"
+        said = f"ceo: Login spent, so nothing new starts with claude -p: {LIMIT}.\n"
         self.assertEqual(self.tick(*work), said)
-        self.assertRegex(self.health()[0], HEALTH + "LOGIN FAILED, 0 retries today$")
+        self.assertRegex(self.health()[0], HEALTH + re.escape(f"Login spent: {LIMIT}, 0 retries today") + "$")
         self.assertEqual([call["stdin"].encode() for call in self.given()], [PROBE])
         self.assertEqual(self.tick(*work), "", "a probe younger than ten minutes was made again")
-        self.assertRegex(self.health()[0], HEALTH + "LOGIN FAILED, 0 retries today$")
+        self.assertRegex(self.health()[0], HEALTH + re.escape(f"Login spent: {LIMIT}, 0 retries today") + "$")
         login = self.repo / ".ceo" / "login.json"
         login.write_text(json.dumps({model: [when - 600, why] for model, (when, why)
                                      in json.loads(login.read_text()).items()}))
@@ -525,7 +527,8 @@ class Clean(KeepAliveCase):
             self.assertEqual(call["argv"][1:], ["-p", "--setting-sources", "project"])
             self.assertEqual(set(routing) & set(call["env"]), set(), "the owner's routing reached a model")
         # A kept variable reaches the model; another CLI gets the isolation named.
-        (self.repo / "ceo.toml").write_text('ram_floor_gb = 0\nkeep_env = "ANTHROPIC_BASE_URL"\n\n[isolation]\n'
+        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\n'
+                                            'keep_env = "ANTHROPIC_BASE_URL"\n\n[isolation]\n'
                                             'othercli = "--only-here --and-this"\n')
         self.commit_order("087-other.md", order_text("test -f 087-other.txt"))
         run = self.ceo("run", "orders/087-other.md", "--worker", "othercli", env=env)

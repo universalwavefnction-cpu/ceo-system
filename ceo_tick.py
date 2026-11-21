@@ -1,12 +1,13 @@
 from ceo_release import *  # The tick: one pass over orders, answers, stalls and the night; the loop; the daily sweep.
 import ceo_decisions  # loaded with the tick's own image: its dispatcher stays if its source changes later
-from tools import score  # `ceo.py score`, and the tick's weekly record of the first-review pass rate
+from tools import score, week  # `ceo.py score` and `week`, and the tick's weekly records: the pass rate, the report
 # The macOS hold: no idle sleep (-i) or sleep on mains power (-s), until this pid ends (-w).
 HOLD = ("caffeinate", "-i", "-s", "-w")
 WAITING = "## Waiting for your word"
 RUNNING = "## Running now"
-NO_CEO = "- `ceo.toml` names no `ceo` command: no stalled order is decided until it names one"
+NO_CEO = "- `ceo.toml` names no `ceo` command: no held order is decided until it names one"
 IDLE = re.compile(r"- an intent is open \(`intents/.*`\) and nothing has run since \S+$")  # each pass's own: an idle intent
+UNMAPPED = re.compile(r"- `intents/.*` is open and draws no (?:map|plan): .*$")  # each pass's own: an intent with no map
 
 def footprint(path, fresh=float("inf")):
     """(newest change, bytes on disk) of path and all in it, links not followed, until one at fresh."""
@@ -104,7 +105,7 @@ def sweep(repo, dry=False, tight=False):
     for name in branches:
         if dry or git("branch", "-D", name, cwd=repo).returncode == 0:
             print(f"ceo: {verb} the branch {name}", flush=True)
-    line = (("the sweep would free" if dry else f"Sweep: {now()}, freed") + f" {freed / GB:.2f} GB"
+    line = (("the sweep would free" if dry else f"Job: the clean-up at {now()}, freed") + f" {freed / GB:.2f} GB"
             + (f"; kept, with uncommitted changes: {', '.join(kept)}" if kept else ""))
     if not dry: stamp(repo, sweep=line)
     return line
@@ -196,6 +197,7 @@ def tick_pass(repo, args, children):
     # After the pull and before filed orders start, so a run started next has the page; an origin unread waits.
     seed_lessons(repo, main_ref := "refs/remotes/origin/main" if fetched else None if remote else "refs/heads/main")
     score.weekly(repo, main_ref)  # last week's first-review pass rate, once, on a main that keeps results/
+    week.weekly(repo, main_ref, children, args.worker)  # the kernel's own Sunday report, built by a child, then recorded
     bug_moves(repo)  # after the pull, so an order it files is in the folder, and before filed orders start
     chute(repo)  # and each finished run's lessons on the kernel, to the owner's inbox and the bug door
     join_moves(repo, cache)  # and the join round of each conflict the door met
@@ -219,7 +221,7 @@ def tick_pass(repo, args, children):
     shown = list(attention_lines(repo))
     retries = sum(when[:10] == started[:10] for name in RECORD.values() for path in (ceo / "runs").glob(f"*/{name}")
                   for when in read_json(path).get("retries", ()))
-    login = "login ok" if healthy(repo) else "LOGIN FAILED"
+    login = login_health(repo)
     asks = [line for path in waiting_rows(repo) for line in choices(path)]
     running = [f"- {row['sentence']}" for row in agents(repo)]
     snapshot = plan_snapshot(repo, source, cache)
@@ -285,16 +287,18 @@ def tick(args):
             try:
                 spell = idle_spell(repo, snapshot := watch_stalls(repo), time.time())
                 stamp(repo, ["- " + spell["said"]] if spell else [], anew=IDLE)  # once while it lasts, gone after
+                stamp(repo, ["- " + line for _, line in unmapped(repo)], anew=UNMAPPED)  # whatever runs or waits
                 pending = (any((repo / ".ceo/stalls").glob("*.json")) or any(not path.with_name("applied.json").exists()
                            for path in (repo / ".ceo/decisions").glob("*/stall.json"))) or spell
                 # An empty ceo command decides nothing: said once, in the log and STATUS.md, until ceo.toml names one.
                 status, empty = repo / "STATUS.md", ceo_decisions.unnamed(repo)
-                said = status.is_file() and NO_CEO in status.read_text(encoding="utf-8").splitlines()
+                lines = status.read_text(encoding="utf-8").splitlines() if status.is_file() else []
+                said = NO_CEO in lines
                 if empty and not said:
                     with open(repo / ".ceo" / "tick.log", "ab") as log:
                         mark(log, "ceo.toml names no ceo command: no stalled order is decided until it names one")
                     stamp(repo, [NO_CEO])
-                elif said and not empty:
+                elif (said or older(NO_CEO) in lines) and not empty:
                     stamp(repo, remove=[NO_CEO])
                 if pending and not empty:
                     ceo_decisions.dispatch(repo, args.timeout, children, spell)

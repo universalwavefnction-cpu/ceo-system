@@ -125,7 +125,7 @@ class Origin(TickCase):
                       "the review ended, and its attention was noted")
         said += self.tick(*work) + self.tick(*work)  # a review that restarts every pass shows in these
         self.assertEqual(self.read(self.slug, "review.json")["verdict"], "survives")
-        section = self.status().split("## Needs attention\n", 1)[1].split("\n\n", 1)[0]
+        section = self.status().split("## Held\n", 1)[1].split("\n\n", 1)[0]
         return said, [line for line in section.splitlines() if line.startswith("- ")]
 
     def test_an_origin_gh_cannot_name_is_told_once_and_its_review_starts_once(self):
@@ -241,7 +241,7 @@ class Origin(TickCase):
                                                        for lock in decisions.glob(f"*/{name}")), "the stall's CEO ended", 120)
         self.idle_tick()
         self.assertEqual(json.loads((self.repo / ".ceo" / "stalls" / f"{self.slug}.json").read_text())["state"], "ready")
-        self.assertIn(f"- `{self.slug}` stalled since ", self.status())
+        self.assertIn(f"- `{self.slug}` held since ", self.status())
 
     def test_every_night_row_leaves_on_the_next_pass_with_its_bells_and_each_draft_stays_pushed_or_not(self):
         (self.repo / ".ceo").mkdir(exist_ok=True)

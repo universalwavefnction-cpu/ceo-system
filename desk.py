@@ -54,7 +54,7 @@ def situation(repo, slug, order, result, review, meta, remote):
     if result.get("mocks"):
         return "finished", f"mock {result['picked']} picked; branch {result['branch']} kept for a new order"
     if result.get("attention"):
-        return "needs attention", f"the door cannot merge it: {result['attention']}"
+        return "needs attention", f"it cannot be merged: {result['attention']}"
     if result.get("merged"):
         return "finished", "merged into main"
     verdict = review.get("verdict")
@@ -66,7 +66,7 @@ def situation(repo, slug, order, result, review, meta, remote):
     if verdict == "survives" and not remote:
         return "finished", "reviewed; with no origin, it is merged by hand"
     if verdict == "survives":
-        return "in progress", "reviewed; the door merges it next"
+        return "in progress", "reviewed; it is merged next"
     return "in progress", "a fresh reviewer checks it"
 
 def line(repo, found, unread=0, holding=False):
@@ -75,7 +75,7 @@ def line(repo, found, unread=0, holding=False):
     count = Counter(one["state"] for one in found)
     said = [f"{count[state]} {words}" for state, words in (
         ("in progress", "running"), ("waiting", "waiting for you"),
-        ("needs attention", f"need{'s' * (count['needs attention'] == 1)} attention")) if count[state]]
+        ("needs attention", "held")) if count[state]]
     lost = [f"{unread} unreadable line{'s' * (unread != 1)} in .ceo/events.jsonl"] if unread else []
     hold = ["holding the machine awake"] if holding else []
     return " · ".join([repo.name, *(said or ["nothing running"]), *hold, *lost])

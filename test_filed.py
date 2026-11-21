@@ -56,6 +56,22 @@ class Filed(TickCase):
         self.assertEqual(sorted(path.name for path in (self.repo / ".ceo" / "runs").iterdir()),
                          ["001-one", "0042-four-digits"])
 
+    def test_a_rejected_plan_holds_order_numbers_of_every_width(self):
+        first, alone = "orders/001-first.md", "orders/9999-alone.md"
+        members = [first, *(f"orders/{number}-next.md" for number in ("2", "03", "1000", "10000"))]
+        for path in [*members, alone]:
+            self.write(path)
+        self.write("plans/p.md", f"# Steps\n- {first}\n" + "".join(
+            f"- {path} after 001\n" for path in members[1:]))
+        self.commit("a rejected plan with differently sized order numbers and an unrelated order")
+        for source in (None, self.git("rev-parse", "HEAD")):
+            with self.subTest(source=source):
+                snapshot = plan_snapshot(self.repo, source)
+                self.assertIn("error", snapshot["plans"]["plans/p.md"])
+                decision = decide_plans(snapshot)
+                self.assertEqual((decision["start"], decision["alone"]), ([], [alone]))
+                self.assertEqual(decision["members"], sorted(members))
+
     def test_orders_no_plan_lists_start_the_oldest_filed_first_a_move_from_drafts_counting_as_filing(self):
         self.write("drafts/orders/001-first.md")
         self.write("orders/002-second.md")
@@ -122,7 +138,7 @@ class Filed(TickCase):
         self.commit("a plan of a mock order and a spin order")
         self.assertEqual(decide_plans(plan_snapshot(self.repo))["invalid"], ["orders/001-mocks.md", "orders/002-spins.md"])
         self.assertNotIn("started the run", self.tick("--worker", self.model("build")))
-        attention = (self.repo / "STATUS.md").read_text().split("## Needs attention\n", 1)[1].split("\n## ", 1)[0]
+        attention = (self.repo / "STATUS.md").read_text().split("## Held\n", 1)[1].split("\n## ", 1)[0]
         for slug in ("001-mocks", "002-spins"):
             self.assertIn(f"- `orders/{slug}.md` is filed and cannot start: {ceo.PICKS_LEFT}: mend it", attention.splitlines())
 
@@ -137,7 +153,7 @@ class Filed(TickCase):
         self.assertEqual((decision["start"], decision["invalid"]), ([], ["orders/001-mocks.md", "orders/002-spins.md"]))
         self.assertEqual(decision["states"]["plans/p.md", "orders/003-fine.md"], "waiting for 001")
         self.assertNotIn("started the run", self.tick("--worker", self.model("build")))
-        attention = (self.repo / "STATUS.md").read_text().split("## Needs attention\n", 1)[1].split("\n## ", 1)[0]
+        attention = (self.repo / "STATUS.md").read_text().split("## Held\n", 1)[1].split("\n## ", 1)[0]
         for slug in ("001-mocks", "002-spins"):
             self.assertIn(f"- `orders/{slug}.md` is filed and cannot start: {ceo.PICKS_LEFT}: mend it", attention.splitlines())
         self.assertNotIn("003-fine", attention)
@@ -169,8 +185,8 @@ class Filed(TickCase):
         self.assertTrue(ready["reason"].startswith("the login of claude-auto failed"), ready)
         self.assertFalse((self.repo / ".ceo" / "ready" / "001-over-cap.json").exists())
         status = (self.repo / "STATUS.md").read_text()
-        self.assertEqual(status.count("ROUND: 4 exceeds round_cap 3"), 1, status)
-        self.assertIn("- `002-eligible` is eligible and not started: ", status.split("## Needs attention\n", 1)[1])
+        self.assertEqual(status.count("`ROUND: 4` exceeds `round_cap` 3"), 1, status)
+        self.assertIn("- `002-eligible` is eligible and not started: ", status.split("## Held\n", 1)[1])
 
     def test_an_order_whose_branch_a_run_before_left_says_why_each_pass_and_starts_no_child(self):
         slug = "001-left"
@@ -188,7 +204,7 @@ class Filed(TickCase):
         self.assertFalse((self.repo / ".ceo" / "locks" / f"{slug}.run").exists(), "a run child was started")
         self.assertIn(f"- `{slug}` is eligible and not started: {why}.", (self.repo / "STATUS.md").read_text())
         screen = (self.repo / "RETURN.md").read_text()
-        self.assertTrue(screen.startswith(f"# {self.repo.name}: needs attention\n"), screen)
+        self.assertTrue(screen.startswith(f"# {self.repo.name}: held\n"), screen)
         self.assertIn(f"- `{slug}` is eligible and not started since ", screen)
 
     def test_a_run_child_refused_by_a_floor_read_again_leaves_its_reason_each_pass_until_one_starts(self):
@@ -212,8 +228,8 @@ class Filed(TickCase):
             since = ceo.read_json(record)["since"]  # the first refusal's, which no later one moves
         self.assertFalse((self.run_dir(slug) / "result.json").exists())
         line = f"- `{slug}` is eligible and not started: {why}."  # its stall clock passed: the alarm is due
-        self.assertEqual((self.repo / "STATUS.md").read_text().split("## Needs attention\n", 1)[1].count(line), 1)
-        self.assertTrue((self.repo / "RETURN.md").read_text().startswith(f"# {self.repo.name}: needs attention\n"))
+        self.assertEqual((self.repo / "STATUS.md").read_text().split("## Held\n", 1)[1].count(line), 1)
+        self.assertTrue((self.repo / "RETURN.md").read_text().startswith(f"# {self.repo.name}: held\n"))
         (self.repo / "ceo.toml").write_text(conf)  # the quota is back: the next child runs, and its reason clears
         self.commit("no quota command")
         self.tick("--worker", self.model("build"))
@@ -398,7 +414,7 @@ class Filed(TickCase):
         for _ in range(2):
             self.idle_tick()
             self.assertFalse((self.repo / ".ceo" / "ready" / "001-invalid.json").exists())
-            self.assertEqual((self.repo / "STATUS.md").read_text().split("## Needs attention\n", 1)[1].count(line), 1)
+            self.assertEqual((self.repo / "STATUS.md").read_text().split("## Held\n", 1)[1].count(line), 1)
         self.write("orders/001-invalid.md")
         self.commit("mended")
         self.idle_tick()  # eligible now, and a failed login holds its start

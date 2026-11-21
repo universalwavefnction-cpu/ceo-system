@@ -2,8 +2,9 @@
 does not build and an unhandled error, and one decoy. The tick starts the night inside its window; the
 project's own tests run in a fresh clone, then a stand-in model, in a read-only one, proposes findings
 that are each replayed in a fresh clone, and each that fails goes to the bug door, asking no one. Real git
-with a local bare repository as origin, real processes and files; only the model is a stand-in. Each night runs in a time zone of its own, 26 hours apart, so
-that two nights a few seconds apart fall on two dates, as two real nights do."""
+with a local bare repository as origin, real processes and files; the model is a stand-in and the replay budget
+cases control time. Each night runs in a time zone of its own, 26 hours apart, so that two nights a few seconds
+apart fall on two dates, as two real nights do."""
 import contextlib
 import json
 import os
@@ -20,6 +21,7 @@ from ceo import BOUND, CANNOT, findings_in, held, read_json, wait_on
 from test_bug_door import BugCase, gone
 from test_door import STUB, DoorCase
 from test_tick import CEO
+from test_night_timing import NightTiming
 
 KERNEL = Path(__file__).resolve().parent
 STUB += r'''
@@ -33,7 +35,9 @@ elif mode == "night":  # the night's researcher: it keeps its brief, tries to fi
     open(args[0] + ".tried", "w").write(tried)
     json.dump(json.load(open(args[1])), open("../NIGHT.json", "w"))
     if args[2:]:  # and leaves behind a process in a session of its own, holding every descriptor it had
-        child = subprocess.Popen(["sleep", "60"], start_new_session=True, close_fds=False)
+        child = subprocess.Popen([sys.executable, "-c", "import os, sys, time\n"
+                                  "while not os.path.exists(sys.argv[1]): time.sleep(0.05)\n",
+                                  args[2] + ".release"], start_new_session=True, close_fds=False)
         open(args[2], "w").write(str(child.pid))
 '''
 APP = 'def parse(line):\n    """The number of a line `key=value`."""\n    key, value = line.split("=", 1)\n' \
@@ -133,7 +137,7 @@ class NightCase(BugCase):
         self.commit_all("A night finding declined")
 
     def status_night(self):
-        return next(line for line in (self.repo / "STATUS.md").read_text().splitlines() if line.startswith("Night: "))
+        return next(line for line in (self.repo / "STATUS.md").read_text().splitlines() if line.startswith("Job: the bug hunt "))
 
 
 class Night(NightCase):
@@ -149,7 +153,7 @@ class Night(NightCase):
         # Main gained a commit for each bug, its report and its reproduce order, then one of the morning note and
         # the idea: nothing the project held changed, no draft was made, and no one was asked.
         self.assertEqual((self.subjects()[:4], self.origin_git("rev-parse", "main~4").stdout.strip()),
-                         ([f"Night {date}: 3 findings, 3 sent to the bug door",
+                         ([f"Night {date}: 3 findings, 3 filed as bugs",
                            *(f"Bug {n}: {order} filed" for n, order in zip((4, 3, 2), REPRODUCE[::-1]))], before))
         self.assertEqual(self.origin_git("diff", "--name-status", before, "main").stdout.splitlines(),
                          ["M\tIDEAS.md", *(f"A\tbugs/{n}.md" for n in (2, 3, 4)), *(f"A\t{order}" for order in REPRODUCE),
@@ -183,7 +187,7 @@ class Night(NightCase):
             self.assertIn(said, note)
         self.assertNotIn("your word", note)
         # Filed before its push, which the next tick says.
-        self.assertEqual(self.status_night(), f"Night: {date}, 3 findings, 3 sent to the bug door: "
+        self.assertEqual(self.status_night(), f"Job: the bug hunt of {date}, 3 findings, 3 filed as bugs: "
                                               f"[routines/night-{date}.md](routines/night-{date}.md); not on origin yet")
         # The CEO declines the flaky test by committing it: it is never sent again. The next night, 26 hours east,
         # with no tick between (a tick would start the bugs' reproduce orders): the same weaknesses, the decline
@@ -209,7 +213,7 @@ class Night(NightCase):
                      f"holds 1 declined finding; tonight's model proposed 1 of them again:\n- {FLAKY_FOUND['claim']}",
                      "None new."):
             self.assertIn(said, note)
-        self.assertEqual(self.status_night(), f"Night: {date_2}, 2 findings, 2 still open: [routines/night-{date_2}.md]"
+        self.assertEqual(self.status_night(), f"Job: the bug hunt of {date_2}, 2 findings, 2 still open: [routines/night-{date_2}.md]"
                                               f"(routines/night-{date_2}.md); not on origin yet")
 
     def test_no_night_starts_outside_its_window_nor_twice_in_one_and_a_window_may_cross_midnight(self):
@@ -226,8 +230,8 @@ class Night(NightCase):
         date = self.night_at(hours, ends=120)
         self.assertEqual(date, f"{datetime.now(timezone(timedelta(hours=hours))) + timedelta(days=1):%Y-%m-%d}")
         ran = self.ceo("night", "--model", self.model_for(self.tmp / "brief"))
-        self.assertEqual((ran.returncode, ran.stdout), (0, f"ceo: the night of {date}: 3 findings, 3 sent to the bug "
-                                                           f"door; the morning note is routines/night-{date}.md.\n"))
+        self.assertEqual((ran.returncode, ran.stdout), (0, f"ceo: the night of {date}: 3 findings, 3 filed as bugs; "
+                                                           f"the morning note is routines/night-{date}.md.\n"))
         again = self.ceo("night", "--model", self.model_for(self.tmp / "brief"))
         self.assertEqual((again.returncode, again.stderr),
                          (2, f"ceo: refused: the night of {date} has run: .ceo/night/{date} exists.\n"))
@@ -249,7 +253,7 @@ class Night(NightCase):
         self.assertEqual(read_json(self.repo / ".ceo" / "night" / date / "result.json")["findings"][0]["claim"], GATE)
 
 
-class Edges(NightCase):
+class Edges(NightTiming, NightCase):
     def test_a_declined_failure_of_the_projects_own_tests_is_not_sent_again(self):
         self.answering()
         record = self.night(self.night_at(-12), self.tmp / "brief")
@@ -287,25 +291,6 @@ class Edges(NightCase):
         self.assertEqual((record["reason"], [one["claim"] for one in record["findings"]], record["ideas"]),
                          ("", [GATE, CRASH["claim"]], []))
         self.assertIn(f"routines/night-{date}.md", self.files())
-
-    def test_no_process_the_model_leaves_holds_the_night_and_the_sweep_takes_a_killed_nights_copy(self):
-        left = self.tmp / "left"
-        self.addCleanup(lambda: left.exists() and os.kill(int(left.read_text()), signal.SIGKILL))
-        self.answering()
-        self.night_at(-12)
-        self.assertIn("ceo: started the night\n", self.tick("--worker", self.model_for(self.tmp / "brief", str(left))))
-        lock = self.repo / ".ceo" / "locks" / "night.lock"
-        self.wait_for(lambda: left.exists() and not held(lock), "the night ended, its model's process alive")
-        os.kill(int(left.read_text()), 0)  # alive, and holding nothing of the night's
-        copy = self.repo / ".ceo" / "night" / "2026-01-01" / "repo"  # as a night killed at once leaves it
-        copy.mkdir(parents=True)
-        (copy / "app.py").write_text(APP)
-        subprocess.run(["chmod", "-R", "a-w", str(copy)], check=True)
-        subprocess.run(["touch", "-h", "-t", "202601010000", str(copy / "app.py"), str(copy), str(copy.parent)],
-                       check=True)
-        swept = self.ceo("sweep")
-        self.assertEqual(swept.returncode, 0, swept.stderr)
-        self.assertFalse(copy.parent.exists(), swept.stdout)
 
     def test_tests_that_hang_get_a_quarter_of_the_night_and_are_a_finding_and_the_model_still_runs(self):
         self.gate("sleep 600")
@@ -348,27 +333,6 @@ class Edges(NightCase):
                 os.killpg(proc.pid, signal.SIGKILL)
         self.assertTrue(bound - 1 < time.monotonic() - began < 10)
 
-    def test_a_replay_that_hangs_is_unproven_and_each_finding_after_it_is_still_replayed(self):
-        self.gate("")
-        endless = {"claim": "The server never stops.", "command": "sleep 600"}
-        self.answering(endless, CRASH)
-        date = self.night_at(-12)
-        record = self.night_now(date, 30)
-        self.assertEqual([(one["claim"], one["exit"]) for one in record["findings"]], [(CRASH["claim"], 1)])
-        self.assertEqual([{**one, "why": ""} for one in record["unproven"]], [{**endless, "exit": None, "why": ""}])
-        share = int(re.fullmatch(r"its replay ran past its (\d+) s", record["unproven"][0]["why"])[1])
-        self.assertTrue(1 <= share <= 15)  # half what was left, for two findings were still to replay
-        self.assertIn(f"\n\n- The server never stops. `sleep 600`: its replay ran past its {share} s\n",
-                      self.shown(f"routines/night-{date}.md").split("\n## Unproven: ", 1)[1])
-
-    def test_a_replays_share_counts_the_places_left_so_the_most_harmful_finding_gets_its_time(self):
-        self.gate("")
-        slow = {"claim": "The import takes four seconds, then fails.", "command": "sleep 4; false"}
-        self.answering(slow, *({"claim": f"Small thing {n} is off.", "command": f"exit {n}"} for n in range(1, 10)))
-        record = self.night_now(self.night_at(-12), 40)  # nine findings past the three asked for share none
-        self.assertEqual(([one["claim"] for one in record["findings"]], record["unproven"]),
-                         ([slow["claim"], "Small thing 1 is off.", "Small thing 2 is off."], []))
-
     def test_a_finding_said_twice_is_one_unproven_or_kept_never_both(self):
         self.gate("")
         endless = {"claim": "The server never stops.", "command": "sleep 600"}
@@ -410,7 +374,7 @@ class Origin(NightCase):
         said = self.tick("--worker", self.model_for(self.tmp / "brief"))
         self.assertIn(f"ceo: the night of {date}: not on origin yet: ", said)
         self.assertNotIn("started the night", said)
-        night = next(line for line in (self.repo / "STATUS.md").read_text().splitlines() if line.startswith("Night: "))
+        night = next(line for line in (self.repo / "STATUS.md").read_text().splitlines() if line.startswith("Job: the bug hunt "))
         self.assertIn(f"; not on origin yet: fatal: '{self.tmp / 'away.git'}' does not appear to be a git repository",
                       night)
         # Origin answers again: the next tick joins its main into the night's commit and pushes that.
@@ -424,8 +388,8 @@ class Origin(NightCase):
                          [moved, recorded])
         self.assertEqual(sorted(set(self.files()) - set(self.files(before))), sorted([record["note"], "elsewhere.txt"]))
         status = (self.repo / "STATUS.md").read_text().splitlines()
-        self.assertIn(f"Night: {date}, 2 findings, 2 not sent: [{record['note']}]({record['note']})", status)
-        self.assertEqual([line for line in status if line.startswith(f"- `{record['note']}` needs attention: the night "
+        self.assertIn(f"Job: the bug hunt of {date}, 2 findings, 2 not sent: [{record['note']}]({record['note']})", status)
+        self.assertEqual([line for line in status if line.startswith(f"- `{record['note']}` is held: the bug hunt "
                                                                       "could not push it to origin: ")], [status[-1]])
         self.assertEqual(self.tick().count("the night of"), 0)  # pushed once, told once
 
@@ -457,14 +421,14 @@ class Origin(NightCase):
         self.assertEqual((record["filed"], record["pushed"], self.git("rev-parse", "main")),
                          (True, True, record["recorded"]))
         self.assertEqual((self.main(), self.waiting(), self.told()), (record["recorded"], [], []))
-        self.assertIn(f"Night: {date}, 0 findings: [{record['note']}]({record['note']})",
+        self.assertIn(f"Job: the bug hunt of {date}, 0 findings: [{record['note']}]({record['note']})",
                       (self.repo / "STATUS.md").read_text().splitlines())
 
     def test_a_night_cut_once_main_here_holds_it_is_filed_by_the_next_tick_without_a_second_commit(self):
         self.gate("")
         self.answering(CRASH, ideas=[IDEA])
-        date, blocker = self.night_at(-12), self.repo / ".STATUS.md.tmp"
-        blocker.mkdir()  # STATUS.md cannot be written: the night stops between main here and its Night line
+        date, blocker = self.night_at(-12), self.repo / "STATUS.md"
+        blocker.mkdir()  # block the status file itself, independent of write_whole's staging name
         try:
             self.assertNotEqual(self.ceo("night", "--model", self.model_for(self.tmp / "brief")).returncode, 0)
         finally:
@@ -482,20 +446,20 @@ class Origin(NightCase):
     def test_a_night_cut_before_its_night_line_is_not_filed_and_the_next_tick_writes_the_line_before_its_push(self):
         self.gate("")
         self.answering(CRASH)
-        date, blocker = self.night_at(-12), self.repo / ".STATUS.md.tmp"
-        blocker.mkdir()  # STATUS.md cannot be written: the night stops between its waiting rows and its Night line
+        date, blocker = self.night_at(-12), self.repo / "STATUS.md"
+        blocker.mkdir()  # block the status file itself, independent of write_whole's staging name
         self.assertNotEqual(self.ceo("night", "--model", self.model_for(self.tmp / "brief")).returncode, 0)
         blocker.rmdir()
         record = read_json(self.repo / ".ceo" / "night" / date / "result.json")
         self.assertEqual((bool(record["recorded"]), record["filed"], record["pushed"]), (True, False, False))
         self.assertEqual((self.waiting(), (self.repo / "STATUS.md").exists()), ([], False))
         hook, marker = self.repo / ".git" / "hooks" / "pre-push", self.tmp / "pushed-before-its-night-line"
-        hook.write_text(f'#!/bin/sh\ngrep -q "^Night: " STATUS.md || touch "{marker}"\n')
+        hook.write_text(f'#!/bin/sh\ngrep -q "^Job: the bug hunt " STATUS.md || touch "{marker}"\n')
         hook.chmod(0o755)
         self.assertIn(f"ceo: the night of {date}: pushed to origin.\n", self.tick())
         record = read_json(self.repo / ".ceo" / "night" / date / "result.json")
         self.assertEqual((record["filed"], record["pushed"], marker.exists()), (True, True, False))
-        self.assertIn(f"Night: {date}, 1 finding, 1 sent to the bug door: [{record['note']}]({record['note']})",
+        self.assertIn(f"Job: the bug hunt of {date}, 1 finding, 1 filed as a bug: [{record['note']}]({record['note']})",
                       (self.repo / "STATUS.md").read_text().splitlines())
 
     def test_a_night_main_here_cannot_take_says_so_once_and_is_filed_once_it_can(self):
@@ -511,7 +475,7 @@ class Origin(NightCase):
         self.assertIn(f"ceo: the night of {date}: not on origin yet: ", said)
         status = (self.repo / "STATUS.md").read_text().splitlines()
         self.assertEqual(len([line for line in status if line.startswith(
-            f"- `{note}` needs attention: the night could not record it on main here: ")]), 1)
+            f"- `{note}` is held: the bug hunt could not record it on main here: ")]), 1)
         self.assertEqual((self.waiting(), self.main()), ([], self.git("rev-parse", "main")))
         self.git("checkout", "--", "IDEAS.md")  # the owner puts his words elsewhere
         self.assertIn(f"ceo: the night of {date}: pushed to origin.\n", self.tick())

@@ -92,7 +92,8 @@ def init(path):
     path: VISION.md, the kernel's orders/README.md, CEO.md and lessons page, and ceo.toml where missing,
     and .ceo/ in .gitignore, in one commit on its branch; list it and print the next steps. Refused, with
     nothing kept, at a path not a repository's top, on a detached HEAD, while git is midway through
-    something, where VISION.md exists, or when a file cannot be written or git makes no commit."""
+    something, where VISION.md exists, where .gitignore needs .ceo/ and has changes staged, or when a
+    file cannot be written or git makes no commit."""
     folder = Path(path or ".").resolve()
     top = git("rev-parse", "--show-toplevel", cwd=folder) if folder.is_dir() else None
     repo = Path(top.stdout.strip()).resolve() if top and top.returncode == 0 else None
@@ -121,6 +122,13 @@ def init(path):
              "ceo.toml": f"name = {quoted}\n"}
     ignore, had_orders = repo / ".gitignore", (repo / "orders").is_dir()
     old = ignore.read_bytes() if ignore.is_file() else None
+    # As git reads it: a line with a space before it is another pattern, so .ceo/ is added after it.
+    rule = "" if {b".ceo", b".ceo/", b"/.ceo", b"/.ceo/"} & set((old or b"").splitlines()) else ".ceo/\n"
+    # The commit holds .gitignore as HEAD has it and the owner's index is then reset to that: what is staged
+    # in it would be in no commit and no index, so it is refused, before anything is written.
+    if rule and git("diff", "--cached", "--quiet", "--", ".gitignore", cwd=repo).returncode:
+        raise Refused(f"{ignore} has changes staged in git's index, which adding .ceo/ to it would discard: "
+                      "commit them, or save them elsewhere first, then run init again")
     try:  # the check and the write in one, so nothing is written over the owner's own vision
         with open(repo / "VISION.md", "x", encoding="utf-8") as vision:
             vision.write(VISION_SKELETON)
@@ -133,8 +141,7 @@ def init(path):
             with contextlib.suppress(FileExistsError), open(repo / name, "x", encoding="utf-8") as out:
                 out.write(text)
                 made.append(name)
-        # As git reads it: a line with a space before it is another pattern, so .ceo/ is added after it.
-        line = "" if {b".ceo", b".ceo/", b"/.ceo", b"/.ceo/"} & set((old or b"").splitlines()) else ".ceo/\n"
+        line = rule  # set only once the other files are written: a failure before it leaves .gitignore alone
         if line:
             with open(ignore, "ab") as out:  # the owner's own lines stay as they are
                 out.write(b"\n" * bool(old and not old.endswith(b"\n")) + line.encode())

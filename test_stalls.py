@@ -119,7 +119,7 @@ class Histories(unittest.TestCase):
             notices = [e for e in ceo.events(repo)[0] if e["event"] in ("stalled", "moving")]
             self.assertEqual(len(notices), len(saved))
             self.assertTrue(all(e["event"] == "stalled" for e in notices))
-            self.assertEqual((repo / "STATUS.md").read_text().count("stalled since"), len(saved))
+            self.assertEqual((repo / "STATUS.md").read_text().count("held since"), len(saved))
 
     def test_default_boundary_and_latest_file_event_and_the_readiness_record(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -183,7 +183,7 @@ elif mode == "held-ceo":
             self.assertEqual(seen, saved)
             self.assertEqual(len(self.notices("stalled")), 1)
             self.assertEqual(self.notices("moving"), [])
-            self.assertEqual((self.repo / "STATUS.md").read_text().count(f"`{slug}` stalled since"), 1)
+            self.assertEqual((self.repo / "STATUS.md").read_text().count(f"`{slug}` held since"), 1)
         found = json.loads(record.read_text())
         self.assertEqual(found["slug"], slug)
         self.assertEqual(found["state"], "ready")
@@ -193,7 +193,7 @@ elif mode == "held-ceo":
         self.idle_tick()
         self.assertFalse(record.exists())
         self.assertEqual(len(self.notices("moving")), 1)
-        self.assertNotIn(f"`{slug}` stalled since", (self.repo / "STATUS.md").read_text())
+        self.assertNotIn(f"`{slug}` held since", (self.repo / "STATUS.md").read_text())
         self.assertNotIn(said, (self.repo / "STATUS.md").read_text())  # it ran: no longer eligible
 
     def test_a_stalls_ceo_with_a_login_starts_only_once_no_star_entry_holds_every_start(self):
@@ -287,7 +287,7 @@ class Readiness(TickCase):
             self.tick()
             self.assertEqual(self.record(slug), {"since": since, "reason": found["reason"]})
             self.assertEqual(self.status().count(line), 1)
-            self.assertIn(line, self.status().split("## Needs attention", 1)[1])
+            self.assertIn(line, self.status().split("## Held", 1)[1])
         self.commit_order(f"{slug}.md")  # mended: it names no worker of its reviewer's vendor
         self.assertIn(f"ceo: started the run of orders/{slug}.md", self.tick("--worker", self.model("build")))
         self.wait_for(lambda: (self.run_dir(slug) / "result.json").exists() and not ceo.held(

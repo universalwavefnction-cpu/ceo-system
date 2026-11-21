@@ -111,11 +111,14 @@ class Plans(TickCase):
                           (PLAN.replace(f"- {A} —", f"- {A} after 003 —"), "the plan's after lines make a cycle"),
                           (PLAN.replace("# Three steps\n", ""), "a plan needs a '# Title' line and at least one order"),
                           (PLAN + f"- {A}\n", "order number 001 occurs twice in the plan"),
-                          (PLAN + "- malformed\n", "every '- ' line must name an order")):
+                          (PLAN + "- malformed\n", "every '- ' line must name an order, optional after numbers and a sentence")):
             with self.subTest(text=text):
                 self.save_plan(text)
                 self.assertNotIn("started the run", self.tick(*work))
                 self.assertIn(f"- `plans/steps.md` steps: {why}", (self.repo / "STATUS.md").read_text())
+                screen = (self.repo / "RETURN.md").read_text().splitlines()
+                self.assertNotEqual(screen[0], "# repo: done")
+                self.assertIn(f"- `plans/steps.md` steps: {why}", screen)
                 self.assertEqual(sorted(decide_plans(plan_snapshot(self.repo))["members"]), [A, B, C])
         self.assertFalse((self.repo / ".ceo" / "runs").exists())
 
@@ -128,7 +131,7 @@ class Plans(TickCase):
             self.idle_tick()
             status = (self.repo / "STATUS.md").read_text().splitlines()
             self.assertEqual([one for one in status if one == line], [line])
-            self.assertGreater(status.index(line), status.index("## Needs attention"))
+            self.assertGreater(status.index(line), status.index("## Held"))
             self.assertIn(f"  - `{B}` — Build B. — not in orders/", status)
         self.assertNotIn(B, decide_plans(plan_snapshot(self.repo))["alone"])
         self.git("mv", f"drafts/{B}", "orders/")

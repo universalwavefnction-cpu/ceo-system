@@ -26,7 +26,7 @@ class Return(TickCase):
             "# The wave\n- orders/030-first.md — First.\n- orders/031-second.md — Second.\n")
         with open(self.repo / "ceo.toml", "a") as conf:
             conf.write('dev_url = "http://localhost:5173/"\n')
-        board = self.tmp / "ceo" / "board" / "index.html"  # the page in $CEO_HOME/board, where its job writes it
+        board = self.tmp / "ceo" / "board" / "index.html"  # an old board page an older pull left: no screen links it
         board.parent.mkdir(parents=True)
         board.write_text("<!doctype html>\n")
         drafts = self.repo / "drafts" / "orders"  # the night's findings, recorded as drafts on main
@@ -41,7 +41,8 @@ class Return(TickCase):
         self.assertLessEqual(len(screen), 40)
         self.assertEqual(screen[0], "# repo: idle")
         self.assertIn("- `plans/wave.md` The wave: 1 of 2 orders merged", screen)
-        self.assertEqual(screen[-3:], ["## Links", f"- the board: `{board}`", "- dev: http://localhost:5173/"])
+        self.assertEqual(screen[-2:], ["## Links", "- dev: http://localhost:5173/"])
+        self.assertNotIn(str(board), "\n".join(screen))
         # Out of git as STATUS.md never was: by the repository's own exclude file, .gitignore as init writes it.
         self.assertNotIn("RETURN.md", self.git("status", "--porcelain", "--untracked-files=all"))
         self.assertRegex(self.git("check-ignore", "-v", "RETURN.md"), r"^\.git/info/exclude:\d+:/RETURN\.md\tRETURN\.md$")
@@ -83,10 +84,10 @@ class Return(TickCase):
         self.idle_tick()
         since = ceo.read_json(self.repo / ".ceo" / "ready" / "040-held.json")["since"]
         screen = self.screen()
-        self.assertEqual(screen[0], "# repo: needs attention")
+        self.assertEqual(screen[0], "# repo: held")
         line = next(line for line in screen if "`040-held`" in line)
         self.assertTrue(line.startswith(f"- `040-held` is eligible and not started since {since[:16]}: the login"), line)
-        self.assertEqual(screen[screen.index(line) - 1], "## Needs attention")
+        self.assertEqual(screen[screen.index(line) - 1], "## Held")
         hold_ceo(self)
         self.tick("--worker", self.model("build"))  # it starts: its worker begun clears its reason, and the screen drops it
         self.wait_for((self.run_dir("040-held") / "result.json").exists, "its run ended")

@@ -51,8 +51,8 @@ class NightBugDoor(NightCase):
         note = self.shown(f"routines/night-{date}.md")
         self.assertIn(f"{DECOY['claim']} `{DECOY['command']}`: exits 0", note)  # what it could not prove: listed
         self.assertNotIn("your word", note)
-        night = next(line for line in (self.repo / "STATUS.md").read_text().splitlines() if line.startswith("Night: "))
-        self.assertIn("1 sent to the bug door", night)
+        night = next(line for line in (self.repo / "STATUS.md").read_text().splitlines() if line.startswith("Job: the bug hunt "))
+        self.assertIn("1 filed as a bug", night)
         self.assertNotIn("your word", night + record["said"])
         # The bug door's next step starts on the next tick, with no answer from anyone.
         took = self.tick("--worker", self.model("wait", str(self.tmp / "began"), str(self.release)))

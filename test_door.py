@@ -396,7 +396,7 @@ class CeoMerge(DoorCase):
         self.scene("905-blocked", "test -f 905-blocked.txt", reviewer="endless", timeout=1)
         review = self.read(self.slug, "review.json")
         self.assertEqual((review["verdict"], review["posted"]), ("blocked", None))
-        self.tick_while(lambda: self.settled(self.slug), "the blocked review was overridden", timeout=15)
+        self.tick_while(lambda: self.settled(self.slug), "the blocked review was overridden")
         self.tick()
         self.wait_for(lambda: not held(self.repo / ".ceo" / "locks" / "door.lock"), "the door ended")
         self.assertFalse((self.run_dir(self.slug) / "vision.json").exists())
@@ -606,7 +606,7 @@ class Door(DoorCase):
                     self.assertEqual(self.git("show", f"{result['head']}:REVIEW.json"), answer)
 
     def test_a_conflict_needs_attention_with_its_files_and_its_pull_request_stays_open(self):
-        (self.repo / "STATUS.md").write_text("# Status\n\n## Needs attention\n\n## Finished\n")
+        (self.repo / "STATUS.md").write_text("# Status\n\n## Held\n\n## Finished\n")
         self.commit_all("status")
         for name in ("044-x", "045-y"):
             self.reviewed(name, worker="same", done_when="test -f shared.txt")
@@ -628,10 +628,10 @@ class Door(DoorCase):
         join = f"045-join-{result['head'][:7]}"
         self.assertEqual(self.moved(main), [f"orders/{join}.md"])
         status = (self.repo / "STATUS.md").read_text().splitlines()
-        at = status.index("## Needs attention")
+        at = status.index("## Held")
         self.assertRegex(status[at + 1], rf"^- `{join}` is eligible and not started: the login of ")
-        self.assertTrue(status[at + 2].startswith(f"- `{join}` stalled since "), status)
-        self.assertEqual(status[at + 3], f"- `orders/045-y.md` needs attention: {result['attention']}")
+        self.assertTrue(status[at + 2].startswith(f"- `{join}` held since "), status)
+        self.assertEqual(status[at + 3], f"- `orders/045-y.md` is held: {result['attention']}")
         self.assertEqual(sum("045-y" in line for line in status), 1)
 
     def test_a_joined_commit_that_fails_its_tests_twice_fails_its_review_and_nothing_merges(self):
@@ -1191,7 +1191,7 @@ class DoorRetry(DoorCase):
         self.assertFalse(self.marks.exists(), "the gate ran after the failed done-when")
         why = f"its done-when block exited 1 on the joined commit {head}"
         retry, = self.told(slug, "retry")
-        self.assertIn(f"a retry of a failed door: {why}", retry)
+        self.assertIn(f"a retry of a failed merge: {why}", retry)
         self.assertIn(f"again later: {why}", (self.repo / ".ceo" / "tick.log").read_text())
         self.until(lambda: self.settled(slug) or "attention" in self.read(slug), "the later door merged it")
         self.assertTrue(self.settled(slug), self.read(slug))
@@ -1282,9 +1282,9 @@ class DoorRetry(DoorCase):
         self.assertEqual((self.main(), self.on_origin(f"refs/heads/order/{slug}")), (main, head))
         self.assertEqual(self.server()[0]["state"], "OPEN")
         retry, = self.told(slug, "retry")
-        self.assertIn(f"a retry of a failed door: {why}", retry)
+        self.assertIn(f"a retry of a failed merge: {why}", retry)
         failed, = self.told(slug, "failed")
-        self.assertIn(f": at the door, {why}; on its retry, {why}.", failed)
+        self.assertIn(f": at the merge, {why}; on its retry, {why}.", failed)
         self.assertEqual(self.told(slug, "blocked"), [])
         self.assertEqual(sum(mark.startswith("a clean clone") for mark in self.door_marks(slug)), 2)
 

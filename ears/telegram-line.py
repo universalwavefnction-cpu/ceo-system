@@ -9,7 +9,8 @@ missing one sends nothing and exits 2. --once is one pass, for a timer; --every 
 An event is a waiting row not answered and not seen waiting before; then a plan of `every` seen open that has every
 order landed or cut; then a bell whose key it has not seen. A project's first sight is silent. A local day
 holds at most 4 event lines and 2 digests (--morning, default 09:00; --evening, 21:00); an event past the 4 is
-counted into the next digest. --now fixes the time of every pass (local when it names no offset), for tests.
+counted into the next digest. A bell of kind `week` is sent as its `message`, whole, before any other line of its
+pass, outside the 4 and in no digest. --now fixes the time of every pass (local when it names no offset), for tests.
 Memory is $CEO_HOME/telegram-line.json, replaced whole after each send, held event and project; each local date
 keeps its own lines and digests, so a clock stepped back across midnight reopens nothing; of the dates it has
 let go, the newest is kept, and that date and every one before it is spent. A failed send stops the pass: one line
@@ -27,7 +28,8 @@ import urllib.request
 from datetime import datetime, time as clock
 from pathlib import Path
 
-EVENTS, LINE, KEPT = 4, 300, 500  # event lines a local day, the most characters of one, and bell keys remembered
+EVENTS, LINE, KEPT, WEEK = 4, 300, 500, 3500  # event lines a local day, the most characters of one, bell keys
+# remembered, and the most characters of the week's report
 NEWS = ("asked", "open", "bells")  # what a project's memory keeps: waiting slugs, open plans, bell keys
 
 def report(error, token):
@@ -62,7 +64,9 @@ class Project:
     def __init__(self, name, board):
         self.name, rows = name, shape(board["status"], "rows", "slug")
         self.asking = [row for row in rows if row.get("state") == "waiting" and row.get("answered") is None]
-        self.plans, self.bells = shape(board["wave"], "every", "plan"), shape(board, "bells", "key")
+        self.plans, bells = shape(board["wave"], "every", "plan"), shape(board, "bells", "key")
+        self.weeks = [one for one in bells if one.get("kind") == "week" and isinstance(one.get("message"), str)]
+        self.bells = [one for one in bells if one not in self.weeks]  # the week's report is no bell of the digest
         self.titles = {row["slug"]: str(row.get("sentence") or "").removesuffix(".") for row in rows}
         self.titles.update({one["latest"]: one["title"] for one in shape(board["wave"], "orders", "latest")
                             if one.get("title")})
@@ -86,11 +90,12 @@ class Project:
         (rank, field, value, text): a question, then a closed plan, then a bell."""
         plans = {plan["plan"]: plan for plan in self.plans}
         state["asked"] = [slug for slug in state["asked"] if slug in [row["slug"] for row in self.asking]]
-        here = {bell["key"] for bell in self.bells}  # a key is of one bell: one seen once is never told again, so
+        here = {bell["key"] for bell in self.bells + self.weeks}  # a key is of one bell: one seen once is never told again, so
         state["bells"] = [key for n, key in enumerate(state["bells"]) if key in here or n >= len(state["bells"]) - KEPT]
         state["open"] = [path for path in state["open"] if path in plans and number(plans[path], "orders")]
         state["open"] += [plan["plan"] for plan in self.live if plan["plan"] not in state["open"]]
-        found = [(0, "asked", row["slug"], self.fit(f"{self.name} · “{self.title(row['slug'])}” asks you: ",
+        found = [(-1, "bells", one["key"], one["message"][:WEEK]) for one in self.weeks if one["key"] not in state["bells"]]
+        found += [(0, "asked", row["slug"], self.fit(f"{self.name} · “{self.title(row['slug'])}” asks you: ",
                                                     row.get("question"), 120))
                  for row in self.asking if row["slug"] not in state["asked"]]
         for path in state["open"]:
@@ -109,7 +114,7 @@ class Project:
 
     def digest(self):
         if self.live or self.asking or self.bells:
-            return f"{self.name} · {self.standing}" + (f" · {count(len(self.bells), 'bell')} in the last day"
+            return f"{self.name} · {self.standing}" + (f" · {count(len(self.bells), 'question')} in the last day"
                                                        if self.bells else "")
 
 class Ear:
@@ -170,17 +175,17 @@ class Ear:
         (memory, day), todo, projects = self.load(now), [], self.boards()
         for name, project in projects.items():
             state = memory["projects"].get(name)
-            if isinstance(state, dict) and all(isinstance(state.get(key), list) for key in NEWS):
-                todo += [(*one, state) for one in project.news(state)]
-            else:  # the first sight of a project: all of it is recorded, none told
-                memory["projects"][name] = dict(asked=[row["slug"] for row in project.asking],
-                                                bells=[bell["key"] for bell in project.bells],
-                                                open=[plan["plan"] for plan in project.live])
+            if not (isinstance(state, dict) and all(isinstance(state.get(key), list) for key in NEWS)):
+                # the first sight of a project: all of it is recorded, none told but the week's report
+                memory["projects"][name] = state = dict(asked=[row["slug"] for row in project.asking],
+                                                        bells=[bell["key"] for bell in project.bells],
+                                                        open=[plan["plan"] for plan in project.live])
+            todo += [(*one, state) for one in project.news(state)]
             self.save(memory)
-        for _, field, value, text, state in sorted(todo, key=lambda one: one[0]):  # the rank, a stable sort
-            if day["sent"] < EVENTS:
+        for rank, field, value, text, state in sorted(todo, key=lambda one: one[0]):  # the rank, a stable sort
+            if rank < 0 or day["sent"] < EVENTS:  # the week's report, then the day's lines
                 self.send(text)
-                day["sent"] += 1
+                day["sent"] += rank >= 0
             else:
                 memory["held"] += 1
             state[field] = [one for one in state[field] if one != value] if field == "open" else state[field] + [value]

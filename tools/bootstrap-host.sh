@@ -138,8 +138,7 @@ ORDER
         git commit -qm "File 001-hello"
     fi
     git push -q origin main
-    echo "bootstrap-host: $name: its own tick runs; order 001 of $repo is filed: collect its proof" \
-        "within two days of its merge, before the host's sweep removes it."
+    echo "bootstrap-host: $name: its own tick runs; order 001 of $repo is filed, and its merged pull request is the proof."
 }
 bootstrap "$@" </dev/null
 THERE

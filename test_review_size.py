@@ -1,5 +1,6 @@
 """Real Git diffs distinguish JS/TS tests from production additions at the review limit, and find
-a run that wrote LESSONS.md, the kernel's page, from where its branch left main."""
+a run that wrote LESSONS.md, the kernel's page, from where its branch left main; a project's ceo.toml
+names the machine-made data that counts nothing."""
 import os
 import shlex
 import sys
@@ -9,6 +10,8 @@ from unittest.mock import patch
 from ceo_review import SPLIT_IT, oversized, wrote_lessons
 from test_tick import TickCase
 
+NAMED = '[review]\nuncounted = ["data/lists/*.json", "data/*/sub/**"]\n'  # one flat glob, one with **
+SENTENCE = "ceo: refused: review.uncounted in ceo.toml must be a list of globs."
 LOCK = '[[package]]\nname = "crate"\nversion = "1.0.0"\n\n'  # four lines a package, as cargo writes them
 
 
@@ -119,6 +122,84 @@ class ReviewSize(TickCase):
         self.ceo("review", "orders/002-app.md", "--reviewer", self.model("clean"))
         review = self.read("002-app", "review.json")
         self.assertEqual((review["verdict"], review["reason"]), ("survives", ""), review)  # a reviewer read it
+
+
+class NamedData(TickCase):
+    """The owner's folder stays on main, where the tick reads ceo.toml; each head is built in a worktree of its own."""
+
+    def built(self, slug, files):
+        """Order slug, run by ceo.py with a worker that writes each file (a number: that many lines) and commits it in its own
+        worktree: the head is never checked out in the owner's folder."""
+        self.commit_order(f"{slug}.md")
+        worker = self.tmp / f"{slug}.py"
+        worker.write_text(f"import os, subprocess, sys\nsys.stdin.buffer.read()\nopen('built', 'w').write('built\\n')\n"
+                          f"for path, lines in {files!r}.items():\n    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)\n"
+                          "    open(path, 'a').write(lines if isinstance(lines, str) else ('[1]\\n' if path.endswith('.json') else 'x = 1\\n') * lines)\n"
+                          "subprocess.run(['git', 'add', '-A'], check=True)\n"
+                          "subprocess.run(['git', 'commit', '-qm', 'build'], check=True)\n")
+        run = self.ceo("run", f"orders/{slug}.md", "--worker", shlex.join([sys.executable, str(worker)]))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "main")
+
+    def reviewed(self, slug):
+        done = self.ceo("review", f"orders/{slug}.md", "--reviewer", self.model("clean"))
+        path = self.run_dir(slug) / "review.json"
+        review = path.exists() and self.read(slug, "review.json")
+        return done, review and (review["verdict"], review["reason"], review["reviewer_exit"])
+
+    def name(self, text):
+        (self.repo / "ceo.toml").write_text((self.repo / "ceo.toml").read_text() + text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "ceo.toml")
+
+    def test_named_data_counts_nothing_flat_or_under_two_stars_and_code_with_it_is_reviewed(self):
+        self.name(NAMED)
+        self.built("001-data", {"data/lists/a.json": 2000, "data/x/sub/deep/b.json": 1000, "app.py": 290})
+        done, said = self.reviewed("001-data")
+        self.assertEqual(said, ("survives", "", 0), done.stderr)  # 3,000 lines of data and 291 of code
+
+    def test_an_unnamed_sibling_and_code_still_count_and_are_refused_in_the_same_words(self):
+        self.name(NAMED)
+        self.built("002-sibling", {"data/lists/b.json": 2000, "data/lists/deep/c.json": 150, "app.py": 150})
+        done, said = self.reviewed("002-sibling")  # * stays in one folder: data/lists/deep/ is neither glob
+        self.assertEqual(said, ("blocked", "adds 301 lines: split it", None), done.stderr)
+
+    def test_with_nothing_named_data_counts_as_before_and_a_heads_own_ceo_toml_exempts_nothing(self):
+        self.built("003-plain", {"data/lists/a.json": 20, "app.py": 289})
+        self.assertEqual(self.reviewed("003-plain")[1], ("blocked", "adds 310 lines: split it", None))
+        self.built("004-self", {"ceo.toml": '[review]\nuncounted = ["data/**"]\n', "data/lists/a.json": 399})
+        self.assertNotIn("uncounted", (self.repo / "ceo.toml").read_text())  # only the head's own ceo.toml names its data
+        self.assertEqual(self.reviewed("004-self")[1], ("blocked", "adds 402 lines: split it", None))
+
+    def test_outside_globs_block_the_count_before_the_reviewer_starts(self):
+        config = (self.repo / "ceo.toml").read_text()
+        self.stub.write_text(self.stub.read_text() + '\nif mode == "clean":\n    open(args[0], "w").write("started\\n")\n')
+        for index, glob in enumerate(("../x", "/x")):
+            with self.subTest(glob=glob):
+                slug = f"006-outside-{index}"
+                (self.repo / "ceo.toml").write_text(config)
+                self.built(slug, {"app.py": 3000})
+                self.name(f'[review]\nuncounted = ["data/**", "{glob}"]\n')
+                marker = self.tmp / f"{slug}-reviewer"
+                done = self.ceo("review", f"orders/{slug}.md", "--reviewer", self.model("clean", str(marker)))
+                review = self.read(slug, "review.json")
+                self.assertEqual((done.returncode, review["verdict"], review["reviewer_exit"]),
+                                 (2, "blocked", None), done.stdout + done.stderr)
+                self.assertIn("cannot count added lines", review["reason"])
+                self.assertIn("outside repository", review["reason"])
+                self.assertFalse(marker.exists(), "the reviewer started without a line count")
+
+    def test_a_value_that_is_no_list_of_globs_refuses_the_review_unrecorded_and_mended_it_is_reviewed(self):
+        self.built("005-wrong", {"app.py": 5})
+        for wrong in ('"data/lists/*.json"', "3", "true", '["data/lists/*.json", ""]'):
+            (self.repo / "ceo.toml").write_text(f'disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\nnight = ""\n'
+                                                f'cleaner = ""\n[review]\nuncounted = {wrong}\n')
+            done, said = self.reviewed("005-wrong")
+            self.assertEqual((done.returncode, SENTENCE in done.stderr, said), (2, True, False), f"{wrong}: {done.stderr}")
+            self.assertFalse((self.run_dir("005-wrong") / "review.log").exists(), wrong)
+        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\nnight = ""\n'
+                                            'cleaner = ""\n' + NAMED)
+        self.assertEqual(self.reviewed("005-wrong")[1], ("survives", "", 0))
 
 
 if __name__ == "__main__":

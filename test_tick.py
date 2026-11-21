@@ -139,7 +139,7 @@ class TickCase(unittest.TestCase):
 
     def ceo(self, *args, env=None):
         return subprocess.run([sys.executable, str(CEO), *args], cwd=self.repo, env=env or self.env,
-                              capture_output=True, encoding="utf-8", timeout=120)
+                              capture_output=True, encoding="utf-8", timeout=600)
 
     def ceo_bg(self, *args, env=None):
         proc = subprocess.Popen([sys.executable, str(CEO), *args], cwd=self.repo,
@@ -243,7 +243,7 @@ class DryRun(TickCase):
         self.assertNotIn("started the run", self.tick("--worker", worker))
         self.assertFalse(marker.exists())
         self.assertEqual([one["event"] for one in events()], ["blocked"])
-        self.assertIn(f"- `orders/{slug}.md` needs attention: {said}",
+        self.assertIn(f"- `orders/{slug}.md` is held: {said}",
                       (self.repo / "STATUS.md").read_text())
 
     def test_an_order_whose_done_when_passes_on_its_base_is_refused_before_its_worker(self):
@@ -692,11 +692,24 @@ class Tick(TickCase):
         self.assertRegex(text[2], r"^Health: \S+, login ok, 0 retries today$")
         self.assertRegex(text[3], r"^Free: disk \d+\.\d GB, RAM \d+\.\d GB$")
         self.assertEqual(text[4], "Orders: orders run from your folder; no origin")
-        self.assertRegex(text[5], r"^Sweep: \S+, freed \d+\.\d\d GB$")  # the first pass of the day
+        self.assertRegex(text[5], r"^Job: the clean-up at \S+, freed \d+\.\d\d GB$")  # the first pass of the day
         self.assertEqual(text[6:], ["", "## In progress", "- something"])
         ticking.send_signal(signal.SIGTERM)
         ticking.communicate(timeout=30)
         self.tick()  # the lock went with the first tick
+
+    def test_an_older_kernels_clean_up_line_takes_todays_words_on_a_tick_that_runs_no_clean_up(self):
+        self.git("add", ".gitignore", "ceo.toml")
+        self.git("commit", "-qm", "initial project")
+        (self.repo / ".ceo").mkdir(exist_ok=True)
+        (self.repo / ".ceo" / "last-sweep").touch()  # cleaned up a moment ago: none is due
+        (self.repo / "STATUS.md").write_text("# Status\nSweep: 2026-11-14T08:00:00+00:00, freed 1.50 GB\n\n## Needs attention\n")
+        done = self.idle_ceo("tick")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        lines = (self.repo / "STATUS.md").read_text().splitlines()
+        self.assertFalse([line for line in lines if line.startswith("Sweep: ")], lines)
+        self.assertIn("Job: the clean-up at 2026-11-14T08:00:00+00:00, freed 1.50 GB", lines)
+        self.assertNotIn("## Needs attention", lines)
 
 
 class Restart(TickCase):

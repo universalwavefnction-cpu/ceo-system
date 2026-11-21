@@ -1,10 +1,13 @@
-"""A test that fails on the joined tree gets its fix round, as a failed review does: real ticks, workers, reviewers
-and doors in scratch projects whose gate.sh is this kernel's own; only the models and GitHub are stand-ins."""
+"""Gate failures get fix rounds unless unchanged tests also fail on main. Real Git and the kernel's gate run
+in scratch projects; only the models and GitHub are stand-ins."""
 import json
+import os
+import shutil
+from unittest import mock
 
 import ceo
 from test_ceo import order_text
-from test_door import STUB
+from test_door import KERNEL, STUB, DoorCase
 from test_suite_once import Project
 
 STUB += r'''
@@ -19,7 +22,81 @@ elif mode == "red":  # a worker that commits its order's file and a test of its 
                                        "    def test_red(self):\n        self.fail('seeded')\n")
         subprocess.run(["git", "add", "-A"], check=True)
     subprocess.run(["git", "commit", "-qm", "red"], check=True)
+elif mode == "baseline":
+    name = os.path.basename(os.getcwd()) + ".txt"
+    open(name, "w").write("built\n")
+    if args == ["test"]:
+        with open("test_clock.py", "a") as test:
+            test.write("\n# Changed by this order.\n")
+    else:
+        open("clock_state.py", "w").write(args[0])
+    subprocess.run(["git", "add", "-A"], check=True)
+    subprocess.run(["git", "commit", "-qm", "baseline control"], check=True)
 '''
+
+
+class DoorBaseline(DoorCase):
+    def prepare(self, healthy=False, worker="own", *args):
+        self.stub.write_text(STUB)
+        shutil.copy(KERNEL / "gate.sh", self.repo)
+        (self.repo / "clock_state.py").write_text(f"healthy = {healthy}\nother = True\n")
+        (self.repo / "test_clock.py").write_text(
+            "import unittest\nfrom clock_state import healthy, other\n\n"
+            "class Clock(unittest.TestCase):\n"
+            "    def test_clock(self):\n        self.assertTrue(healthy, 'baseline clock fault')\n"
+            "    def test_other(self):\n        self.assertTrue(other, 'order regression')\n")
+        self.commit_all("baseline tests")
+        self.slug = "074-baseline"
+        self.commit_order(f"{self.slug}.md", order_text(f"test -f {self.slug}.txt"))
+        self.base = self.main()
+        self.assertEqual(self.ceo("run", f"orders/{self.slug}.md", "--worker", self.model(worker, *args)).returncode, 0)
+        self.assertEqual(self.ceo("review", f"orders/{self.slug}.md", "--reviewer", self.model("clean")).returncode, 0)
+
+    def checked(self, baseline):
+        before = self.read(self.slug, "review.json")
+        for _ in range(2):
+            door = self.door()
+            self.assertIn(door.returncode, (1, 2), door.stdout + door.stderr)
+        with mock.patch.dict(os.environ, self.env):
+            ceo.fix_moves(self.repo)
+        result, review = self.read(self.slug), self.read(self.slug, "review.json")
+        self.assertEqual(bool(self.on_origin("main:orders/074-round-2.md")), not baseline)
+        self.assertFalse(result.get("merged"))
+        self.assertEqual(self.server()[0]["state"], "OPEN")
+        if baseline:
+            self.assertIn(f"main {self.base} already fails", door.stdout)
+            self.assertEqual(review, before)
+            self.assertNotIn("door_failures", result)
+            self.assertNotIn("attention", result)
+            self.assertEqual(self.main(), self.base)
+            proof = (self.run_dir(self.slug) / "door-main.log").read_text()
+            self.assertIn(self.base, proof)
+            self.assertIn("FAIL: test_clock", proof)
+        else:
+            self.assertEqual(review["verdict"], "fails")
+            self.assertEqual(len(result["door_failures"]), 2)
+
+    def test_main_failure_defers_without_a_round_and_retries_when_main_is_repaired(self):
+        self.prepare()
+        self.checked(baseline=True)
+        (self.repo / "clock_state.py").write_text("healthy = True\nother = True\n")
+        self.commit_all("repair main")
+        door = self.door()
+        self.assertEqual(door.returncode, 0, door.stdout + door.stderr)
+        self.assertTrue(self.read(self.slug).get("cleared"))
+
+    def test_an_unchanged_test_failing_only_with_the_order_still_gets_its_round(self):
+        self.prepare(True, "baseline", "healthy = False\nother = True\n")
+        self.checked(baseline=False)
+
+    def test_a_changed_test_is_not_excused_by_main_failing_it(self):
+        self.prepare(False, "baseline", "test")
+        self.checked(baseline=False)
+        self.assertFalse((self.run_dir(self.slug) / "door-main.log").exists())
+
+    def test_a_new_failure_beside_mains_failure_still_gets_its_round(self):
+        self.prepare(False, "baseline", "healthy = False\nother = False\n")
+        self.checked(baseline=False)
 
 
 class DoorFix(Project):

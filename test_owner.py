@@ -58,6 +58,8 @@ class Owner(DoorCase):
                 os.killpg(proc.pid, 0)
             except ProcessLookupError:
                 return False
+            except PermissionError:  # macOS can refuse the probe while an unreaped zombie remains.
+                pass
             return True
         if alive():
             os.killpg(proc.pid, signal.SIGTERM)

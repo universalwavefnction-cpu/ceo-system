@@ -5,6 +5,7 @@ PHASES = (("worker starts", "model"), ("reviewer starts", "model"), ("done-when"
           ("recovery", "recovery"), ("door: its done-when", "done-when"), ("door: ./gate.sh", "gate"),
           ("door: push", "push"), ("night: tests", "tests"), ("researcher starts", "model"))
 TAIL = 2 * 2**20  # bytes of a log, from its end, searched for its newest line of text
+LOGIN_LIMIT = re.compile(r"\b(?:session|weekly|usage) limit\b|usage_limit_reached", re.I)
 
 def heal(repo):
     """Retry unreadable reviews; API blocks wait a day, or for login recovery after limit/auth errors."""
@@ -43,6 +44,10 @@ def probe(repo, model):
             return f"it could not start: {err}"
         said = os.fstat(log.fileno()).st_size > 0  # any word at all is an answer to the probe
         why = "it gave no answer in 120 s" if code is None else api_error(log, 0, began, code, said)
+        if code and not why:
+            log.seek(0)
+            why = next((line.strip() for line in reversed(log.read().decode("utf-8", "replace").splitlines())
+                        if not line.lstrip().startswith("{") and LOGIN_LIMIT.search(line)), "")
         return why or (f"it exited {code}" if code else "")
 
 def login_of(model):
@@ -73,10 +78,18 @@ def healthy(repo, need=None):
                 kept.write(program + "\n")
         if why:  # said once a probe: in the tick's log, and to every surface
             failed.add(login_of(need))
-            said = f"LOGIN FAILED, so nothing new starts with {need}: it did not answer: {why}."
+            said = (f"Login spent, so nothing new starts with {need}: {why}." if LOGIN_LIMIT.search(why) else
+                    f"LOGIN FAILED, so nothing new starts with {need}: it did not answer: {why}.")
             print(f"ceo: {said}", flush=True)
             event(repo, "login", "", said)
     return not failed & {login_of(need), "*"} if need else not failed
+
+def login_health(repo):
+    """Fresh probe failures: ordinary failures take precedence over spent logins, whose reset words stay."""
+    failed = [why for when, why in read_json(repo / ".ceo" / "login.json").values()
+              if time.time() - when < FRESH and why]
+    return "LOGIN FAILED" if any(not LOGIN_LIMIT.search(why) for why in failed) else (
+        "Login spent: " + "; ".join(dict.fromkeys(failed)) if failed else "login ok")
 
 def login_recovered(repo, model, since):
     """A successful probe of this model after its failure; a cached success before it proves nothing."""
@@ -189,8 +202,9 @@ def agents(repo):
             continue  # its process is gone, as when the tick holds a cut-off run's lock to look at it
         order = slug and (read_json(ceo / "runs" / slug / "result.json").get("order")
                           or read_json(ceo / "locks" / f"{slug}.json").get("order"))
-        # As the owner says it: the worker on order 10 round 2, of the order 010-round-2.
-        who = role + (" on order " + re.sub(r"^0+(?=\d)", "", slug).replace("-", " ") if slug else "")
+        # As the owner says it, the order by its file: building `orders/010-x.md`; any other role is a job.
+        verb = {"worker": "building", "reviewer": "judging", "door": "merging"}.get(role)
+        who = (verb or "a job" + " on" * bool(slug)) + f" `{order or slug}`" * bool(slug)
         started = datetime.fromtimestamp(since, timezone.utc).isoformat(timespec="seconds")
         elapsed = max(0, int(time.time() - since))
         for log in logs or [None]:

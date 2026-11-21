@@ -12,7 +12,7 @@ from tools import publish
 ROOT = Path(__file__).resolve().parent
 AUTHOR = "ceo-kernel <1+owner@users.noreply.github.com>"
 PRIVATE_TESTS = ("test_bakeoff.py", "test_ledger.py", "test_private.py", "test_replay.py", "test_scorecard.py")  # the
-# client kits, private names, the replay tool, which public.txt does not ship, and the bake-off, which stands on it
+# the bug record, private names, the replay tool, which public.txt does not ship, and the bake-off, which stands on it
 GATE = '''#!/usr/bin/env python3
 import json, os, subprocess, sys
 from pathlib import Path
@@ -198,7 +198,7 @@ class Allowlist(unittest.TestCase):
         self.assertNotIn("test_private.py", listed)
         for path in listed:
             self.assertTrue((ROOT / path).is_file(), path)
-            self.assertFalse(path.split("/")[0] in ("adopt", "bugs", "plans", "results"), path)
+            self.assertFalse(path.split("/")[0] in ("bugs", "plans", "results"), path)
             self.assertTrue(not path.startswith("orders/") or path == "orders/README.md", path)
             self.assertFalse(path.startswith("routines/night-") or path.endswith(".png"), path)
             self.assertNotIn(path, ("IDEAS.md", "VISION.md", "GUIDE.md", "decisions.md"))

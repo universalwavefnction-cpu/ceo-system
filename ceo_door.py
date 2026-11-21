@@ -57,6 +57,36 @@ def door_failure(failure):
     ran = "ran past the wall clock" if failure["exit"] is None else f"exited {failure['exit']}"
     return f"{failure['what']} {ran} on the joined commit {failure['joined']}"
 
+def main_failure(copy, base, joined, log, start, timeout, lock):
+    """Confirm every gate failure in unchanged test files on a fresh copy of the pinned main."""
+    output = Path(log.name).read_bytes()[start:].decode("utf-8", "replace")
+    summary = re.search(r"gate: \d+ test files ran, at most \d+ at once; these failed:((?: test_\w+)+)\s*\Z", output)
+    headers = r"(?m)^(FAIL|ERROR): (\w+) \((test_\w+)\.([\w.]+)\)(.*)$"
+    failed = re.findall(headers, output)
+    if not summary or not failed or "UNEXPECTED SUCCESS:" in output: return False
+    modules = sorted(set(summary[1].split()))
+    if set(modules) != {one[2] for one in failed}: return False
+    same = git("diff", "--quiet", base, joined, "--", "gate.sh", *(f"{name}.py" for name in modules), cwd=copy)
+    if same.returncode: return False
+    evidence = Path(log.name).with_name("door-main.log")
+    mark(log, f"door: check unchanged failing tests on main {base} (see {evidence.name})")
+    with tempfile.TemporaryDirectory(prefix="ceo-door-main-") as folder, open(evidence, "ab", buffering=0) as proof:
+        baseline = Path(folder).resolve() / "main"
+        if trouble := clone(copy, base, baseline, lock):
+            mark(proof, f"door: cannot check main {base}: {trouble}")
+            return False
+        env = {key: value for key, value in os.environ.items() if key != "CEO_GATE_RECORD"}
+        for name in modules:  # gate.sh runs each file in its own process too; an empty list never runs discovery
+            mark(proof, f"door: python3 -B -m unittest {name} on main {base}")
+            offset = proof.tell()
+            code = run_bounded(["python3", "-B", "-m", "unittest", name], baseline, proof, timeout, [], env=env)
+            text = evidence.read_bytes()[offset:].decode("utf-8", "replace")
+            if code != 1 or "UNEXPECTED SUCCESS:" in text or not re.search(r"(?m)^FAILED \(.+\)$", text): return False
+            if sorted(re.findall(headers, text)) != sorted(one for one in failed if one[2] == name):
+                return False
+    mark(log, f"door: main {base} already fails the same unchanged tests; no fix round against this order")
+    return True
+
 def merge(repo, slug, result, lock, timeout):
     """Test the reviewed commit joined with main, then publish its merge only while both remote
     tips still match. GitHub recognizes the pull request's head reaching main as a merge."""
@@ -99,19 +129,22 @@ def merge(repo, slug, result, lock, timeout):
             retry = f", a retry after {door_failure(failures[0])}" if failures else ""
             for what, script in [("its done-when block", done_when), *gate]:
                 mark(log, f"door: {what} on the joined commit {joined}{retry}")
+                start = log.tell()
                 code = run_bounded(["bash", "-c", script], copy, log, timeout, [], env=seen)
                 if code != 0:
                     why = door_failure(failure := {"what": what, "exit": code, "joined": joined, "time": now()})
                     if ceo_merge_pending(result):  # an explicit CEO merge returns its failure to the CEO
                         return attention(repo, slug, result, why)
+                    if what == "./gate.sh" and code == 1 and main_failure(copy, base, joined, log, start, timeout, lock):
+                        return later(result, f"main {base} already fails the same unchanged tests; no fix round (see door-main.log)")
                     note(repo, slug, door_failures=[*failures, failure])
                     if failures:  # the door's own failed review: its fix round below round_cap, else the CEO's path
                         why = f"{door_failure(failures[0])}; on its retry, {why}"
                         end = path.with_name("door.log").read_text("utf-8", "replace").splitlines()[-40:]
                         write_json(path, {**read_json(path), "verdict": "fails", "ended": now(), "door": f"{why}.\n\n" + "".join(f"    {line}\n" for line in end)})
-                        event(repo, "failed", slug, f"{result.get('title') or result['order']}: at the door, {why}.")
+                        event(repo, "failed", slug, f"{result.get('title') or result['order']}: at the merge, {why}.")
                         return 1
-                    event(repo, "retry", slug, f"{result.get('title') or result['order']}: a retry of a failed door: {why}.")
+                    event(repo, "retry", slug, f"{result.get('title') or result['order']}: a retry of a failed merge: {why}.")
                     return later(result, why)
             mark(log, f"door: push and merge the joined commit {joined}")
             if joined != head:
@@ -180,21 +213,30 @@ def attention(repo, slug, result, why, conflicts=()):
     tried = {"ceo_merge": {**current["ceo_merge"], "tried": now(), "outcome": why}} if ceo_merge_pending(current) else {}
     note(repo, slug, attention=why, **tried, **({"conflicts": conflicts} if conflicts else {}))
     print(f"ceo: needs attention: {result['order']}: {why}", flush=True)
-    event(repo, "blocked", slug, f"{result.get('title') or result['order']}: the door cannot merge it: {why}.")
+    event(repo, "blocked", slug, f"{result.get('title') or result['order']}: it cannot be merged: {why}.")
     return 1
 
 def clear(repo, slug, result, pr, lock):
-    """Record the merge commit, delete the branch on origin, the worktree and the branch here; a door
-    cut off here is finished by the next, for each step can run again."""
+    """Record the merge commit, delete the branch on origin while it still names a commit of this merge,
+    then the worktree and the branch here; a door cut off here is finished by the next, for each step can run again."""
     merged = (pr.get("mergeCommit") or {}).get("oid")
     if not merged: return later(result, "the server names no merge commit yet")
     note(repo, slug, merged=merged)
     if not result.get("merged"):  # told once, though a door cut off below clears it again
         event(repo, "merged", slug, f"{result.get('title') or result['order']}: merged into main.")
     ref, wt, here = f"refs/heads/order/{slug}", repo / ".ceo" / "wt" / slug, {"cwd": repo, "pass_fds": (lock,)}
-    gone = git("push", "-q", "origin", "--delete", ref, timeout=NET, **here)
-    if gone.returncode and "remote ref does not exist" not in gone.stderr: return later(result, f"its branch on origin is not deleted yet: {gone.stderr.strip()}")
+    live = git("ls-remote", "--heads", "origin", ref, timeout=NET, **here)
+    if live.returncode: return later(result, f"its branch on origin cannot be read yet: {live.stderr.strip()}")
+    tip = dict(line.split("\t")[::-1] for line in live.stdout.splitlines()).get(ref)  # None: already deleted
+    if tip and tip in {merged, result.get("merge_commit"), result["head"], *result.get("joins", ())}:
+        # Pinned to the tip just read: work pushed after that moves the branch, and the server refuses the delete.
+        gone = git("push", "-q", f"--force-with-lease={ref}:{tip}", "origin", "--delete", ref, timeout=NET, **here)
+        if gone.returncode: return later(result, f"its branch on origin is not deleted yet: {gone.stderr.strip()}")
+    elif tip: print(f"ceo: {result['order']}: {ref} stays on origin at {tip}, work pushed after the merge", flush=True)
     left = git(*CHANGES, cwd=wt, pass_fds=(lock,)) if wt.exists() else None  # work saved there since the review stays, for the owner
+    head = rev(wt, "HEAD") if left else ""
+    if left and (not head or not on(repo, head, result["head"], "--branches", "--remotes", "--tags")):
+        return later(result, "its worktree HEAD is not retained by the reviewed commit, a branch or a tag")
     if left and (left.returncode or left.stdout.strip() or git("worktree", "remove", str(wt), **here).returncode): return later(result, "its worktree holds later work, or git will not remove it")
     git("worktree", "prune", **here)
     git("update-ref", "-d", ref, result["head"], **here)  # only while it names the reviewed commit
@@ -214,13 +256,14 @@ def join_moves(repo, cache=None):
                 record_on_main(repo, f"the join of {slug}", joining(repo, found, orders[found["order"]]))
 
 def joining(repo, found, row):
-    """A change for record_on_main(): the join round of found's run (routines/join.md), at its ROUND, filed."""
+    """A change for record_on_main(): the join at the next explicit ROUND, or ROUND 1 for an unnumbered order."""
     def change(base):
         order, number = found["order"], Path(found["order"]).name.split("-", 1)[0]
         new = f"orders/{number}-join-{found['head'][:7]}.md"  # one join of each head that met a conflict
         if blob(repo, base, new): return None  # filed before
         title, block, worker = parse_order(row["text"])
-        fills = {"title": title, "number": number, "round": str(row["round"]), "order": order, "head": found["head"],
+        round_ = re.search(r"^ROUND:[ \t]*(\d+)[ \t]*\r?$", row["text"].split("\n## ", 1)[0], re.M)
+        fills = {"title": title, "number": number, "round": str(int(round_[1]) + 1 if round_ else 1), "order": order, "head": found["head"],
                  "files": ", ".join(found["conflicts"]), "worker": f"\n## Worker\n{worker}\n" if worker else "", "block": block.rstrip("\n")}
         made = re.sub(r"<([a-z]+)>", lambda m: fills.get(m[1], m[0]), blob(repo, base, "routines/join.md") or (KERNEL.parent / "routines" / "join.md").read_text(encoding="utf-8"))
         return {new: made}, f"{order}: its join round {new}", parse_order(made) and new

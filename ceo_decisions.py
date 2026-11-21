@@ -118,7 +118,7 @@ def transform(raw, files, stall, cap, at, records=None):
             head = merge_head(answer, records or {})
         if decision == "wait" and any(one["decision"] == "wait" and one["order"] == path
                 and stall["last_progress"] <= datetime.fromisoformat(one["time"]).timestamp() for one in history):
-            raise Refused("a second wait on the same stall needs the owner")
+            raise Refused("a second wait on the same stop needs the owner")
         if decision in ("round", "revise"):
             text = answer.get("order")
             if not isinstance(text, str):
@@ -145,7 +145,7 @@ def transform(raw, files, stall, cap, at, records=None):
             if decision == "round":
                 round_ = max(round_, int(header(text, "ROUND", str(round_)).split()[0]))
                 if type(cap) is not int or cap < 1 or round_ > cap:
-                    raise Refused(f"round {round_} exceeds round_cap {cap}; revise or cut")
+                    raise Refused(f"`ROUND: {round_}` exceeds `round_cap` {cap}; revise or cut")
                 target = f"orders/{number:03d}-round-{round_}.md"
                 lineage = f"REPLACES: {path}"
             else:
@@ -156,32 +156,34 @@ def transform(raw, files, stall, cap, at, records=None):
                     words = (records or {}).get("owner.json", {}).get("words", [])
                     if not asked or not any(word.get("decision") == asked["id"] and word.get("answer")
                                             for word in words):
-                        raise Refused("a second revision needs the owner")
+                        raise Refused("a second revised order needs the owner")
                 def substance(value):
                     return re.sub(r"^(?:ORDER|ROUND|REPLACES|Revises):[^\n]*", "", value, flags=re.M).split()
                 if substance(text) == substance(current):
-                    raise Refused("a revision must change the order")
+                    raise Refused("a revised order must change the order it revises")
                 number = next_number(files)
                 target = f"orders/{number:03d}-{slugify(title)[:60].rstrip('-') or 'revision'}.md"
                 round_, lineage = 1, f"Revises: {path}"
+                plans = {}
                 for name, plan in files.items():
-                    if not name.startswith("plans/") or not name.endswith(".md"):
-                        continue
-                    if not any(re.search(rf"^- {re.escape(one)}(?:\s|$)", plan, re.M) for one in family):
-                        continue
-                    rows = parse_plan(plan)["orders"]
-                    replaced = {row["number"] for row in rows if row["path"] in family}
-                    if not replaced:
-                        continue
+                    if name.startswith("plans/") and name.endswith(".md"):
+                        try:
+                            plans[name] = parse_plan(plan)["orders"]
+                        except Refused:  # a plan that names none of the family is left as it is
+                            if any(re.search(rf"^- {re.escape(one)}(?:\s|$)", plan, re.M) for one in family):
+                                raise
+                replaced = {row["number"] for rows in plans.values() for row in rows if row["path"] in family}
+                for name in plans if replaced else ():  # any plan's after lines may wait on a replaced number
                     lines = []
-                    for line in plan.splitlines(keepends=True):
+                    for line in files[name].splitlines(keepends=True):
                         if line.startswith("- "):
                             line = re.sub(r"orders/[^\s]+\.md", lambda m: target if m[0] in family else m[0], line, count=1)
-                            line = re.sub(r"(?<= after )[0-9, ]+", lambda m: re.sub(r"\d+", lambda n:
-                                f"{number:03d}" if n[0] in replaced else n[0], m[0]), line)
+                            line = re.sub(r"^(- \S+ after )([0-9, ]+)", lambda m: m[1] + re.sub(r"\d+", lambda n:
+                                f"{number:03d}" if n[0] in replaced else n[0], m[2]), line)
                         lines.append(line)
-                    writes[name] = "".join(lines)
-                    parse_plan(writes[name])
+                    if "".join(lines) != files[name]:
+                        writes[name] = "".join(lines)
+                        parse_plan(writes[name])
             if target in files and decision == "round":  # the round it asks for is filed: recorded, never asked
                 reason = f"{target} is already filed: {reason}"
             elif target in files:
@@ -305,25 +307,21 @@ def brief(repo, files, stall, refused=""):
             + f"round_cap: {round_cap(repo)}\nQuoted records:\n{json.dumps(data, ensure_ascii=False)}\n").encode()
 
 def apply(repo, stall, raw, timeout=1800):
+    entry = {}
     def change(base):
         nonlocal entry
-        entry, writes = checked(repo, base, snapshot(repo, base), stall, raw, timeout)
-        if writes and superseded(repo, stall, base):
-            entry, writes = {}, {}  # A worker may have started during the draft probes.
-        return (writes, f"CEO {stall['slug']}: {entry['decision']}", entry) if writes else None
-    try:
-        record_on_main(repo, "CEO decision", change)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, Refused) as why:
-        entry = dict(id=identity(stall), time=now("microseconds"), order=f"orders/{stall['slug']}.md", stop=stall,
-                     decision="file" if stall.get("state") == "idle" else "ask", reason=f"CEO decision could not be applied: {why}",
-                     question=f"How should this stop proceed: {why}?")
-        def record_ask(base):
-            text = blob(repo, base, "decisions.md").rstrip() + "\n- " + json.dumps(entry, ensure_ascii=False) + "\n"
-            return {"decisions.md": text}, f"CEO {stall['slug']}: {entry['decision']}", entry
         try:
-            record_on_main(repo, "CEO ask", record_ask)
-        except (OSError, Refused):
-            pass  # The waiting row and applied.json still retain the ask if main cannot be written.
+            entry, writes = checked(repo, base, snapshot(repo, base), stall, raw, timeout)
+            if writes and superseded(repo, stall, base):
+                entry, writes = {}, {}  # A worker may have started during the draft probes.
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, Refused) as why:
+            entry = dict(id=identity(stall), time=now("microseconds"), order=f"orders/{stall['slug']}.md", stop=stall,
+                         decision="file" if stall.get("state") == "idle" else "ask", reason=f"CEO decision could not be applied: {why}",
+                         question=f"How should this stop proceed: {why}?")
+            writes = {"decisions.md": blob(repo, base, "decisions.md").rstrip() + "\n- " + json.dumps(entry, ensure_ascii=False) + "\n"}
+        return (writes, f"CEO {stall['slug']}: {entry['decision']}", entry) if writes else None
+    # A failed save must propagate: run() writes its receipt only after publication succeeds.
+    record_on_main(repo, "CEO decision", change)
     if not entry:
         return entry
     slug, decision = stall["slug"], entry["decision"]
@@ -345,7 +343,7 @@ def apply(repo, stall, raw, timeout=1800):
         event(repo, "waiting", slug, clipped(entry["question"]))
     if decision == "wait" and not any(one.get("time") == entry["time"] and one.get("slug") == slug
                                       for one in events(repo)[0]):
-        event(repo, "wait", slug, f"{slug}: waiting one more stall interval.", at=entry["time"])
+        event(repo, "wait", slug, f"{slug}: waiting one more interval.", at=entry["time"])
     path = repo / ".ceo" / "stalls" / f"{slug}.json"
     if decision == "wait" and read_json(path) == stall:
         path.unlink()
@@ -364,7 +362,7 @@ def unnamed(repo):
 
 def run(repo, key, timeout):
     if not re.fullmatch(r"[0-9a-f]{64}", key):
-        raise Refused("a decision key must be a stall digest")
+        raise Refused("a decision key must be a stop's digest")
     folder = repo / ".ceo" / "decisions" / key
     with open(folder / "lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

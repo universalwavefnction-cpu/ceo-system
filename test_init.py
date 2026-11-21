@@ -86,6 +86,20 @@ class Init(unittest.TestCase):
         path = self.tmp / "ceo" / "projects.txt"
         return path.read_text().splitlines() if path.exists() else []
 
+    def staged_only(self, repo, name):
+        """A line of name that only the index holds: staged, then gone from the working copy."""
+        path = repo / name
+        working = path.read_bytes()
+        path.write_bytes(working.rstrip(b"\n") + b"\nstaged-only\n")
+        self.git("add", "--", name, cwd=repo)
+        path.write_bytes(working)
+
+    def kept(self, repo):
+        """What a refused init leaves as it was: refs, index, every file of the repository, the list."""
+        files = {str(path.relative_to(repo)): path.read_bytes() for path in sorted(repo.rglob("*"))
+                 if ".git" not in path.relative_to(repo).parts and path.is_file()}
+        return self.git("for-each-ref", cwd=repo), self.git("ls-files", "--stage", cwd=repo), files, self.listed()
+
     def assert_refused(self, done):
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertRegex(done.stderr, r"^ceo: refused: [^\n]+\.\n$")
@@ -269,6 +283,46 @@ class Init(unittest.TestCase):
                 (repo / ".ceo").mkdir()
                 (repo / ".ceo" / "run").write_text("")
                 self.assertEqual(self.git("status", "--porcelain", cwd=repo), "")
+
+    def test_a_gitignore_with_changes_staged_that_init_must_add_to_refuses_and_changes_nothing(self):
+        # The commit holds .gitignore as HEAD has it and the owner's index is reset to that, so a change
+        # only staged would be in no commit and no index, nor in the working copy.
+        edited, added, removed = (self.project(name, None if name == "added" else "node_modules/\n")
+                                  for name in ("edited", "added", "removed"))
+        unborn = self.tmp / "unborn"  # no commit yet
+        unborn.mkdir()
+        self.git("init", "-q", "-b", "trunk", cwd=unborn)
+        self.staged_only(edited, ".gitignore")
+        (added / ".gitignore").write_text("node_modules/\n")  # staged as new
+        (unborn / ".gitignore").write_text("node_modules/\n")
+        for repo in (added, unborn):
+            self.git("add", ".gitignore", cwd=repo)
+        self.git("rm", "-q", "--cached", ".gitignore", cwd=removed)  # staged as deleted, the file stays
+        for repo in (edited, added, removed, unborn):
+            with self.subTest(repo.name):
+                before = self.kept(repo)
+                done = self.ceo("init", str(repo), cwd=self.tmp)
+                self.assert_refused(done)
+                self.assertRegex(done.stderr, r"\.gitignore has changes staged")
+                self.assertEqual(self.kept(repo), before)
+        # Once the owner has committed them, init goes ahead on top, and the change is in history.
+        self.git("commit", "-qm", "the owner's staged line", cwd=edited)
+        self.assertEqual(self.ceo("init", str(edited), cwd=self.tmp).returncode, 0)
+        self.assertEqual(self.git("show", "HEAD:.gitignore", cwd=edited), "node_modules/\nstaged-only\n.ceo/")
+        self.assertEqual(self.listed(), [str(edited)])
+
+    def test_a_change_only_staged_stays_staged_when_init_leaves_that_file_alone(self):
+        # app.txt is never init's; .gitignore is not while it holds the ignore rule already.
+        for name, held, written in (("app.txt", "node_modules/\n", FILES), (".gitignore", ".ceo/\n", FILES[1:])):
+            with self.subTest(name):
+                repo = self.project("stays" + name.strip("."), held)
+                self.staged_only(repo, name)
+                done = self.ceo("init", str(repo), cwd=self.tmp)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD", cwd=repo).splitlines(), written)
+                self.assertIn("staged-only", self.git("show", ":" + name, cwd=repo))
+                self.assertNotIn("staged-only", self.git("show", "HEAD:" + name, cwd=repo))
+                self.assertNotIn("staged-only", (repo / name).read_text())
 
     def test_the_owners_own_files_stay_as_they_are(self):
         (self.repo / "ceo.toml").write_text('name = "the owner\'s"\ndisk_floor_gb = 0\n')

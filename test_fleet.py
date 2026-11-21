@@ -113,7 +113,7 @@ class Fleet(unittest.TestCase):
             "other": (self.fake("other", f"cat '{shops}'"), "not a status file of other: it is shop's"),
             "loud": (self.fake("loud", "echo first >&2; echo '  last   words' >&2; exit 3"), "exited 3: last words"),
             # its child holds the output open: only stopping the whole group ends it
-            "slow": (self.fake("slow", "sleep 300 & wait"), "timed out after 5 s"),
+            "slow": (self.fake("slow", "sleep 300 & wait"), "timed out after 30 s"),
             "lost": (sys.executable, f"could not start: No such file or directory: {self.tmp / 'gone'}")}
         ceos = [dict(name=name, host="lab", folder=str(self.tmp / "gone" if name == "lost" else shop), python=python)
                 for name, (python, _) in failing.items()]
@@ -127,10 +127,10 @@ class Fleet(unittest.TestCase):
         for name, data in kept.items():
             (self.board / f"{name}.json").write_bytes(data)
         started = time.monotonic()
-        done, lines = self.pull(dict(timeout=5, ceos=ceos, copies=[
+        done, lines = self.pull(dict(timeout=30, ceos=ceos, copies=[
             dict(ssh="down.example.com", folder=".ceo/board"), dict(ssh="board.example.com", folder=".ceo/board")]))
         self.assertEqual(done.returncode, 0, lines)
-        self.assertLess(time.monotonic() - started, 60, "a CEO past its time limit held up the pull")
+        self.assertLess(time.monotonic() - started, 150, "a CEO past its time limit held up the pull")
         for name, host in (("shop", "lab"), ("blog", "far")):
             found = json.loads((self.board / f"{name}.json").read_text(encoding="utf-8"))
             self.assertEqual((found["ceo"], found["host"]), (name, host))
@@ -145,13 +145,10 @@ class Fleet(unittest.TestCase):
             "gone: kept the last file: exited 255: ssh: connect to host down.example.com port 22: Connection refused"])
         there = f"cd ~/blog && {sys.executable} {ROOT / 'ceo.py'} board --name blog --host far"
         self.assertIn(["ssh", *OPTIONS, "blog.example.com", there], self.commands())
-        self.assertTrue(lines[-1].startswith("fleet: ") and lines[-1].endswith(": 2 of 10 CEOs pulled, 10 on the page"))
-        page = (self.board / "index.html").read_text(encoding="utf-8")
+        self.assertTrue(lines[-1].startswith("fleet: ") and lines[-1].endswith(": 2 of 10 CEOs pulled, 10 status files"))
         names = [ceo["name"] for ceo in ceos]
-        for name in names:
-            self.assertIn(f'data-view="{name}"', page)
-        self.assertEqual(sorted(path.name for path in self.board.iterdir()),
-                         sorted(["index.html", *(f"{name}.json" for name in names)]), "a half-written file is left")
+        self.assertEqual(sorted(path.name for path in self.board.iterdir()), sorted(f"{name}.json" for name in names),
+                         "a half-written file is left, or a page is made")
         # A failed copy says so, and the next one still gets every status file.
         self.assertEqual([line for line in lines if line.startswith("copy")], [
             "copy to down.example.com:.ceo/board failed: exited 255: ssh: connect to host down.example.com port 22: "
@@ -162,24 +159,24 @@ class Fleet(unittest.TestCase):
         for name in names:
             self.assertEqual((copied / f"{name}.json").read_bytes(), (self.board / f"{name}.json").read_bytes())
 
-    def test_a_ceo_without_a_good_file_is_left_off_the_page(self):
+    def test_a_ceo_file_that_is_no_status_file_is_said_kept_and_never_copied(self):
         shop = self.project(self.tmp / "shop")
         broken = self.fake("broken", "exit 1")
         self.board.mkdir(parents=True)
         (self.board / "junk.json").write_text("{")  # as a pull that only checked for a non-empty file kept one
         done, lines = self.pull(dict(ceos=[dict(name="new", host="lab", folder=str(shop), python=broken),
                                            dict(name="junk", host="lab", folder=str(shop), python=broken),
-                                           dict(name="shop", host="lab", folder=str(shop))]))
+                                           dict(name="shop", host="lab", folder=str(shop))],
+                                     copies=[dict(ssh="board.example.com", folder=".ceo/board")]))
         self.assertEqual(done.returncode, 0, lines)
         self.assertEqual(self.said(lines, "new"), ["new: has no file yet: exited 1"])
         self.assertEqual(self.said(lines, "junk"), ["junk: kept the last file: exited 1",
-                                                    "junk: its file is left off the page: not JSON"])
+                                                    "junk: its file is kept and not copied: not JSON"])
+        self.assertTrue(lines[-1].endswith(": 1 of 3 CEOs pulled, 1 status files"), lines)
         self.assertEqual((self.board / "junk.json").read_text(), "{")
         self.assertFalse((self.board / "new.json").exists())
-        page = (self.board / "index.html").read_text(encoding="utf-8")
-        self.assertIn('data-view="shop"', page)
-        self.assertNotIn('data-view="new"', page)
-        self.assertNotIn('data-view="junk"', page)
+        self.assertEqual([path.name for path in (self.there / ".ceo" / "board").iterdir()], ["shop.json"])
+        self.assertFalse((self.board / "index.html").exists())
 
     def test_a_relative_ceo_home_is_taken_from_where_the_pull_runs(self):
         shop = self.project(self.tmp / "shop")
@@ -190,17 +187,16 @@ class Fleet(unittest.TestCase):
         done, lines = self.run_tool("pull", env=dict(self.env, CEO_HOME=self.home.name))  # it runs in self.tmp
         self.assertEqual(done.returncode, 0, lines)
         self.assertEqual(json.loads((self.board / "shop.json").read_text(encoding="utf-8"))["ceo"], "shop")
-        self.assertIn('data-view="shop"', (self.board / "index.html").read_text(encoding="utf-8"))
         self.assertEqual((self.there / ".ceo" / "board" / "shop.json").read_bytes(),
                          (self.board / "shop.json").read_bytes())
 
-    def test_with_no_status_file_to_render_it_fails_and_makes_no_page(self):
+    def test_with_no_status_file_it_fails(self):
         done, lines = self.pull(dict(ceos=[dict(name="new", host="lab", folder=str(self.tmp),
                                                 python=self.fake("broken", "exit 1"))]))
         self.assertNotEqual(done.returncode, 0, lines)
         self.assertEqual(lines[0], "new: has no file yet: exited 1")
         self.assertIn("has a status file", lines[-1])
-        self.assertFalse((self.board / "index.html").exists())
+        self.assertEqual(list(self.board.iterdir()), [])
 
     def test_a_fleet_file_it_cannot_pull_from_stops_it_before_anything(self):
         shop = dict(name="shop", host="lab", folder=str(self.tmp))

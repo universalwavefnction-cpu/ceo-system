@@ -1,0 +1,84 @@
+/* The plan sheet (plan.js), as the ring demo drew it: a panel from the right over a dim scrim, in the desk's tokens
+   (rings.css), so light and dark follow the desk's. It slides in once, when it opens (.in), and never on a redraw. */
+.pl-scrim { position: fixed; inset: 0; z-index: 20; background: rgba(10, 8, 12, .32); }
+.pl { position: fixed; top: 0; right: 0; bottom: 0; z-index: 21; width: min(680px, 100%); box-sizing: border-box; overflow: auto;
+  padding: 26px 30px 40px; background: var(--surface); color: var(--ink); box-shadow: -18px 0 48px -12px rgba(0, 0, 0, .28); }
+.pl-scrim.in { animation: pl-fade .25s ease-out; }
+.pl.in { animation: pl-slide .42s cubic-bezier(.2, .9, .25, 1); }
+@keyframes pl-fade { from { opacity: 0; } }
+@keyframes pl-slide { from { transform: translateX(104%); } }
+.pl-top { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+.pl-top h2 { flex: 1; margin: 0; font-size: 22px; letter-spacing: -.02em; }
+.pl-x { width: 28px; height: 28px; border: 0; border-radius: 50%; background: var(--track); color: var(--ink-2); font-size: 14px; cursor: pointer; }
+.pl-sub { display: flex; align-items: center; gap: 8px; margin: 0 0 18px; color: var(--ink-2); font-size: 13px; }
+.pl-sub b { color: var(--ink); font-weight: 600; }
+.pl-sub .sd { width: 8px; height: 8px; border-radius: 50%; background: var(--stale); box-shadow: none; }
+.pl-sub[data-standing="green"] .sd { background: #34a35a; }
+.pl-sub[data-standing="yellow"] .sd { background: #d29a2c; }
+.pl-sub[data-standing="red"] .sd { background: var(--coral); }
+/* The room's blocks, moved as they are: its notes, the two thumbs and the questions owed, in the sheet's tokens. */
+.pl .note { margin: 0 0 14px; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2); }
+.pl .note b { color: var(--ink); }
+.pl .thumbs .cz-btn { border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); }
+.pl .thumbs .cz-btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--surface); }
+.pl .r-asks { margin: 0 0 18px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); }
+.pl .r-asks h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.pl .r-asks[data-asks="0"] h3 { color: var(--ink-3); }
+.pl .r-ask { border-top-color: var(--line); }
+.pl .r-ask b { color: var(--coral); }
+.pl-intent { padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); margin: 0 0 18px; }
+.pl-intent h3 { margin: 0 0 10px; font-size: 15px; letter-spacing: -.01em; }
+.pl-intent dl { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 13px; }
+.pl-intent dt { padding-top: 2px; color: var(--ink-3); font-size: 11px; letter-spacing: .07em; text-transform: uppercase; }
+.pl-intent dt:empty { display: none; }
+.pl-intent dt:empty + dd { grid-column: 1 / -1; color: var(--ink-2); }
+.pl-intent dd { margin: 0; }
+.pl-num { display: flex; align-items: baseline; gap: 12px; margin: 4px 0 6px; }
+.pl-num .big small { font-size: 20px; }
+.pl-num span { color: var(--ink-2); font-size: 13px; }
+.pl-rule { margin: 0 0 18px; color: var(--ink-3); font-size: 11.5px; }
+.pl-stage { margin: 0 0 18px; }
+.pl-stage h3 { display: flex; gap: 8px; align-items: baseline; margin: 0 0 4px; font-size: 14px; }
+.pl-stage h3 .k { color: var(--ink-3); font: 600 12px var(--num); }
+.pl-stage h3 .n { margin-left: auto; color: var(--ink-3); font: 500 12px var(--num); }
+.pl-stage .proof { margin: 0 0 6px; color: var(--ink-2); font-size: 12px; }
+.pl-stage .proof ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.pl-stage .proof li { display: flex; gap: 8px; align-items: center; padding: 2px 0; }
+.pl-bar { height: 4px; margin: 2px 0 8px; border-radius: 2px; background: var(--track); overflow: hidden; }
+.pl-bar i { display: block; height: 100%; background: var(--sunset); }
+.pl-ol { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; }
+.pl-ol li { display: grid; grid-template-columns: 16px 32px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px 12px;
+  border-top: 1px solid var(--line); font-size: 12.5px; }
+.pl-ol li:first-child { border-top: 0; }
+.pl-ol li .no { color: var(--ink-3); font: 500 11.5px var(--num); }
+.pl-ol li .tt { overflow-wrap: anywhere; }  /* names wrap whole: a narrow sheet must still read every order top to bottom */
+.pl-ol li .w { color: var(--ink); font-size: 11.5px; font-weight: 500; }
+.pl-ol li.landed, .pl-ol li.landed .w, .pl-ol li.cut .w { color: var(--ink-2); font-weight: 400; }
+.pl-ol li.cut .tt { color: var(--ink-3); text-decoration: line-through; }
+.ps { display: inline-block; margin-right: 7px; padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; }
+.ps-passed { background: color-mix(in srgb, var(--magenta) 14%, transparent); color: var(--magenta); }
+.ps-not-yet-run, .ps-none { border: 1px dashed var(--line-2); color: var(--ink-3); }
+.ps-failed { background: var(--ink); color: var(--surface); }
+/* Order marks, Reminders-style circles, as the demo drew them. */
+.pl .mark { width: 14px; height: 14px; box-sizing: border-box; border-radius: 50%; flex: none; display: inline-grid; place-items: center; }
+.pl .mark.landed { background: var(--sunset); }
+.pl .mark.landed::after { content: ""; width: 6px; height: 3px; border: 1.6px solid #fff; border-top: 0; border-right: 0;
+  transform: translateY(-1px) rotate(-45deg); }
+.pl .mark.building, .pl .mark.in-review { border: 1.6px solid var(--deep); border-top-color: transparent; animation: pl-spin 1.6s linear infinite; }
+.pl .mark.in-review { animation-duration: 3s; }
+.pl .mark.queued { border: 1.4px solid var(--line-2); }
+.pl .mark.held { background: var(--coral); }
+.pl .mark.held::after { content: "!"; color: #fff; font: 700 10px/1 var(--font); }
+.pl .mark.not-filed { border: 1.4px dashed var(--ink-3); opacity: .7; }
+.pl .mark.cut { border: 1.4px solid var(--line); opacity: .5; }
+@keyframes pl-spin { to { transform: rotate(360deg); } }
+.pl-out { margin-top: 26px; padding-top: 16px; border-top: 2px dashed var(--line-2); }
+.pl-out h3 { margin: 0 0 4px; font-size: 14px; }
+.pl-out p { margin: 0 0 10px; color: var(--ink-2); font-size: 12.5px; }
+.pl-out .pl-ol li { grid-template-columns: 16px minmax(0, 1fr); }
+.pl-none { padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); color: var(--ink-2); }
+.pl-none b { color: var(--ink); }
+.pl-eta { margin: -10px 0 2px; color: var(--ink-2); font-size: 13px; }
+.pl-eta b { color: var(--ink); font-weight: 600; }
+.pl-how { margin: 0 0 18px; color: var(--ink-3); font-size: 11.5px; }
+.pl-stage h3 .due { color: var(--ink-3); font: 500 12px var(--num); }

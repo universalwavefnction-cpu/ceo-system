@@ -1,13 +1,75 @@
 """The line ear as a process: the kernel's own board writer over real ticks, real git and the door, a real ear,
 and a Bot API on a free loopback port, the one boundary stood in for."""
-import json, os, signal, subprocess, sys, time, unittest
+import contextlib, json, os, signal, subprocess, sys, threading, time, unittest
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import ceo
 from test_ceo import order_text
 from test_door import DoorCase
 from test_filed import stall_clock
-from test_telegram_board import OWNER, TOKEN, StandIn
 EAR = Path(ceo.__file__).resolve().parent / "ears" / "telegram-line.py"
+TOKEN, OWNER = "4242:offline-board-token", 1001
+def row(slug, state="waiting", **more):
+    return dict(slug=slug, state=state, order=f"orders/{slug}.md", since=datetime.now(timezone.utc).isoformat(),
+                sentence=f"Order {slug} of its CEO.", question="Agree or decline?",
+                choices=[dict(pick="agree", text="agree")]) | more
+class StandIn:
+    """Keep every call, including failures; only accepted sends count as delivered."""
+    def __init__(self, case):
+        self.lock = threading.Lock()
+        self.calls, self.delivered = [], []
+        self.failure_method, self.failure_text, self.failure_code = None, None, 200
+        api = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                params = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+                method = self.path.rsplit("/", 1)[-1]
+                with api.lock:
+                    api.calls.append((method, params))
+                    fail = (method == api.failure_method or
+                            (api.failure_text and api.failure_text in params.get("text", "")))
+                    code = api.failure_code if fail else 200
+                    if self.path != f"/bot{TOKEN}/{method}":
+                        code, said = 401, dict(ok=False, description="Unauthorized")
+                    elif fail:
+                        said = dict(ok=False, description=f"Failure at /bot{TOKEN}/{method}\ntry again")
+                    elif method == "sendMessage":
+                        api.delivered.append(params)
+                        said = dict(ok=True, result=dict(message_id=len(api.delivered),
+                                    chat={"id": params["chat_id"]}, date=int(time.time()), text=params["text"]))
+                    else:
+                        said = dict(ok=True, result=True)
+                body = json.dumps(said).encode()
+                with contextlib.suppress(ConnectionError):
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        case.addCleanup(self.close)
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.calls), list(self.delivered)
+
+    def fail(self, method=None, text=None, code=200):
+        with self.lock:
+            self.failure_method, self.failure_text, self.failure_code = method, text, code
 DAY, NEXT = "2026-11-10", "2026-11-11"
 NOON = DAY + "T12:00:00"  # local time, as the ear's clock reads it: no pass of a test meets a digest by chance
 ORDERS = {"001-cart": "Add the cart", "002-pay": "Take the payment", "003-later": "Later work"}
@@ -78,7 +140,7 @@ class Line(DoorCase):
         self.assertTrue(line.endswith(f" · {STANDING} · 1 question waits for you"), line)
         self.assertLessEqual(len(line), 300)
         self.assertEqual(self.told(), [], "the bell was told twice")
-        self.assertEqual(self.told(DAY + "T21:00:00"), [f"shop · {STANDING} · 1 question waits for you · 1 bell in"
+        self.assertEqual(self.told(DAY + "T21:00:00"), [f"shop · {STANDING} · 1 question waits for you · 1 question in"
                                                         " the last day"], "the evening digest")
     def test_a_new_question_sends_one_line_and_one_waiting_at_first_sight_none(self):
         self.ask("002-pay", "Card or cash?")
@@ -129,7 +191,6 @@ class Line(DoorCase):
         self.assertIsNone(ear.poll(), "the ear stopped by itself")
 import tempfile
 from datetime import date, timedelta
-from test_telegram_board import row
 def plan(path, title, orders, landed=0, cut=0, building=0):
     return dict(plan=f"plans/{path}.md", title=title, orders=orders, landed=landed, cut=cut, building=building)
 class Plain(unittest.TestCase):
@@ -212,6 +273,21 @@ class Plain(unittest.TestCase):
         self.assertEqual(self.told(NEXT + "T08:00:00"), [])
         self.assertEqual(self.told(NEXT + "T21:00:00"), ["Nothing is open and nothing waits for you"])
         self.assertEqual(self.told(NEXT + "T21:05:00"), [])
+    def test_the_weeks_report_goes_whole_and_first_outside_the_days_four_lines_and_into_no_digest(self):
+        self.write("alpha", every=[plan("a", "Alpha work", 3)])
+        self.assertEqual(self.told(DAY + "T08:00:00"), [])
+        report = "The week of 1 to 7 November: thumbs up 50 %.\n1. One.\n2. Two.\n3. Three.\nThe whole report: results/w.md"
+        at = "2026-11-10T07:00:00+00:00"
+        bells = [dict(key=f"k{n}", line=f"bell {n}", time=at) for n in range(5)]
+        self.write("alpha", every=[plan("a", "Alpha work", 3)], bells=[*bells, dict(
+            key="week 2026-11-08", kind="week", line="The report is on main", message=report, time=at)])
+        standing = "Alpha work · 0 of 3 in · 0 building · nothing needs you"
+        self.assertEqual(self.told(DAY + "T08:30:00"), [report] + [f"alpha · bell {n} · {standing}" for n in range(4)])
+        self.assertEqual(self.told(DAY + "T08:40:00"), [], "the report was sent twice")
+        self.assertEqual(self.told(DAY + "T09:00:00"), [f"alpha · {standing} · 5 questions in the last day\nand 1 more event"])
+        self.home.joinpath("telegram-line.json").unlink()  # a line that first sees a project holding the report tells it
+        self.assertEqual(self.told(DAY + "T09:10:00"), [report])
+        self.assertEqual(self.told(DAY + "T09:20:00"), [])
     def test_a_digest_names_each_project_with_something_open_and_its_bells(self):
         bell = dict(key="k1", line="`001-a` is stuck", time="2026-11-10T11:00:00+00:00")
         self.write("alpha", every=[plan("a", "Alpha work", 4, landed=1, building=2)], bells=[bell, dict(bell, key="k2")])
@@ -219,7 +295,7 @@ class Plain(unittest.TestCase):
         self.write("gamma", rows=[row("003-c", question="Yes?")])
         self.assertEqual(self.told(DAY + "T08:00:00"), [])
         self.assertEqual(self.told(DAY + "T09:00:00"), [
-            "alpha · Alpha work · 1 of 4 in · 2 building · nothing needs you · 2 bells in the last day\n"
+            "alpha · Alpha work · 1 of 4 in · 2 building · nothing needs you · 2 questions in the last day\n"
             "gamma · no open plan · 1 question waits for you"])
     def test_a_blank_token_or_an_owner_that_is_not_digits_sends_nothing_and_exits_2(self):
         self.write("alpha", rows=[row("001-a")])

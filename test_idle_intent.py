@@ -52,7 +52,7 @@ class IdleIntent(TickCase):
             for folder in (self.repo / ".ceo" / "decisions").glob("*"):
                 self.wait_for((folder / "applied.json").exists, "the woken CEO answered")
         status = (self.repo / "STATUS.md").read_text()
-        return [line for line in status.split("## Needs attention\n", 1)[-1].splitlines() if line.startswith(LINE)]
+        return [line for line in status.split("## Held\n", 1)[-1].splitlines() if line.startswith(LINE)]
 
     def snapshot(self):
         return ceo.stall_snapshot(self.repo, ceo.ready_times(self.repo))
@@ -142,6 +142,61 @@ class IdleIntent(TickCase):
         self.assertEqual(list((self.repo / ".ceo" / "decisions").glob("*")), [], "a CEO was sent")
         self.assertEqual(self.bells(time.time()), [], "it rang before the spell was 30 minutes old")
         self.assertEqual(len(self.bells(time.time() + HALF)), 1)
+
+
+class MissingMap(TickCase):
+    """An open intent whose file draws no `### ` stage under `## Map` is said under Needs attention and rings once."""
+    NAMED = ("intents/bare.md", "intents/empty.md", "intents/drawn.md", "intents/shut.md")
+
+    def setUp(self):
+        super().setUp()
+        for path, text in (
+                ("intents/bare.md", "# Bare\n\nOutcome: the desk counts this plan.\n"),
+                ("intents/empty.md", "# Empty\n\n## Map\nStages come later.\n\n## Notes\n### Not a stage\n"),
+                ("intents/drawn.md", "# Drawn\n\n## Map\n### One\n- plans/one.md — the first\n"),
+                ("intents/shut.md", "# Shut\n\nNo map, and closed.\n"), ("intents/shut.closed", "Its proof is met.\n"),
+                ("orders/001-first.md", order_text("test -f built", title="The first step")),
+                ("orders/001-first.cut", "Spent.\n")):
+            (self.repo / path).parent.mkdir(exist_ok=True)
+            (self.repo / path).write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "four intents, two of them open without a map")
+        (self.repo / ".ceo").mkdir()
+        ceo.wait_on(self.repo, "001-first", {"order": "orders/001-first.md", "title": "001-first",
+                                             "question": "Which way?"})  # the idle rule stays quiet
+
+    def passes(self, times):
+        for _ in range(times):
+            self.tick("--worker", self.model("build"), "--reviewer", self.model("clean"))
+        status = (self.repo / "STATUS.md").read_text()
+        attention = status.split("## Held\n", 1)[-1].split("\n\n", 1)[0].splitlines()
+        bells = {path.name: json.loads(path.read_text()) for path in (self.repo / ".ceo" / "bells").glob("*.json")}
+        return ({name: [line for line in attention if f"`{name}`" in line] for name in self.NAMED},
+                {name: [one for one in bells.values() if f"`{name}`" in one["line"]] for name in self.NAMED}, bells)
+
+    def test_it_is_said_and_rings_once_whatever_waits_and_goes_once_mapped_or_closed(self):
+        said, rung, bells = self.passes(1)
+        for name in self.NAMED[:2]:
+            self.assertEqual((len(said[name]), len(rung[name])), (1, 1), f"{name}: {said} {rung}")
+        for name in self.NAMED[2:]:
+            self.assertEqual((said[name], rung[name]), ([], []), f"{name} draws a map or is closed, and is named")
+        self.assertEqual(self.passes(2)[::2], (said, bells), "a later pass said it again or rang anew")
+        (self.repo / "intents" / "bare.md").write_text("# Bare\n\n## Map\n### One\n- plans/one.md — the first\n")
+        (self.repo / "intents" / "empty.closed").write_text("Dropped.\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "a map drawn, an intent closed")
+        later, _, bells_later = self.passes(1)
+        self.assertEqual(later, {name: [] for name in self.NAMED}, "a line outlived its missing map")
+        self.assertEqual(bells_later, bells, "a bell rang after its map was drawn or its intent closed")
+
+    def test_paths_whose_slugs_collide_each_ring_their_own_bell(self):
+        for name in ("a-b.md", "a_b.md"):
+            (self.repo / "intents" / name).write_text("# Open intent without a map\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "two intents one slug apart")
+        ceo.ring(self.repo, {}, time.time())
+        keys = {json.loads(path.read_text())["key"] for path in (self.repo / ".ceo" / "bells").glob("unmapped-*.json")}
+        self.assertLessEqual({"unmapped intents/a-b.md", "unmapped intents/a_b.md"}, keys, "a colliding slug ate a bell")
 
 
 if __name__ == "__main__":

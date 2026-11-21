@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""The board pull: every CEO's status file, from the owner's own list, into $CEO_HOME/board, and the page made from
-them (standard library only; it imports no kernel module, so a fault elsewhere in the kernel cannot stop the board).
+"""The board pull: every CEO's status file, from the owner's own list, into $CEO_HOME/board, where the desk and the menu
+bar read them (standard library only; it imports no kernel module, so a fault elsewhere in the kernel cannot stop it).
 
     tools/fleet.py pull
     tools/fleet.py install <folder>
 
 pull reads $CEO_HOME/fleet.json (CEO_HOME defaults to ~/.ceo), outside every repository; tools/fleet.example.json
-shows one. Its `ceos` come in the page's order, each with a `name`, the `host` the page shows and the `folder` of its
+shows one. Its `ceos` each have a `name`, the `host` its status file names and the `folder` of its
 project. A local entry runs this kernel's ceo.py there, with its optional `python` (the python running this tool by
 default). An entry with `ssh`, a target as ssh takes it, so an alias of ~/.ssh/config works, runs
 `cd <folder> && <python> <kernel> board ...` on that host: `kernel`, the path of ceo.py there, is required, `python`
 is python3 by default, and all three pass as written, so a leading ~ expands there. `timeout` is the seconds any one
 command may take, 120 by default; each of `copies`, {"ssh": ..., "folder": ...}, gets the status files by scp, for a
-board served on another host. A CEO's file is replaced, whole, only by output that is a status file of that CEO;
+board kept on another host. A CEO's file is replaced, whole, only by output that is a status file of that CEO;
 else its last good file stays and one line says why. A file there that fails the same test, as an older pull could
-leave one, is left off the page, which would refuse it whole. The pull exits 0 once the page is written, whatever CEO
-or copy failed; it fails when fleet.json cannot be pulled from (then nothing is pulled or made), when no CEO has a
-status file to render, and when the page cannot be made.
+leave one, is said, kept and never copied. The pull exits 0 whatever CEO or copy failed; it fails when fleet.json
+cannot be pulled from (then nothing is pulled), and when no CEO has a status file.
 
 install <folder> writes <folder>/ceo-kernel.fleet.plist, the LaunchAgent that runs pull every 300 s with this
 CEO_HOME and logs to $CEO_HOME/board/fleet.log, and prints the launchctl line that loads it (when a job of that
@@ -42,7 +41,7 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-KERNEL = HERE.parent / "ceo.py"  # this kernel's own: every local entry and the page run it
+KERNEL = HERE.parent / "ceo.py"  # this kernel's own: every local entry runs it
 EXAMPLE = HERE / "fleet.example.json"
 LABEL = "ceo-kernel.fleet"
 SSH = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10")  # never a prompt; a host that does not answer fails in 10 s
@@ -56,8 +55,8 @@ class Wrong(Exception):
 
 
 def home():
-    """$CEO_HOME, ~/.ceo by default, as ceo_base.home() has it, made absolute: the page and the copies run from inside
-    the board folder, where a relative one would name another."""
+    """$CEO_HOME, ~/.ceo by default, as ceo_base.home() has it, made absolute: the copies run from inside the board
+    folder, where a relative one would name another."""
     return Path(os.path.abspath(Path(os.environ.get("CEO_HOME") or "~/.ceo").expanduser()))
 
 
@@ -137,7 +136,7 @@ def attempt(args, cwd, limit):
 
 
 def fault(data, name):
-    """Why data is not a status file of the CEO name, by the test board.read makes; None when it is one."""
+    """Why data is not a status file of the CEO name, by the test the desk's rulebook makes; None when it is one."""
     try:
         found = json.loads(data.decode("utf-8"))
     except (ValueError, RecursionError):  # not UTF-8, cut off, or nested past what json reads
@@ -145,7 +144,7 @@ def fault(data, name):
     if not (isinstance(found, dict) and isinstance(found.get("ceo"), str) and found["ceo"]
             and isinstance(found.get("status"), dict) and isinstance(found.get("wave"), dict)):
         return f"not a status file of {name}"
-    if found["ceo"] != name:  # board --page refuses a page with two files of one CEO
+    if found["ceo"] != name:  # the desk reads a second file of one CEO as unreadable
         return f"not a status file of {name}: it is {found['ceo']}'s"
     return None
 
@@ -204,25 +203,21 @@ def pull():
                 bad = fault(file.read_bytes(), entry["name"])
             except OSError as err:
                 bad = f"unreadable: {err.strerror}"
-            if bad:  # a file written before this pull, by hand or by an older one; it would refuse the whole page
-                print(f"{entry['name']}: its file is left off the page: {bad}")
+            if bad:  # a file written before this pull, by hand or by an older one
+                print(f"{entry['name']}: its file is kept and not copied: {bad}")
             else:
                 files.append(str(file))
     if not files:
-        sys.exit(f"fleet: no CEO of {path} has a status file in {board} to render")
-    _, failed = attempt([sys.executable, str(KERNEL), "board", "--page", *files, "--out", str(board / "index.html")],
-                        board, limit)
-    for copy in copies:  # the files, whatever the page did: a board served elsewhere renders its own
+        sys.exit(f"fleet: no CEO of {path} has a status file in {board}")
+    for copy in copies:  # every other host's board folder keeps each status file too
         target = f"{copy['ssh']}:{copy['folder']}"
         for args in (["ssh", *SSH, copy["ssh"], f"mkdir -p {copy['folder']}"],
                      ["scp", "-q", *SSH, *files, f"{target}/"]):
             if why := attempt(args, board, limit)[1]:
                 print(f"copy to {target} failed: {why}")
                 break
-    if failed:
-        sys.exit(f"fleet: the page was not made: {failed}")
     print(f"fleet: {datetime.now().astimezone().isoformat(timespec='seconds')}: {whys.count(None)} of {len(ceos)} "
-          f"CEOs pulled, {len(files)} on the page")
+          f"CEOs pulled, {len(files)} status files")
     return 0
 
 
@@ -244,7 +239,7 @@ def install(folder):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tools/fleet.py", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("pull", help="every CEO's status file of $CEO_HOME/fleet.json, then the page")
+    sub.add_parser("pull", help="every CEO's status file of $CEO_HOME/fleet.json")
     sub.add_parser("install", help="write the LaunchAgent that pulls every 300 s").add_argument(
         "folder", help="where it goes; ~/Library/LaunchAgents is where launchd finds it at login")
     args = parser.parse_args(argv)

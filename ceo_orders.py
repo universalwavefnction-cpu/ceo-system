@@ -172,7 +172,7 @@ def shared_numbers(orders):
                 or any(row.get(key) for key in ("merged", "complete", "cut", "state", "started", "phase"))):
             continue
         yield (f"- `{path}` is filed and cannot start: it shares number {Path(path).name.split('-', 1)[0]} with "
-               + ", ".join(f"`{p}`" for p in firsts if p != path) + ", so they are read as rounds of one order"
+               + ", ".join(f"`{p}`" for p in firsts if p != path) + ", so they are read as one order"
                + ("" if family["finished"] else f" whose latest is `{family['latest']}`") + ": renumber it")
 
 def order_active(repo, slug, source=None, for_merge=False, cache=None):
@@ -236,7 +236,7 @@ def plan_snapshot(repo, source=None, cache=None):
                             started=run_recorded(repo, slug), waiting=(ceo / "waiting" / f"{slug}.json").exists(),
                             filed=filed.get(path) or (0 if source else (repo / path).stat().st_mtime))
     # A plan that cannot be read still holds the orders it lists, and what they wait for: none of them starts alone.
-    listing = re.compile(r"^- (orders/([0-9]{3})-[a-z0-9-]+\.md)(?: after ([0-9]{3}(?:, *[0-9]{3})*))?", re.M)
+    listing = re.compile(r"^- (orders/([0-9]+)-[a-z0-9-]+\.md)(?: after ([0-9]{3}(?:, *[0-9]{3})*))?", re.M)
     lines = listing.findall("\n".join(texts.values()))
     members, plans = sorted({path for path, _, _ in lines}), {}
     afters = {n: set(re.findall("[0-9]{3}", " ".join(a for _, m, a in lines if m == n))) for _, n, _ in lines}
@@ -364,7 +364,7 @@ def round_reason(repo, text):
     cap = settings(repo).get("round_cap", 3)
     if type(cap) is not int or cap < 1:
         raise Refused("round_cap in ceo.toml must be a positive integer")
-    return f"ROUND: {found[1]} exceeds round_cap {cap}" if found and int(found[1]) > cap else ""
+    return f"`ROUND: {found[1]}` exceeds `round_cap` {cap}" if found and int(found[1]) > cap else ""
 
 def ran_before(repo, slug):
     """Why a run of slug cannot begin, a worktree, record or branch of a run before it being there, or an empty

@@ -41,13 +41,15 @@ def files(repo):
     return {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()}
 def blank(plan, title, stands, needs=0):
     return dict(plan=plan, title=title, orders=needs, landed=0, cut=0, building=0, merged_at=None, stands=stands)
-def row(slug, state, plan, title=None):
-    return dict(number=slug[:3], title=title or f"The {slug}", state=state, plan=plan)
+def row(slug, state, plan, title=None, merged_at=None):
+    return dict(number=slug[:3], title=title or f"The {slug}", state=state, plan=plan, merged_at=merged_at)
 def unfiled(plan, *needs):
-    return [dict(number=None, title=need, state="not filed", plan=plan) for need in needs]
+    return [dict(number=None, title=need, state="not filed", plan=plan, merged_at=None) for need in needs]
 def stage(title, plans=(), departments=(), state="ahead", done_at=None, orders=()):
+    """A stage as the status file says it, each of its department lines not yet run: no row of proof names one."""
     return dict(title=title, plans=list(plans), departments=list(departments), state=state, done_at=done_at,
-                orders=list(orders))
+                orders=list(orders), proof=[dict(line=one, row=None, state="not yet run") for one in departments],
+                proven="not yet run" if departments else "none")
 class Board:
     def board(self):
         """The real `ceo.py board --name`, which writes nothing in the project."""
@@ -63,6 +65,9 @@ class Map(DoorCase, Board):
         for slug in slugs:
             self.tick_while(lambda: "cleared" in ceo.read_json(self.run_dir(slug) / "result.json"), slug, *work)
         self.wait_for(lambda: not ceo.agents(self.repo), "every agent of the project ended")  # none writes after
+        # "cleared" does not mean fetched: the door makes and pushes each merge commit in its own clone of origin, and a
+        # tick's fetch can run before that push lands, so this folder may not hold the commit yet. Fetch it as a tick does.
+        self.git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
         stamps = [int(self.git("show", "-s", "--format=%ct", self.read(slug)["merged"])) for slug in slugs]
         self.assertTrue(all(self.began <= stamp <= time.time() + 1 for stamp in stamps), "no merge time of this run")
         return [datetime.fromtimestamp(stamp, timezone.utc).isoformat() for stamp in stamps]
@@ -94,15 +99,17 @@ class Map(DoorCase, Board):
         later = [stage("Ahead", [blank("plans/three.md", "Drafted only.", "drafted", 2),
                                  blank("plans/four.md", "Only planned.", "planned")],
                        orders=unfiled("plans/three.md", "The receipt is mailed", "The refund is booked")), stage("Later")]
-        first = [row("001-cart", "landed", "plans/one.md"), row("002-pay", "landed", "plans/one.md")]
-        second = [row("003-checkout", "landed", "plans/two.md"), row("004-receipt", "queued", "plans/two.md", "The receipt")]
+        first = [row("001-cart", "landed", "plans/one.md", merged_at=cart),
+                 row("002-pay", "landed", "plans/one.md", merged_at=pay)]
+        second = [row("003-checkout", "landed", "plans/two.md", merged_at=checkout),
+                  row("004-receipt", "queued", "plans/two.md", "The receipt")]
         found = self.board()
         self.assertEqual(found["maps"], [
-            dict(intent="intents/build.md", title="Ship the shop", open=True, stages=[
+            dict(intent="intents/build.md", title="Ship the shop", open=True, words=BUILD.split("\n\n")[1], stages=[
                 stage("Foundations", [one], state="done", done_at=max(cart, pay), orders=first),
                 stage("Checkout", [two], ["design studio"], "running", orders=second), *later]),
-            dict(intent="intents/plain.md", title="A plain intent", open=True, stages=[]),
-            dict(intent="intents/old.md", title="The old intent", open=False,
+            dict(intent="intents/plain.md", title="A plain intent", open=True, words="Outcome: x.", stages=[]),
+            dict(intent="intents/old.md", title="The old intent", open=False, words="",
                  stages=[stage("Long done", [one], state="done", done_at=max(cart, pay), orders=first)])])
         # The stage that finished stays on the map, though its plan has left the wave.
         self.assertEqual([plan["plan"] for plan in found["wave"]["plans"]], ["plans/two.md"])
@@ -119,7 +126,7 @@ class Map(DoorCase, Board):
         self.git("commit", "-qm", "an intent origin's main does not hold")
         found = self.board()
         two.update(landed=2, merged_at=receipt)
-        second[1]["state"] = "landed"
+        second[1].update(state="landed", merged_at=receipt)  # each row carries its merge's time
         self.assertEqual(found["maps"][0]["stages"][1],
                          stage("Checkout", [two], ["design studio"], "done", receipt, second))
         self.assertEqual([one["intent"] for one in found["maps"]],
@@ -160,10 +167,31 @@ class Edges(TickCase, Board):
         broken = blank("plans/broken.md", "broken", "filed")  # a plan that cannot be read lists no order
         stuck = dict(blank("plans/stuck.md", "Stuck", "filed"), orders=1)
         gone = [row("001-gone", "cut", "plans/cut.md", "Gone")]
-        self.assertEqual(self.board()["maps"], [dict(intent="intents/edge.md", title="edge", open=True, stages=[
+        self.assertEqual(self.board()["maps"], [dict(intent="intents/edge.md", title="edge", open=True,
+                                                         words="Outcome: no title line.", stages=[
             stage("All cut", [cut], state="done", orders=gone), stage("Broken", [broken], state="running"),
             stage("Stuck", [stuck], state="running", orders=[row("002-stuck", "held", "plans/stuck.md", "Stuck")]),
             stage("Half", [cut, blank("plans/next.md", "Drafted.", "drafted", 2), blank("plans/none.md", "", "planned")],
                   ["writers"], orders=gone + unfiled("plans/next.md", "The first need", "The second need"))])])
+    def test_the_newest_row_decides_a_proof_line_and_a_line_in_other_capitals_names_none(self):
+        self.commit("an intent of two proof lines", **{"intents/proof.md": "# Proven\n\n## Map\n### Seen\n"
+                    "- the hand count — checked\n- the eye\n### Bare\n"})
+        def row(at, line, **more):
+            return dict(at=f"2026-11-01T{at}:00:00+00:00", stage="Seen", department=line, item=f"at {at}",
+                        proof="https://example.invalid/", **more)
+        rows = [row("09", "the hand count", result="failed"), row("10", "the hand count"),
+                row("11", "the eye", result="failed"), row("12", "the eye", result="passed"),
+                row("13", "The Eye", result="failed"), row("14", "the eye", result="maybe")]
+        (self.repo / ".ceo").mkdir(exist_ok=True)
+        (self.repo / ".ceo" / "proof.jsonl").write_text("".join(json.dumps(one) + "\n" for one in rows))
+        seen, bare = self.board()["maps"][0]["stages"]
+        self.assertEqual(seen["proof"], [dict(line="the hand count", row=rows[1], state="passed"),
+                                         dict(line="the eye", row=rows[3], state="passed")])
+        self.assertEqual((seen["proven"], bare["proven"], bare["proof"]), ("passed", "none", []))
+        with open(self.repo / ".ceo" / "proof.jsonl", "a") as more:
+            more.write(json.dumps(row("15", "the hand count", result="failed")) + "\n")
+        seen = self.board()["maps"][0]["stages"][0]
+        self.assertEqual([(one["state"], one["row"]["item"]) for one in seen["proof"]], [("failed", "at 15"), ("passed", "at 12")])
+        self.assertEqual(seen["proven"], "failed")
 if __name__ == "__main__":
     unittest.main()

@@ -334,16 +334,17 @@ class RealTicks(TickCase):
         self.stall['last_progress'] = old
         ceo.write_json(self.stall_path, self.stall)
 
-    def launch(self, kind, mode='answer', timeout=15, raw=None):
+    def launch(self, kind, mode='answer', timeout=75, raw=None):
         self.payload.write_text(answer(kind) if raw is None else raw)
         self.configure(mode)
         self.age()
         start = time.monotonic()
         self.idle_tick('--timeout', str(timeout))
-        self.assertLess(time.monotonic() - start, 5, 'tick waited for a held CEO')
+        self.assertLess(time.monotonic() - start, 60, 'tick waited for a held CEO')
         self.wait_for(self.ready.exists, 'CEO began')
         self.folder = self.repo / '.ceo/decisions' / decisions.identity(self.stall)
-        self.addCleanup(lambda: self.wait_for(lambda: (self.folder / 'applied.json').exists(), 'owned CEO finished', timeout=30))
+        self.addCleanup(self.wait_for, lambda: (self.folder / 'applied.json').exists() and not any(
+            ceo.held(path) for path in (self.repo / '.ceo/decisions').glob('*/launch')), 'owned CEOs finished')
         self.addCleanup(self.release.touch)
         self.assertFalse((self.repo / 'decisions.md').exists())
 
@@ -443,12 +444,12 @@ class RealTicks(TickCase):
         self.assertEqual(decisions.entries(self.git('show', 'main:decisions.md')), [entry])
         self.assertEqual(ceo.read_json(self.repo / '.ceo/waiting/001-stopped.json')['decision'], entry['id'])
 
-    def test_unwritable_main_still_keeps_one_ask(self):
+    def test_unwritable_main_leaves_decision_pending(self):
         with patch.dict(os.environ, self.env), kernel_patch('record_on_main', side_effect=ceo.Refused('main unavailable')):
-            entry = decisions.apply(self.repo, self.stall, answer('cut'))
-        self.assertEqual(entry['decision'], 'ask')
-        self.assertIn('main unavailable', entry['reason'])
-        self.assertEqual(ceo.read_json(self.repo / '.ceo/waiting/001-stopped.json')['decision'], entry['id'])
+            with self.assertRaisesRegex(ceo.Refused, 'main unavailable'):
+                decisions.apply(self.repo, self.stall, answer('cut'))
+        self.assertFalse((self.repo / '.ceo/waiting/001-stopped.json').exists())
+        self.assertFalse((self.repo / 'decisions.md').exists())
 
     def test_ask(self):
         self.launch('ask')

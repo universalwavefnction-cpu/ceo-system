@@ -6,11 +6,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
+import ceo_base
 from ceo import ENDING
 
 CEO = Path(__file__).resolve().parent / "ceo.py"
@@ -194,13 +197,6 @@ class CeoRun(unittest.TestCase):
                 self.assertEqual(self.ceo(f"{name}.md", "build").stderr, "ceo: refused: mocks and spins left the kernel: "
                                  "the owner's picks run on a pick-sheet page outside it.\n")
 
-    def test_pick_with_any_words_or_options_is_refused_in_the_same_line(self):
-        for words in ([], ["--help"], ["-h"], ["old-slug", "--old-option"], ["076-old", "1"]):
-            with self.subTest(words):
-                done = subprocess.run([sys.executable, "-B", str(CEO), "pick", *words], capture_output=True, text=True)
-                self.assertEqual((done.returncode, done.stdout, done.stderr), (2, "", "ceo: refused: mocks and spins left "
-                                 "the kernel: the owner's picks run on a pick-sheet page outside it.\n"))
-
     def test_title_line_inside_a_fence_does_not_count(self):
         done_when = "# no title anywhere in this order\ntest -f made"
         self.assert_refused("fenced-title", order_text(done_when, title=None))
@@ -273,6 +269,45 @@ class CeoRun(unittest.TestCase):
         result = self.result("013-done")
         self.assertEqual((result["state"], result["worker_exit"], result["done_when_exit"]),
                          ("blocked", None, 0))
+
+
+class WholeRecords(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name).resolve()
+        self.path = self.repo / ".ceo" / "runs" / "901-record-write" / "result.json"
+        self.path.parent.mkdir(parents=True)
+        self.before = {"state": "done", "head": "reviewed", "order": "orders/901-record-write.md", "pr": 1}
+        ceo_base.write_json(self.path, self.before)
+
+    def test_overlapping_notes_publish_whole_records(self):
+        ready = threading.Barrier(2)
+        replace = os.replace
+
+        def together(source, target):
+            self.assertEqual(ceo_base.read_json(self.path), self.before)
+            ready.wait(timeout=10)
+            replace(source, target)
+
+        updates = [{"shown": "Displayed ✓"}, {"joins": [self.before["head"]] * 30}]
+        with mock.patch.object(ceo_base.os, "replace", side_effect=together):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(ceo_base.note, self.repo, "901-record-write", **fields)
+                           for fields in updates]
+                for future in futures:
+                    future.result(timeout=20)
+        self.assertIn(ceo_base.read_json(self.path), [{**self.before, **fields} for fields in updates])
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_failed_publication_keeps_the_record_and_cleans_staging(self):
+        for operation in ("fsync", "replace"):
+            with self.subTest(operation=operation):
+                with mock.patch.object(ceo_base.os, operation, side_effect=OSError("publication failed")):
+                    with self.assertRaisesRegex(OSError, "publication failed"):
+                        ceo_base.note(self.repo, "901-record-write", shown="Displayed")
+                self.assertEqual(ceo_base.read_json(self.path), self.before)
+                self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
 
 if __name__ == "__main__":

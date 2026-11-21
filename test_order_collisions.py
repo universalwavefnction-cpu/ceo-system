@@ -25,7 +25,7 @@ class Collisions(TickCase):
         self.file("005-alpha")
         self.file("005-beta")
         self.assertEqual(self.shared(), ["- `orders/005-alpha.md` is filed and cannot start: it shares number 005 "
-                                         "with `orders/005-beta.md`, so they are read as rounds of one order whose "
+                                         "with `orders/005-beta.md`, so they are read as one order whose "
                                          "latest is `orders/005-beta.md`: renumber it"])
         self.git("mv", "orders/005-beta.md", "orders/006-beta.md")
         self.git("commit", "-qm", "renumber beta")
@@ -36,7 +36,7 @@ class Collisions(TickCase):
         self.result("005-alpha", state="done", merged=self.git("rev-parse", "main"))
         self.file("005-beta")
         self.assertEqual(self.shared(), ["- `orders/005-beta.md` is filed and cannot start: it shares number 005 "
-                                         "with `orders/005-alpha.md`, so they are read as rounds of one order: "
+                                         "with `orders/005-alpha.md`, so they are read as one order: "
                                          "renumber it"])
 
     def test_a_cut_latest_namesake_still_names_the_order_it_holds_back(self):
@@ -77,14 +77,14 @@ class Collisions(TickCase):
         self.old_family()
         self.file("005-beta", 1)
         self.assertEqual(self.shared(), ["- `orders/005-beta.md` is filed and cannot start: it shares number 005 "
-                                         "with `orders/005-alpha.md`, so they are read as rounds of one order whose "
+                                         "with `orders/005-alpha.md`, so they are read as one order whose "
                                          "latest is `orders/005-round-2.md`: renumber it"])
 
     def test_a_new_order_under_a_merged_old_familys_number_is_named(self):
         self.old_family(merged=True)
         self.file("005-beta", 1)
         self.assertEqual(self.shared(), ["- `orders/005-beta.md` is filed and cannot start: it shares number 005 "
-                                         "with `orders/005-alpha.md`, so they are read as rounds of one order: "
+                                         "with `orders/005-alpha.md`, so they are read as one order: "
                                          "renumber it"])
 
 

@@ -175,5 +175,33 @@ class Join(DoorCase):
         self.assertTrue(ceo.stalled(row, row["last_progress"] + late, 45), f"the join itself never stalls: {row}")
 
 
+class JoinRounds(DoorCase):
+    def test_joins_of_an_unnumbered_order_advance_from_one_until_the_cap(self):
+        order = "orders/901-work.md"
+        (self.repo / order).write_text(order_text("test -f built", goal="Example:\n```text\nROUND: 99\n```"))
+        self.commit_all("File an unnumbered order")
+        for expected in (1, 2, 3, 4):
+            with self.subTest(round=expected):
+                row = ceo.order_snapshot(self.repo)[order]
+                found = dict(order=order, head=self.git("rev-parse", "HEAD"), conflicts=["shared.txt"])
+                files, _, joined = ceo.joining(self.repo, found, row)("HEAD")
+                self.assertEqual(list(files), [joined])
+                self.assertIn(f"\nROUND: {expected}\nREPLACES: {order}\n", files[joined].split("\n## ", 1)[0])
+                (self.repo / joined).write_text(files[joined])
+                self.commit_all("File the conflict join")
+                snapshot = ceo.plan_snapshot(self.repo)
+                decision = ceo.decide_plans(snapshot)
+                available = decision["alone"] + decision["start"]
+                self.assertEqual(available, [joined] if expected <= 3 else [])
+                self.assertEqual(snapshot["orders"][joined]["capped"],
+                                 "" if expected <= 3 else "`ROUND: 4` exceeds `round_cap` 3")
+                order = joined
+        run = self.ceo("run", joined, "--worker", self.model("build"))
+        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+        self.assertIn("`ROUND: 4` exceeds `round_cap` 3", run.stderr)
+        self.assertFalse(self.run_dir(joined[7:-3]).exists())
+        self.assertEqual(self.git("branch", "--list", "order/*"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

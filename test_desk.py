@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from ceo import held, read_json
+from test_bug_door import gone
 from test_ceo import order_text
 from test_door import DoorCase
 from test_tick import CEO
@@ -61,6 +62,15 @@ class DeskCase(DoorCase):
         (ceo / "waiting" / f"{slug}.json").write_text(json.dumps(
             {**record, "spins": mocks, "question": "Which mock do you pick?", "detail": "2 mocks wait for your pick"}))
 
+    def finish_beta(self, beta):
+        """Let the waiting run finish before the scratch folder is removed."""
+        self.release.touch()
+        lock = beta / ".ceo" / "locks" / "060-building.run"
+        result = beta / ".ceo" / "runs" / "060-building" / "result.json"
+        self.wait_for(lambda: result.exists() and not held(lock), "beta's run finished", timeout=60)
+        groups = {int(lock.read_text()), *read_json(lock.with_suffix(".json")).get("groups", [])}
+        self.wait_for(lambda: all(map(gone, groups)), "beta's processes ended", timeout=60)
+
     def world(self):
         """Here, one order merged and one failed then cut; in beta, one building and one waiting."""
         for slug, done_when, title in (("050-merged", "test -f 050-merged.txt", "A merged order"),
@@ -77,6 +87,7 @@ class DeskCase(DoorCase):
         self.tick(*work)  # a second pass tells the cut no second time
         self.assertFalse((self.run_dir("050-merged") / "vision.json").exists())
         beta = self.beta()
+        self.addCleanup(self.finish_beta, beta)
         self.ceo_in(beta, "tick", "--worker", self.model("wait", str(self.tmp / "began"),
                                                         str(self.release)))
         self.wait_for((self.tmp / "began-060-building").exists, "beta's worker started")
@@ -101,7 +112,7 @@ class Desk(DeskCase):
             ("cut", "051-failing"), ("done", "050-merged"), ("failed", "051-failing"),
             ("merged", "050-merged"), ("started", "050-merged"), ("started", "051-failing")])
         self.assertIn("A merged order: merged into main.", [one["sentence"] for one in told])
-        lines = ["repo · nothing running", "beta · 1 running · 1 needs attention"]
+        lines = ["repo · nothing running", "beta · 1 running · 1 held"]
         self.assertEqual([self.ceo_in(repo, "status").strip() for repo in (self.repo, beta)], lines)
         # No caller asks for the events since a time: --since is refused as any unknown flag is.
         since = self.ceo("status", "--since", told[-2]["time"])
@@ -134,17 +145,16 @@ class Desk(DeskCase):
         self.assertEqual(rows, {
             "070-fails": ("needs attention", "a fresh reviewer found 1 problem"),
             "071-review-blocked": ("needs attention", "its review is blocked: no answer"),
-            "072-conflict": ("needs attention", "the door cannot merge it: it conflicts with main in a.txt"),
+            "072-conflict": ("needs attention", "it cannot be merged: it conflicts with main in a.txt"),
             "073-diverges": ("finished", "merged into main"),
-            "074-survives": ("in progress", "reviewed; the door merges it next"),
+            "074-survives": ("in progress", "reviewed; it is merged next"),
             "075-blocked": ("needs attention", "the worker ran past the clock"),
             "076-old-spins": ("needs attention", "spins left the kernel, so its pick is taken no more: cut it"),
             "077-old-picked": ("finished", "merged into main")})
-        self.assertEqual(self.ceo_in(self.repo, "status").strip(), "repo · 1 running · 5 need attention")
-        for args in (("answer", "076-old-spins", "1"), ("pick", "076-old-spins", "1")):  # nothing asks for its pick
-            done = self.ceo(*args)
-            self.assertEqual(done.returncode, 2, done.stdout)
-            self.assertRegex(done.stderr, r"^ceo: refused: [^\n]+\.\n$")
+        self.assertEqual(self.ceo_in(self.repo, "status").strip(), "repo · 1 running · 5 held")
+        done = self.ceo("answer", "076-old-spins", "1")  # nothing asks for its pick
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertRegex(done.stderr, r"^ceo: refused: [^\n]+\.\n$")
         self.assertFalse((self.repo / ".ceo" / "answers").exists())
 
 

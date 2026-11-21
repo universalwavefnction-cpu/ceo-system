@@ -1,11 +1,21 @@
 """An owner answer releases its revision ask, without releasing a later unanswered ask."""
 import json
 import os
+import unittest
 from unittest.mock import patch
 
 import ceo_decisions as decisions
 from test_ceo import order_text
+from test_decide_records import AT, STALL, answer, files
 from test_tick import TickCase
+
+
+class RevisionPlans(unittest.TestCase):
+    def test_revision_renumbers_afters_in_other_plans_not_their_prose_or_broken_plans(self):
+        other, odd = '# B\n- orders/004-b.md after 001, 002 — after 001\n', '- orders/005-c.md after 001\n'
+        _, writes = decisions.transform(answer('revise'), {**files(), 'plans/b.md': other, 'plans/odd.md': odd}, STALL, 3, AT)
+        self.assertEqual(writes['plans/b.md'], other.replace('after 001,', 'after 010,'))
+        self.assertNotIn('plans/odd.md', writes)
 
 
 class RevisionAnswer(TickCase):
@@ -34,7 +44,7 @@ class RevisionAnswer(TickCase):
     def test_answered_refusal_files_revision_and_replays_once(self):
         refused = self.apply()
         self.assertEqual(refused['decision'], 'ask')
-        self.assertIn('a second revision needs the owner', refused['reason'])
+        self.assertIn('a second revised order needs the owner', refused['reason'])
         self.reply()
         words = decisions.records(self.repo, self.stall)['owner.json']['words']
         self.assertEqual(words[-1]['decision'], refused['id'])
@@ -63,7 +73,7 @@ class RevisionAnswer(TickCase):
         self.stall['since'] = 'unanswered'
         result = self.apply()
         self.assertEqual(result['decision'], 'ask', result)
-        self.assertIn('a second revision needs the owner', result['reason'])
+        self.assertIn('a second revised order needs the owner', result['reason'])
         self.assertFalse((self.repo / self.path).with_suffix('.cut').exists())
         self.assertFalse((self.repo / 'orders/003-repaired-proof.md').exists())
 
@@ -77,5 +87,5 @@ class RevisionAnswer(TickCase):
         self.stall['since'] = 'after-other-answer'
         result = self.apply()
         self.assertEqual(result['decision'], 'ask', result)
-        self.assertIn('a second revision needs the owner', result['reason'])
+        self.assertIn('a second revised order needs the owner', result['reason'])
         self.assertFalse((self.repo / self.path).with_suffix('.cut').exists())

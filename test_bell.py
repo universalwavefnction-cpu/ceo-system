@@ -1,17 +1,14 @@
-"""The bell: ring() records once in .ceo/bells what the owner should hear, sends nothing, and his board shows it."""
+"""The bell: ring() records once in .ceo/bells what the owner should hear, sends nothing, and his status file carries it."""
 import json
 import os
-import re
 import socket
 import subprocess
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-import board
 import ceo
 import ceo_status
-from test_board import AT, Seen, order, rendered, row, status
 from test_ceo import order_text
 from test_filed import hold_ceo, stall_clock
 from test_tick import TickCase
@@ -81,7 +78,7 @@ class Attention(BellCase):
         self.assertEqual(list(found), [key])
         self.assertEqual({name: found[key][name] for name in ("key", "kind", "line")},
                          dict(key=key, kind="attention",
-                              line="`003-failed` needs attention since 2026-10-26T09:00+00:00: failed"))
+                              line="`003-failed` is held since 2026-10-26T09:00+00:00: failed"))
         self.assertLess(abs(datetime.fromisoformat(found[key]["time"]) - datetime.now(timezone.utc)),
                         timedelta(minutes=5))
         path = self.bells / f"attention-003-failed-{int(T)}.json"
@@ -235,63 +232,6 @@ class Tick(BellCase):
         stall = json.loads((self.repo / ".ceo" / "stalls" / "001-one.json").read_text())["since"]
         self.assertEqual([json.loads(path.read_text())["key"] for path in self.bells.glob("*.json")],
                          [f"unstarted 001-one {stall}"])
-
-
-class Board(unittest.TestCase):
-    def bell(self, kind, line, ago):
-        return dict(key=f"{kind} x", kind=kind, line=line, time=(AT - ago).astimezone(timezone.utc).isoformat())
-
-    def fleet(self):
-        shop = status("shop", "Mac", [order("039")], [row("039-x", "in progress", detail="building")])
-        shop["bells"] = [self.bell("plan", "`plans/a.md` was sent", timedelta(minutes=5)),
-                         self.bell("idle", "no start for 12 hours", timedelta(hours=2))]
-        blog = status("blog", "Mac", [order("101", merged=True)], [])  # a kernel's from before bells: no key
-        return shop, blog
-
-    def test_a_bell_is_a_row_apart_from_counts_and_lists_that_flags_its_ceos_chip(self):
-        shop, blog = self.fleet()
-        found = {view["name"]: view for view in board.views([shop, blog], AT)}
-        plain = {view["name"]: view for view in board.views([{**shop, "bells": []}, blog], AT)}
-        rows = [dict(ceo="shop", number="plan", round=None, line="`plans/a.md` was sent", quiet=False),
-                dict(ceo="shop", number="idle", round=None, line="no start for 12 hours", quiet=False)]
-        for name in ("all", "shop", "blog"):
-            self.assertEqual([found[name]["counts"][key] for key in board.COUNTS],
-                             [plain[name]["counts"][key] for key in board.COUNTS], name)
-            self.assertEqual(found[name]["lists"], plain[name]["lists"], name)
-            self.assertEqual(set(found[name]["lists"]), set(board.LISTS))
-            want = [] if name == "blog" else rows
-            self.assertEqual((found[name]["bells"], found[name]["counts"]["bells"]), (want, len(want)), name)
-            self.assertEqual({chip["chip"]: chip["flag"] for chip in found[name]["chips"]},
-                             dict(all=False, shop=True, blog=False))
-        self.assertEqual({chip["chip"]: chip["flag"] for chip in plain["all"]["chips"]},
-                         dict(all=False, shop=False, blog=False))
-
-    def test_the_board_tab_shows_the_bells_first_under_the_hero_card_and_nothing_without(self):
-        shop, blog = self.fleet()
-        page = rendered([shop, blog])
-        seen = Seen(page)
-        for name, want in (("all", 2), ("shop", 2), ("blog", 0)):
-            view = page.split(f'data-view="{name}"', 1)[1].split("</section>", 1)[0]
-            tab = view.split('<div data-tab="board">', 1)[1].split('<div data-tab="report"', 1)[0]
-            hero = re.search(r'<div class="card hero">.*?<p class="need">.*?</p></div>', tab)
-            after = tab[hero.end():]
-            bells = [one for one in seen.views[name]["rows"] if one[2] == "bell"]
-            if want:
-                self.assertTrue(after.startswith(f'<h2>Bell <b data-count="bells">{want}</b></h2><ul class="rows">'))
-                self.assertEqual(bells, [("board", "shop/plan", "bell", False), ("board", "shop/idle", "bell", False)])
-                self.assertIn('<span class="state bell">bell</span>', after)
-                self.assertEqual(seen.views[name]["counts"]["bells"], {str(want)})
-            else:
-                self.assertNotIn("<h2>Bell ", view)
-                self.assertEqual(bells, [])
-        report = page.split('data-view="shop"', 1)[1].split('<div data-tab="report"', 1)[1].split("</section>")[0]
-        self.assertNotIn("Bell", report)
-
-    def test_a_status_file_without_bells_renders_as_one_with_none(self):
-        _, blog = self.fleet()
-        self.assertNotIn("bells", blog)
-        self.assertEqual(rendered([blog]), rendered([{**blog, "bells": []}]))
-        self.assertNotIn("<h2>Bell ", rendered([blog]))
 
 
 class StatusFile(BellCase):

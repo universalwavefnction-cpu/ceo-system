@@ -198,8 +198,8 @@ def crew(repo, text, worker=None, reviewer=None):
     vendor = vendor_of(conf, worker, "the order's worker")
     reviewer = str(conf.get(f"reviewers.{named}", conf.get(f"reviewers.{vendor}", worker)))
     if vendor_of(conf, reviewer, "its reviewer") == vendor and conf.get("same_vendor_review") is not True:
-        raise Refused(f"the order's worker and its reviewer are both of the vendor {vendor}: map {vendor} "
-                      "to another vendor's reviewer under [reviewers] in ceo.toml, or set "
+        raise Refused(f"the order's worker and its reviewer are both of the vendor {vendor}: name another "
+                      f"vendor's reviewer for {vendor} under [reviewers] in ceo.toml, or set "
                       "same_vendor_review = true")
     return worker, reviewer
 

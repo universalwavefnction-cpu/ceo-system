@@ -9,7 +9,7 @@ T, DAY = datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc).timestamp(), 86400  # 
 BODY = order_text("test -f built").split("\n", 1)[1]
 TEXT, ROUND = "# Stopped\n\nORDER: 001\nROUND: 1\n" + BODY, "# Stopped\n\nORDER: 001\nROUND: 2\nREPLACES: orders/001-stopped.md\n" + BODY
 STALL = dict(slug="001-stopped", since="2026-11-02T09:00:00+00:00", last_progress=1, state="failed", last_log="")
-NO_CEO = "- `ceo.toml` names no `ceo` command: no stalled order is decided until it names one"
+NO_CEO = "- `ceo.toml` names no `ceo` command: no held order is decided until it names one"
 def stub(case, body, *args):
     """A CEO command of the test's own, in ceo.toml."""
     (script := case.tmp / "ceo-stub.py").write_text(f"import json, sys\nsys.stdin.read()\n{body}\n")
@@ -85,7 +85,7 @@ class NoCeo(TickCase):
         self.assertEqual(list((self.repo / ".ceo" / "waiting").glob("*.json")), [], "the owner was asked per stall")
         self.assertTrue((self.repo / ".ceo" / "stalls" / "001-left.json").exists(), "the order never stalled")
         self.assertEqual((self.repo / ".ceo" / "tick.log").read_text().count("names no ceo command"), 1)
-        self.assertEqual((self.repo / "STATUS.md").read_text().split("## Needs attention\n", 1)[1].count(NO_CEO), 1)
+        self.assertEqual((self.repo / "STATUS.md").read_text().split("## Held\n", 1)[1].count(NO_CEO), 1)
         mark = self.tmp / "ceo-started"
         stub(self, "open(sys.argv[1], 'a').write('+')\n"
                    "print(json.dumps({'decision': 'ask', 'reason': 'a test', 'question': 'Go on?'}))", mark)
@@ -102,6 +102,6 @@ class NoCeo(TickCase):
         for _ in range(2):
             self.tick()
         self.assertEqual((self.repo / ".ceo" / "tick.log").read_text().count("names no ceo command"), 1)
-        self.assertEqual((self.repo / "STATUS.md").read_text().split("## Needs attention\n", 1)[1].count(NO_CEO), 1)
+        self.assertEqual((self.repo / "STATUS.md").read_text().split("## Held\n", 1)[1].count(NO_CEO), 1)
 if __name__ == "__main__":
     unittest.main()

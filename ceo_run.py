@@ -7,7 +7,7 @@ def run(args, told):
     if not FILED.fullmatch(order.relative_to(repo).as_posix()):  # where a file lives is its only authority
         raise Refused(f"{order.relative_to(repo)} is not filed: only an order in orders/ runs, never a draft")
     if not order_active(repo, slug, args.source):
-        raise Refused("this order family is finished or has a later round")
+        raise Refused("this order family is finished or has a later order")
     if why := round_reason(repo, raw.decode("utf-8")):
         raise Refused(why)
     register(repo)

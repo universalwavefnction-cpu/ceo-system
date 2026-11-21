@@ -30,8 +30,7 @@ class Proof(TickCase):
                 rows.write((line if isinstance(line, bytes) else json.dumps(line, ensure_ascii=False).encode()) + b"\n")
 
     def board(self):
-        """The real `ceo.py board --name`: its proof; it wrote nothing in the project, listed no record unreadable,
-        and its status file still makes a page."""
+        """The real `ceo.py board --name`: its proof; it wrote nothing in the project and listed no record unreadable."""
         def files():
             return {path: path.read_bytes() for path in self.repo.rglob("*") if path.is_file()}
         before = files()
@@ -40,8 +39,6 @@ class Proof(TickCase):
         self.assertEqual(files(), before, "the board wrote in the project")
         found = json.loads(self.out.read_text())
         self.assertEqual(found["unreadable"], [], "the proof file was listed as an unreadable record")
-        page = self.ceo("board", "--page", str(self.out), "--out", str(self.tmp / "page.html"))
-        self.assertEqual(page.returncode, 0, page.stderr)
         return found["proof"]
 
     def test_the_newest_50_rows_come_out_newest_first_by_their_time_as_written(self):
@@ -61,6 +58,11 @@ class Proof(TickCase):
             row(9, at="yesterday"), full, row(2), again,  # the same time twice: the later line first
             {**row(0, stage="A stage no map names", department="a desk"), "platform": "two"})  # copied, its extra left
         self.assertEqual(self.board(), [again, row(2), full, row(0, stage="A stage no map names", department="a desk")])
+
+    def test_a_rows_result_is_copied_with_it_and_a_row_with_any_other_result_is_skipped(self):
+        rows = [row(1, result="passed"), row(2, result="failed"), row(3, result="maybe"), row(4, result=None), row(5)]
+        self.append(*rows)
+        self.assertEqual(self.board(), [rows[4], rows[1], rows[0]])
 
     def test_a_time_at_the_edge_of_the_calendar_is_no_time_and_never_fails_the_board(self):
         self.append(row(1, at="0001-01-01T00:00:00+05:00"), row(2, at="9999-12-31T23:59:59-05:00"), row(3))

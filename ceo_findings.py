@@ -219,7 +219,7 @@ def night_line(repo, filing=None):
         if filing and found.get("date") == filing["date"]:
             found = {**filing, "filed": True}
         if found.get("filed"):
-            return (f"Night: {found['date']}, {found['said']}: [{found['note']}]({found['note']})"
+            return (f"Job: the bug hunt of {found['date']}, {found['said'].replace('sent to the bug door', 'filed as bugs')}: [{found['note']}]({found['note']})"
                     + ("" if found.get("pushed", True) else "; not on origin yet"
                        + (f": {str(found['push']).rstrip('.')}" if found.get("push") else "")))
     return ""

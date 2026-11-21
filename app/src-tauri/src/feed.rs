@@ -6,19 +6,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// `$CEO_HOME/board`, else `$HOME/.ceo/board`: the folder `tools/fleet.py pull` keeps, read as the kernel's
-/// `ceo_base.home()` reads `CEO_HOME` (empty counts as unset; `~` is the home folder, `~name` that user's).
-pub fn board_dir() -> PathBuf {
-    board_dir_of(std::env::var_os("CEO_HOME"), std::env::var_os("HOME"), user_home)
+/// `$CEO_HOME`, else `$HOME/.ceo`: the CEO home, read as the kernel's `ceo_base.home()` reads `CEO_HOME` (empty counts
+/// as unset; `~` is the home folder, `~name` that user's). The thumbs are kept in it (`thumbs.rs`).
+pub fn ceo_home() -> PathBuf {
+    ceo_home_of(std::env::var_os("CEO_HOME"), std::env::var_os("HOME"), user_home)
 }
 
-fn board_dir_of(ceo_home: Option<OsString>, home: Option<OsString>, lookup: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+/// `ceo_home()/board`: the folder `tools/fleet.py pull` keeps.
+pub fn board_dir() -> PathBuf {
+    ceo_home().join("board")
+}
+
+fn ceo_home_of(ceo_home: Option<OsString>, home: Option<OsString>, lookup: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
     let home = home.filter(|one| !one.is_empty()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("~"));
-    let base = match ceo_home.filter(|one| !one.is_empty()).map(PathBuf::from) {
+    match ceo_home.filter(|one| !one.is_empty()).map(PathBuf::from) {
         Some(set) => expand(&set, &home, lookup).unwrap_or(set),
         None => home.join(".ceo"),
-    };
-    base.join("board")
+    }
+}
+
+#[cfg(test)]
+fn board_dir_of(ceo_home: Option<OsString>, home: Option<OsString>, lookup: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    ceo_home_of(ceo_home, home, lookup).join("board")
 }
 
 /// path with its leading `~` made the home folder and its `~name` that user's, as Python's `expanduser` does; None

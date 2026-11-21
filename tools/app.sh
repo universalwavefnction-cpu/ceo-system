@@ -9,7 +9,9 @@
 # Application" identity (CEO_APP_IDENTITY names one when there are several), the bundler signs with it, with the
 # hardened runtime; when notarytool credentials are stored as a keychain profile (`xcrun notarytool
 # store-credentials ceo-app`, or the name in CEO_APP_NOTARY_PROFILE), it notarizes the app and staples the ticket.
-# Without an identity the build is unsigned and local. It ends by printing the .app's path; nothing is published.
+# Without an identity the build is unsigned and local. After the build it runs tools/menubar.sh, which puts the menu
+# bar's plugin (app/menubar/) where SwiftBar runs it, so the app and its menu bar come from one commit. It ends by
+# printing the .app's path; nothing is published.
 set -euo pipefail
 
 TAURI_CLI=2.12.4  # the one tauri-cli this app is built with
@@ -97,4 +99,5 @@ else
       "(xcrun notarytool store-credentials $profile); $local_note."
   fi
 fi
+"$root/tools/menubar.sh"
 echo "$app"

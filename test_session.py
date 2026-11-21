@@ -32,6 +32,19 @@ Work starts once the owner signs an intent: outcome, why, proof, limits, wake me
 your recommendation. Under a signed intent, file each plan yourself: move it into `plans/` and its orders into
 `orders/` and commit; filing alone starts the work. Never ask again inside its limits; outside them, ask.
 
+Commit each intent the owner signs on main as `intents/<name>.md`: its signed lines, then its map under `## Map`, and
+push it before the session ends, since the desk counts a project's plan from that map alone. Draw every stage up front,
+in order. A plan's indented lines, one per order it will need, count until the plan is filed. A department is work whose
+proof is no merged order. Each kind of line takes exactly this form, with an em dash between a name and its sentence:
+
+```
+## Map
+### <stage>
+- plans/<name>.md — <what the plan brings>
+  - <an order it will need>
+- <department> — <what proves its work>
+```
+
 When the owner asks for visual mocks, one worker draws all variants on one pick-sheet page, outside any order.
 
 Speak to the owner in short, plain English. End each turn with what you need from them, or "nothing".

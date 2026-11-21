@@ -195,7 +195,7 @@ class CleanerAlone(Scratch):
         self.assertRegex(refused.stderr, r"the night of \d{4}-\d\d-\d\d has run: \.ceo/night/")
         status = (self.repo / "STATUS.md").read_text()  # the status line knows only a night that filed its note
         self.assertNotIn("Night:", status)
-        self.assertNotIn("needs attention", status)
+        self.assertNotIn("is held", status)
 
     def test_its_one_line_says_there_is_no_night_and_what_the_pass_said_or_that_there_was_no_work(self):
         self.at(3, "")

@@ -250,7 +250,7 @@ def research(repo, args, told, record, folder, log, lock, starts, end):
                 finding["why"] = str(why)
     sent, unsent = (sum(key in one for one in kept) for key in ("sent", "why"))
     record["findings"], record["said"] = kept, f"{len(kept)} finding{'s' * (len(kept) != 1)}" + "".join(
-        f", {count} {what}" for count, what in ((sent, "sent to the bug door"), (unsent, "not sent"),
+        f", {count} {what}" for count, what in ((sent, "filed as a bug" if sent == 1 else "filed as bugs"), (unsent, "not sent"),
                                                  (len(kept) - sent - unsent, "still open")) if count)
     with recording(repo):  # to the end of its push: no other record of this machine's reaches origin first
         night_here(repo, record, folder / "result.json")

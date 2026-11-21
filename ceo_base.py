@@ -219,12 +219,13 @@ def default_worker(repo=None):
     return f"{program} {flags}" if program else None
 def write_whole(path, text):
     """Write all of text or none of it, kept through a crash: a file that exists can be read."""
-    tmp = path.with_name(f".{path.name}.tmp")
-    with open(tmp, "w", encoding="utf-8") as out:
-        out.write(text)
-        out.flush()
-        os.fsync(out.fileno())
-    os.replace(tmp, path)
+    with tempfile.TemporaryDirectory(prefix=f".{path.name}.", dir=path.parent) as folder:
+        tmp = Path(folder) / path.name
+        with open(tmp, "w", encoding="utf-8") as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
 def write_json(path, data):
     write_whole(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 def read_json(path, *none):

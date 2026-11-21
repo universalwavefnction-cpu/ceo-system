@@ -86,7 +86,7 @@ class Old(TickCase):
         self.bells.mkdir()
         legacy = {f"asked {slug} {days}": f"`{slug}` has waited for your word since 2026-11-01T09:00: Which way?"
                   for slug, days in (("001-oldest", 9), ("001-oldest", 8), ("002-gone", 3))}
-        others = {"attention 009-failed 1793000000": "`009-failed` needs attention since 2026-10-26T09:00: failed",
+        others = {"attention 009-failed 1793000000": "`009-failed` is held since 2026-10-26T09:00: failed",
                   "idle 0123456789ab": "no start for 12 hours, while IDEAS.md changed after the newest order"}
         for key, line in {**legacy, **others}.items():  # as a kernel before this one wrote them
             ceo.write_json(self.bells / f"{ceo.slugify(key)}.json", {"key": key, "kind": key.split()[0], "line": line,
@@ -109,7 +109,7 @@ class Old(TickCase):
         rows = ["## Waiting for your word", "- `orders/023-rows.md` 023-rows: Which way? "
                 "`python3 ceo.py answer 023-rows <choice> [--comment \"<text>\"]`", "  - answer", "  - cut"]
         def lines():  # STATUS.md but the health, free and sweep lines written under its title
-            return [line for line in status.read_text().splitlines() if not line.startswith(("Health: ", "Free: disk ", "Sweep: "))]
+            return [line for line in status.read_text().splitlines() if not line.startswith(("Health: ", "Free: disk ", "Job: the clean-up "))]
         # What the owner has under the title, and what every pass leaves under its own line.
         layouts = {"nothing": ([], ["", *rows]),
                    "an empty line": (["", "## In progress"], ["", *rows, "", "## In progress"]),

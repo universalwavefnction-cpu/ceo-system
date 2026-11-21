@@ -6,8 +6,9 @@ from ceo_tick import *  # every module of the kernel, each on the one below it
 EXIT = {"done": 0, "survives": 0, "failed": 1, "fails": 1, "blocked": 2, "retry": 2}
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="ceo.py", description="Run, review, merge orders.")
-    sub = parser.add_subparsers(dest="command", required=True)
+    parser = argparse.ArgumentParser(prog="ceo.py", description="Run, review, merge orders.",
+                                     epilog="`REFERENCE.md` names the kernel's own commands.")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="command")  # the owner's four, listed
     clock = argparse.ArgumentParser(add_help=False)
     clock.add_argument("--timeout", type=int, default=1800, help="seconds of each phase")
     for name, flag in (("run", "--worker"), ("review", "--reviewer")):
@@ -21,17 +22,15 @@ def main(argv=None):
     cmd = sub.add_parser("keep")
     cmd.add_argument("--remove", action="store_true")
     sub.add_parser("init").add_argument("path", nargs="?")
-    sub.add_parser("status").add_argument("--json", action="store_true")
-    # Mocks and their pick left: it is refused, saying so, whatever follows it; no prefix makes an option of it.
-    sub.add_parser("pick", add_help=False, prefix_chars="\0").add_argument("words", nargs="*")
-    sub.add_parser("idea").add_argument("words", nargs="+")
-    cmd = sub.add_parser("bug")
+    sub.add_parser("status", help="what runs, waits for you and is held").add_argument("--json", action="store_true")
+    sub.add_parser("idea", help="keep your idea, in your own words").add_argument("words", nargs="+")
+    cmd = sub.add_parser("bug", help="report a bug, in your own words")
     cmd.add_argument("words", nargs="+")
     cmd.add_argument("--from", dest="source", choices=("owner", "server"), default="owner")
     cmd.add_argument("--attach", action="append", default=[], help="a text file to quote with the words")
     sub.add_parser("session").add_argument("--continue", dest="again", action="store_true")  # its last conversation
     sub.add_parser("open").add_argument("project")
-    cmd = sub.add_parser("answer")
+    cmd = sub.add_parser("answer", help="answer a question with your choice")
     cmd.add_argument("slug")
     cmd.add_argument("choice")
     cmd.add_argument("--comment")
@@ -47,16 +46,18 @@ def main(argv=None):
     cmd = sub.add_parser("dream", parents=[clock])  # one pass of the cleaner over a page or a folder of notes
     cmd.add_argument("path")
     cmd.add_argument("--model")
-    cmd = sub.add_parser("board")  # the wave board: a CEO's status file with --name, the page with --page
-    cmd.add_argument("--name", help="the CEO whose status file this project writes")
+    cmd = sub.add_parser("board")  # the wave board: a CEO's status file
+    cmd.add_argument("--name", required=True, help="the CEO whose status file this project writes")
     cmd.add_argument("--host", help="its host; the machine's short name by default")
-    cmd.add_argument("--page", nargs="+", help="the status files the page is made of, in their order")
     cmd.add_argument("--out", help="the file to write whole; stdout by default")
     cmd = sub.add_parser("score")  # one week of each repository, measured from its git history
     cmd.add_argument("--from", dest="since", help="its first UTC day, YYYY-MM-DD; six days before --to by default")
     cmd.add_argument("--to", dest="until", help="its last UTC day, YYYY-MM-DD; yesterday by default")
     cmd.add_argument("paths", nargs="*", default=["."], help="a folder in each repository; this one by default")
     cmd.add_argument("--passes", action="store_true", help="the first-review pass rate of one repository instead")
+    cmd = sub.add_parser("week", parents=[clock])  # the kernel's own Sunday report, which its tick starts
+    cmd.add_argument("--day", required=True, help="the Sunday after the week, YYYY-MM-DD")
+    cmd.add_argument("--model")
     args = parser.parse_args(argv)
     if getattr(args, "timeout", None) is not None and args.timeout <= 0:  # none: the night's window
         parser.error("--timeout must be a positive number of seconds")
@@ -76,9 +77,7 @@ def main(argv=None):
     try:
         # Every command makes the owner's file, and run and review tell their model; but the owner's own word, an idea, a bug or
         # an answer, is kept with nothing else read, and a dream, which tells its model none, may step aside before any write.
-        told = b"" if args.command in ("idea", "bug", "answer", "decide", "score", "dream", "pick") else owner()
-        if args.command == "pick":
-            raise Refused(PICKS_LEFT)
+        told = b"" if args.command in ("idea", "bug", "answer", "decide", "score", "dream", "week") else owner()
         if args.command in ("status", "answer"):
             import desk  # the owner's surfaces, apart from the machinery that moves the work
             return desk.main(args)
@@ -111,8 +110,8 @@ def main(argv=None):
         if args.command == "board":
             import board
             return board.main(args)
-        if args.command == "score":
-            return score.main(args)
+        if args.command in ("score", "week"):
+            return {"score": score, "week": week}[args.command].main(args)
         outcome = run(args, told) if args.command == "run" else inspect(args, told)
     except Refused as why:
         if args.command == "run":  # refused before its run began: a pass its order did not start

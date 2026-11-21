@@ -10,7 +10,7 @@ root with `SESSION.md` as `--append-system-prompt` for ideas, to-dos, pushback a
 <file>]...` commits `bugs/<n>.md` and files `orders/<N>-bug-<n>-reproduce.md`, quoting words and attachments as data; matching open
 bugs receive them instead (first error line, else words). When `bugs/<n>/repro.sh` merges, failing on main for the reported reason,
 the tick files a fix order, done when it passes untouched; otherwise a `waiting` row asks for drop or detail (`routines/bug-*.md`).
-`ceo.py answer <slug> <choice> [--comment "<text>"]` answers waiting rows. Ears in `ears/`: `hermes.sh`, `telegram-board.py` (see
+`ceo.py answer <slug> <choice> [--comment "<text>"]` answers waiting rows. Ears in `ears/`: `hermes.sh`, `telegram-line.py` (see
 headers). Plans (`plans/<name>.md`): `# Title`, optional `at once <n>` (default 1), and `- orders/<NNN>-<slug>.md` lines with
 optional `after <NNN>[, <NNN>]` (earlier, or in another filed plan) and ` — <sentence>`. An unfiled order or plan is a draft in
 `drafts/orders/` or `drafts/plans/`, which the kernel never reads; filing, a commit moving it into `orders/` or `plans/`, alone
@@ -53,7 +53,9 @@ default, `""` for none), the tick starts `ceo.py night [--model "<cmd>"] [--time
 clean clone, none declined or still open as a bug or night order, go to the bug door, asking no one; one it cannot reproduce
 closes. Ideas go to `IDEAS.md`, all to `routines/night-<date>.md`, linked atop `STATUS.md`; recorded here
 first, then pushed, or by the next tick. On another machine, `tools/bootstrap-host.sh <ssh-host>`, run from the owner's, readies
-its tick to merge one scratch order or names the login to make; `tools/collect-host.py <ssh-host>` proves it.
+its tick to merge one scratch order or names the login to make; the merged pull request of the scratch order is the proof.
+Each Sunday, 09:00 to 20:59 local, the kernel's own tick starts `ceo.py week --day <Sunday> [--model "<cmd>"]`: the week's
+bars, waste and thumbs-down notes, grouped with three changes by `routines/week.md`; next, `results/week-<Sunday>.md` on main.
 ## What the owner sees, said once: `ceo.py status [--json]`
 `.ceo/events.jsonl`: work, login, stall, recovery, plus `cut` on `.cut`; `status`: rows/unreadable count; `--json`: rows
 (state/sentence), live agents without model names. `run`/`tick` register in
@@ -79,6 +81,8 @@ overrides `--reviewer`, falling back to `reviewers.<vendor>`, then the worker. S
 `claude(-auto) -p`; Codex, Gemini, vendors: HARNESSES.md.
 ## Review and door (usage-limit blocks retry after login recovery; other API blocks retry next day)
     python3 ceo.py review <order.md> [--reviewer "<cmd>"] [--timeout <s>]    python3 ceo.py door [--timeout <s>]
+A first run adding over 300 lines is refused unread (`adds <n> lines: split it`); tests, a `Cargo.lock`, Markdown, records and the
+machine-made data `ceo.toml` names, `[review]` `uncounted = ["data/lists/*.json"]` (`*` in one folder, `**` across), do not count.
 Fresh reviewer (default worker): order/finished commit in its own clone; `REVIEW.json`: summary, findings (claim, shell command
 nonzero while true), counted only on clean-clone failure within Goal/Done when; other faults are summary ideas. `review.json`:
 `survives` if none counts, else `fails`; `blocked` if no readable answer or replay times out. `posted`: PR verdict: approve,

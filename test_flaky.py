@@ -95,11 +95,11 @@ case "$n" in
         self.assertFalse(self.run_dir("044-cap").exists())
         self.assertFalse((self.repo / ".ceo/wt/044-cap").exists())
         self.assertEqual(self.git("branch", "--list", "order/*"), "")
-        reason = "ROUND: 4 exceeds round_cap 3"
+        reason = "`ROUND: 4` exceeds `round_cap` 3"
         self.assertEqual((self.repo / ".ceo/tick.log").read_text().count(reason), 1)
         status = (self.repo / "STATUS.md").read_text()
         self.assertEqual(status.count(reason), 1)
-        self.assertIn(reason, status.split("## Needs attention\n", 1)[1])
+        self.assertIn(reason, status.split("## Held\n", 1)[1])
 
     def test_direct_run_obeys_configured_cap_before_creating_a_run(self):
         with (self.repo / "ceo.toml").open("a") as conf:
@@ -108,7 +108,7 @@ case "$n" in
             "\n", "\r\n"))
         run = self.ceo("run", "orders/044-direct.md", "--worker", self.model("build"))
         self.assertEqual(run.returncode, 2, run.stderr)
-        self.assertIn("ROUND: 3 exceeds round_cap 2", run.stderr)
+        self.assertIn("`ROUND: 3` exceeds `round_cap` 2", run.stderr)
         self.assertFalse((self.repo / ".ceo").exists())
         self.assertEqual(self.git("branch", "--list", "order/*"), "")
 
@@ -120,11 +120,11 @@ case "$n" in
         self.git("commit", "-qm", "plan")  # committed in plans/, the plan is live
         for _ in range(3):
             self.assertNotIn("started the run", self.tick("--worker", self.model("build")))
-        reason = "ROUND: 4 exceeds round_cap 3"
+        reason = "`ROUND: 4` exceeds `round_cap` 3"
         self.assertEqual((self.repo / ".ceo/tick.log").read_text().count(reason), 1)
         status = (self.repo / "STATUS.md").read_text()
         self.assertEqual(status.count(reason), 1)
-        self.assertIn(reason, status.split("## Needs attention\n", 1)[1])
+        self.assertIn(reason, status.split("## Held\n", 1)[1])
         self.assertFalse(self.run_dir("044-plan-cap").exists())
         self.assertFalse((self.repo / ".ceo/wt/044-plan-cap").exists())
         self.assertFalse((self.repo / ".ceo/plan-starts/044-plan-cap").exists())

@@ -38,8 +38,8 @@ print(json.dumps({"type": "result", "is_error": FAILS, "result": "weekly limit" 
 sys.exit(FAILS)
 '''
 FLAGS = "-p --permission-mode bypassPermissions --output-format stream-json --verbose"
-SAME = ("the order's worker and its reviewer are both of the vendor {0}: map {0} to another vendor's "
-        "reviewer under [reviewers] in ceo.toml, or set same_vendor_review = true")
+SAME = ("the order's worker and its reviewer are both of the vendor {0}: name another vendor's reviewer "
+        "for {0} under [reviewers] in ceo.toml, or set same_vendor_review = true")
 
 
 class WorkerChoice(TickCase):

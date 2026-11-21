@@ -107,8 +107,8 @@ class Bootstrap(unittest.TestCase):
     def test_the_host_gets_the_kernel_a_scratch_project_and_the_agent_keeping_its_tick(self):
         done = self.bootstrap()
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, (
-            f"bootstrap-host: {NAME}: its own tick runs; order 001 of owner/ceo-trial-{NAME} is filed: "
-            "collect its proof within two days of its merge, before the host's sweep removes it.\n"), ""))
+            f"bootstrap-host: {NAME}: its own tick runs; order 001 of owner/ceo-trial-{NAME} is filed, "
+            "and its merged pull request is the proof.\n"), ""))
         head = lambda repo: subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,
                                            text=True).stdout
         self.assertEqual(head(self.home / "ceo-kernel"), head(self.kernel))

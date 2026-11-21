@@ -2,9 +2,10 @@ from ceo_workspace import *  # What the owner reads and answers: STATUS.md, wait
 from ceo_activity import run_activity
 STAMPS = {"tick": re.compile("Last tick: "), "health": re.compile("Health: "),
           "free": re.compile("Free: disk "), "behind": re.compile(r"main is \d+ behind origin$"),
-          "sweep": re.compile("Sweep: "), "night": re.compile("Night: "),
+          "sweep": re.compile("Job: the clean-up "), "night": re.compile("Job: the bug hunt "),
           "orders": re.compile(r"Orders: |your folder has local changes; orders run from origin$")}
-NEEDS = "## Needs attention"
+OLDER = {"sweep": re.compile(r"^Sweep: (?=\S+, freed )"), "night": re.compile("Night: ")}  # known in the top block alone
+NEEDS = "## Held"
 ANEW = re.compile(r"- `[^`]+` (?:is filed and cannot start: |lists `[^`]+`, which is not in orders/)")  # each pass's own
 UNSTARTED = re.compile(r"- `[^`]+` is eligible and not started: ")  # each stall watch's own: the alarm, on the stall clock
 BELL_SINCE = datetime(2026, 10, 25, tzinfo=timezone.utc).timestamp()  # older stops ring no bell: no first-pass burst
@@ -45,7 +46,7 @@ def attention_lines(repo):
         found = read_json(path)
         kind = {"result.json": found.get("attention") and "attention",
                 "review.json": found.get("verdict")}.get(path.name)
-        what = {"attention": f"needs attention: {found.get('attention')}",
+        what = {"attention": f"is held: {found.get('attention')}",
                 "blocked": f"the review is blocked: {found.get('reason')}",
                 "retry": f"the review waits for a retry: {found.get('reason')}"}.get(kind)
         if blocked := path.name == "review.json" and api_blocked(repo, found):
@@ -59,13 +60,13 @@ def attention_lines(repo):
     for path in sorted((repo / ".ceo" / "night").glob("*/result.json")):
         found = read_json(path)
         if found.get("unfiled") and not found.get("shown"):
-            yield path, (f"- `{found.get('note')}` needs attention: the night could not record it on main here: "
+            yield path, (f"- `{found.get('note')}` is held: the bug hunt could not record it on main here: "
                          f"{str(found['unfiled']).rstrip('.')}; the tick records it once main here can take it, then "
-                         "pushes it, before another night runs")
+                         "pushes it, before the next bug hunt runs")
         elif found.get("push") and not found.get("shown"):
-            yield path, (f"- `{found.get('note')}` needs attention: the night could not push it to origin: "
+            yield path, (f"- `{found.get('note')}` is held: the bug hunt could not push it to origin: "
                          f"{str(found['push']).rstrip('.')}; it was recorded here first, and the tick pushes it "
-                         "once origin takes it, before another night runs")
+                         "once origin takes it, before the next bug hunt runs")
 def choices(path):
     """STATUS.md's waiting run and numbered choices, of a waiting row that asks, a bug's or a CEO stop's."""
     waiting = read_json(path)
@@ -188,7 +189,7 @@ def stalled(snapshot, at, stall_minutes=45):
             and at - snapshot["last_progress"] > stall_minutes * 60)
 def stall_line(record):
     progress = datetime.fromtimestamp(record["last_progress"], timezone.utc).isoformat()
-    return (f"- `{record['slug']}` stalled since {record['since']}; "
+    return (f"- `{record['slug']}` held since {record['since']}; "
             f"last progress {progress} ({record['state']}).")
 def record_stalls(repo, snapshot, at, stall_minutes=45):
     """Record each stop once; a new progress timestamp releases it, even with a zero-minute clock."""
@@ -208,7 +209,7 @@ def record_stalls(repo, snapshot, at, stall_minutes=45):
                       "last_progress": row["last_progress"],
                       "state": row["state"], "last_log": row["last_log"]}
             write_json(path, record)
-            event(repo, "stalled", slug, f"{slug}: stalled; last progress {record['last_progress']}.")
+            event(repo, "stalled", slug, f"{slug}: held; last progress {record['last_progress']}.")
     stuck = [f"- `{slug}` is eligible and not started: {str(found['reason']).rstrip('.')}." for slug, found, _ in unstarted(repo)]
     stamp(repo, [stall_line(read_json(path)) for path in sorted(folder.glob("*.json"))] + stuck, remove=removed, anew=UNSTARTED)
 def watch_stalls(repo):
@@ -221,11 +222,22 @@ def watch_stalls(repo):
 
 def identity(stall):
     return hashlib.sha256(json.dumps(stall, sort_keys=True).encode()).hexdigest()
+MAP = re.compile(r"^## Map[^\S\n]*$(.*?)(?=^## |\Z)", re.M | re.S)  # an intent's map: to the next `## ` line or the end
+def open_intents(repo):
+    """The main the stall watch reads, the files under `intents/` there, and the open intents: no `.closed` beside."""
+    main = "refs/remotes/origin/main" if rev(repo, "refs/remotes/origin/main") else "refs/heads/main"
+    tree = set(git("ls-tree", "-rz", "--name-only", main, "--", "intents", cwd=repo).stdout.split("\0"))
+    return main, tree, sorted(name for name in tree if re.fullmatch(r"intents/[^/]+\.md", name) and name[:-3] + ".closed" not in tree)
+def unmapped(repo):
+    """Each open intent whose `## Map` holds no `### ` stage, and the line that says so: no card can count its plan."""
+    main, _, intents = open_intents(repo)
+    for path in intents:
+        drawn = MAP.search(git("show", f"{main}:{path}", cwd=repo, encoding="utf-8", errors="replace").stdout)
+        if not (drawn and re.search(r"^### ", drawn[1], re.M)):
+            yield path, f"`{path}` is open and draws no plan: no `### ` stage under `## Map`, so no card can count its plan"
 def idle_spell(repo, snapshot, at):
     """An open intent with nothing alive, stalled, asked within a day, run or filed for 30 minutes: the spell, else None."""
-    main = "refs/remotes/origin/main" if rev(repo, "refs/remotes/origin/main") else "refs/heads/main"
-    tree = set(git("ls-tree", "-rz", "--name-only", main, "--", "intents", cwd=repo).stdout.split("\0"))  # its files
-    intents = sorted(name for name in tree if re.fullmatch(r"intents/[^/]+\.md", name) and name[:-3] + ".closed" not in tree)
+    main, _, intents = open_intents(repo)
     if not intents or any(row["alive"] or stalled(row, float("inf")) for row in snapshot.values()) or any(
             held(path) for path in (repo / ".ceo" / "locks").glob("*.lock")):
         return None
@@ -252,12 +264,13 @@ def ring(repo, snapshot, at=None):
                 and BELL_SINCE <= row["state_time"] and at - row["state_time"] > 30 * 60):
             since = datetime.fromtimestamp(row["state_time"], timezone.utc).isoformat(timespec="minutes")
             rung.append((f"attention {slug} {int(row['state_time'])}",
-                         f"`{slug}` needs attention since {since}: {row['state']}"))
+                         f"`{slug}` is held since {since}: {row['state']}"))
     if spell := idle_spell(repo, snapshot, at):  # once, 30 minutes after its CEO was woken, or after it began
         woken = ceo / "decisions" / identity(spell) / "stall.json"
         if at - (woken.stat().st_mtime if woken.exists() else spell["last_progress"] + 30 * 60) > 30 * 60:
             answer = read_json(woken.with_name("applied.json")).get("reason")
             rung.append((f"idle {spell['last_progress']}", spell["said"] + f"; the CEO answered: {answer}" * bool(answer)))
+    rung += [(f"unmapped {path}", line) for path, line in unmapped(repo)]  # no time in its key: once per intent, ever
     for slug, found, stall in unstarted(repo):
         rung.append((f"unstarted {slug} {stall.get('since')}", f"`{slug}` is eligible and not started: {found.get('reason')}"))
     old, week = [], "asked %d-W%02d" % datetime.fromtimestamp(at, timezone.utc).isocalendar()[:2]
@@ -273,14 +286,25 @@ def ring(repo, snapshot, at=None):
         if not old or bell.stem != slugify(week):
             bell.unlink(missing_ok=True)
     for key, line in rung:
-        if not (bell := ceo / "bells" / f"{slugify(key)}.json").exists():
+        tail = "-" + hashlib.sha256(key.encode()).hexdigest()[:12] if key.startswith("unmapped ") else ""  # a-b, a_b; [:200] keeps a long name, and its temporary, under 255 bytes
+        if not (bell := ceo / "bells" / f"{slugify(key)[:200]}{tail}.json").exists():
             write_json(bell, {"key": key, "kind": key.split()[0], "line": line, "time": now()})
 
+def older(line):
+    """line as a kernel before the owner's seven words wrote it."""
+    return (line.replace(" held since ", " stalled since ").replace("no held order is", "no stalled order is")
+            .replace(" not started: `ROUND: ", " not started: ROUND: ").replace("` exceeds `round_cap` ", " exceeds round_cap "))
 def stamp(repo, attention_=(), sections=None, remove=(), anew=None, **top):
     """Replace kernel top lines and named sections (empty removes them), then append unseen attention lines."""
-    path = repo / "STATUS.md"
-    lines = [old for old in (path.read_text(encoding="utf-8").splitlines() if path.exists() else [])
-             if old not in remove and not any(STAMPS[kind].match(old) for kind in top)
+    path, gone = repo / "STATUS.md", {*remove, *map(older, [*remove, *attention_])}  # an older kernel's line goes too
+    was = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    block = int(bool(was) and was[0].startswith("# "))  # the kernel's top lines: today's and an older kernel's alone
+    while block < len(was) and any(kind.match(was[block]) for kind in (*STAMPS.values(), *OLDER.values())):
+        block += 1
+    # An older kernel's heading and clean-up line take today's words, even on a tick that runs no clean-up.
+    lines = [NEEDS if old == "## Needs attention" else OLDER["sweep"].sub("Job: the clean-up at ", old) if at < block else old
+             for at, old in enumerate(was) if old not in gone
+             and not any(STAMPS[kind].match(old) or at < block and kind in OLDER and OLDER[kind].match(old) for kind in top)
              and not (anew and anew.match(old) and old not in attention_)]  # anew: those of its kind are only these
     for heading in sections or ():
         if heading in lines:  # the last rows: heading, rows and the empty line before
@@ -312,7 +336,9 @@ def write_return(repo, snapshot, running):
     families, plans = order_families(snapshot["orders"]), []
     for name, plan in snapshot["plans"].items():
         found = [families.get(one["path"], {}) for one in plan["orders"]]
-        if not all(family.get("finished") for family in found):
+        if plan.get("error"):
+            plans.append(f"- `{name}` {plan['title']}: {plan['error']}")
+        elif not all(family.get("finished") for family in found):
             plans.append(f"- `{name}` {plan['title']}: {sum(bool(family.get('complete')) for family in found)} "
                          f"of {len(found)} orders merged")
     asks = [lines[0] + (" (" + "; ".join(line.strip()[2:] for line in lines[1:]) + ")") * bool(lines[1:])
@@ -321,11 +347,11 @@ def write_return(repo, snapshot, running):
              for slug, found, _ in unstarted(repo)]
     bugs = [f"- `{path.relative_to(repo)}`" for path in sorted((repo / "bugs").glob("*.md"))
             if not re.search(r"^## Closed$", path.read_text(encoding="utf-8", errors="replace"), re.M)]
-    happened = [f"- {str(one.get('time'))[:16]} {one.get('event')} {one.get('slug') or '-'}: {one.get('sentence')}"
+    happened = [f"- {str(one.get('time'))[:16]} {'held' if one.get('event') == 'stalled' else one.get('event')} {one.get('slug') or '-'}: {one.get('sentence')}"
                 for one in events(repo)[0][::-1][:7]]
-    board, dev = home() / "board" / "index.html", settings(repo).get("dev_url")
-    links = [f"- the board: `{board}`"] * board.is_file() + [f"- dev: {dev}"] * bool(dev)
-    word = ("needs you" if asks else "working" if running else "needs attention" if stuck else
+    dev = settings(repo).get("dev_url")
+    links = [f"- dev: {dev}"] * bool(dev)
+    word = ("needs you" if asks else "working" if running else "held" if stuck else
             "done" if snapshot["plans"] and not plans else "idle")
     text = [f"# {repo.name}: {word}", f"Written {now()}; STATUS.md holds every line."]
     for heading, found, most in (("## Plans", plans, 6), ("## Waiting for your word", asks, 8), (NEEDS, stuck, 2),

@@ -199,7 +199,7 @@ class SweepCase(DoorCase):
         return (self.repo / "STATUS.md").read_text().splitlines()
 
     def sweep_line(self):
-        return [line for line in self.status() if line.startswith("Sweep: ")]
+        return [line for line in self.status() if line.startswith("Job: the clean-up ")]
 
     def run_done(self, name, worker="own"):
         self.commit_order(f"{name}.md", order_text(f"test -f {name}.txt"))
@@ -235,7 +235,7 @@ class Sweep(SweepCase):
         locks = self.repo / ".ceo" / "locks"
         self.assertEqual(sorted(path.name for path in locks.glob("080-merged.*")), [])
         self.assertTrue((self.repo / ".ceo" / "swept" / "080-merged").is_file())
-        self.assertRegex(self.sweep_line()[0], rf"^Sweep: \S+, freed {freed / 1e9:.2f} GB$")
+        self.assertRegex(self.sweep_line()[0], rf"^Job: the clean-up at \S+, freed {freed / 1e9:.2f} GB$")
         self.assertTrue(out.endswith(f"ceo: {self.sweep_line()[0]}\n"), out)
         self.assertNotIn("080-merged", self.tick("--worker", self.model("own")), "it ran again")
         self.assertFalse(self.run_dir("080-merged").exists())
@@ -268,7 +268,7 @@ class Sweep(SweepCase):
             self.assertTrue((wt / name).is_dir() and self.run_dir(name).is_dir(), name)
             self.assertEqual(self.branches(f"order/{name}"), [f"order/{name}"])
         self.assertTrue((wt / "082-dirty" / "notes.txt").is_file())
-        self.assertRegex(self.sweep_line()[0], r"^Sweep: \S+, freed \d+\.\d\d GB; kept, with uncommitted "
+        self.assertRegex(self.sweep_line()[0], r"^Job: the clean-up at \S+, freed \d+\.\d\d GB; kept, with uncommitted "
                                                r"changes: \.ceo/wt/082-dirty$")
         self.assertEqual([line for line in out.splitlines() if "removed" in line and "082" in line], [])
         tick = self.tick("--worker", self.model("own"))
@@ -418,7 +418,7 @@ class Sweep(SweepCase):
         self.assertTrue(all(fresh[name].is_dir() for name in ("record", "cache", "inside")))
         self.assertTrue(self.repo.is_dir() and (self.repo / ".git").is_dir() and home.is_dir())
         self.assertEqual(self.git("status", "--porcelain", "--", ":!STATUS.md"), "")
-        self.assertRegex(self.sweep_line()[0], rf"^Sweep: \S+, freed {freed / 1e9:.2f} GB$")
+        self.assertRegex(self.sweep_line()[0], rf"^Job: the clean-up at \S+, freed {freed / 1e9:.2f} GB$")
 
     def test_the_tick_sweeps_first_once_a_day_and_writes_free_space_every_pass(self):
         (self.repo / "sweep.txt").write_text("build\n")
@@ -448,7 +448,7 @@ class Sweep(SweepCase):
         disk = float(status[2].split()[2])
         self.assertAlmostEqual(disk, shutil.disk_usage(self.repo).free / 1e9, delta=2)
         self.assertEqual(status[3], "Orders: orders run from origin")
-        self.assertRegex(status[4], r"^Sweep: \S+, freed 0\.00 GB$")
+        self.assertRegex(status[4], r"^Job: the clean-up at \S+, freed 0\.00 GB$")
 
     def test_a_merge_not_yet_in_the_owners_main_keeps_its_record_until_it_is_pulled(self):
         (self.repo / "notes.txt").write_text("the owner's notes\n")
@@ -512,7 +512,7 @@ class Sweep(SweepCase):
         self.assertTrue((locked / "inner").is_dir())
         self.assertFalse(build.exists(), "the line after the one that failed was not swept")
         self.assertIn("ceo: removed build, ", out)
-        self.assertRegex(self.sweep_line()[0], r"^Sweep: \S+, freed \d+\.\d\d GB$")
+        self.assertRegex(self.sweep_line()[0], r"^Job: the clean-up at \S+, freed \d+\.\d\d GB$")
         self.assertRegex(self.status()[0], r"^Last tick: ")
 
     def test_a_repository_or_home_at_a_path_with_a_pattern_never_sweeps_beside_itself(self):

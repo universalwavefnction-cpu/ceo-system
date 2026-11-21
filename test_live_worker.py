@@ -102,7 +102,7 @@ class Ticks(TickCase):
         self.assertEqual(list((self.repo / ".ceo/waiting").glob("*.json")), [])
         reason = ceo.read_json(self.repo / ".ceo/ready/001-floored.json")["reason"]
         line = f"- `001-floored` is eligible and not started: {reason.rstrip('.')}."  # order 208's alarm stays
-        self.assertEqual((self.repo / "STATUS.md").read_text().split("## Needs attention\n", 1)[1].count(line), 1)
+        self.assertEqual((self.repo / "STATUS.md").read_text().split("## Held\n", 1)[1].count(line), 1)
         conf.write_text(conf.read_text().replace("disk_floor_gb = 1000000", 'disk_floor_gb = "not a number"'))
         self.tick("--worker", self.model("build"))  # no capacity floor: a broken ceo.toml is a CEO's stop
         self.wait_for(mark.exists, "the CEO was sent for a start no floor refused")

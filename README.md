@@ -41,7 +41,7 @@ line, run in a second terminal, starts the loop that runs your orders. It runs u
 ## What happens on day one
 
 - Agents act without asking. The default worker runs Claude Code with its permission prompts off, and with no wall.
-- Every night from 02:00 to 06:00, a reader hunts for bugs. It files each one it proves, asking no one. Set
+- Each day from 02:00 to 06:00, a reader hunts for bugs. It files each one it proves, asking no one. Set
   `night = ""` in ceo.toml to stop it. Only a nightly tidy of the lessons page stays.
 - A failed review gets a fix, filed by the kernel itself. Three tries at most.
 - Only the merge step writes code to main. The kernel also records ideas, bug reports and its own orders there.

@@ -31,11 +31,12 @@ def inspect(args, told):
     kind, role = args.command, ROLE[args.command]
     order, raw, title, _, repo, slug, _, run_dir = prepare(args.order, args.source)
     if not order_active(repo, slug, args.source):
-        raise Refused("this order family is finished or has a later round")
+        raise Refused("this order family is finished or has a later order")
     model = getattr(args, role) if getattr(args, role) is not None else default_worker(repo)
     model = crew(repo, raw.decode("utf-8"), reviewer=model)[1]  # the reviewer of the named worker's vendor
     admit(repo, model)
     starts = clean(repo, model)  # a ceo.toml that cannot be read refuses before anything is recorded
+    uncounted(repo)  # so does a review.uncounted that is no list of globs
     draw(repo, kind, slug)  # its share, held by this process until it exits
     lock = claim(repo / ".ceo" / "locks" / f"{slug}.{kind}")
     if lock is None:
@@ -85,17 +86,26 @@ def inspect(args, told):
                     else f"its {kind} is blocked: {record['reason'].rstrip('.')}."))
 def review_brief(commit):
     return BRIEF.format(commit=commit, answer=ANSWER).encode()
+def uncounted(repo):
+    """Pathspecs for the machine-made data ceo.toml's [review] uncounted names: the tick's folder, never the head's."""
+    globs = settings(repo).get("review.uncounted", [])
+    if not isinstance(globs, list) or not all(isinstance(one, str) and one for one in globs):  # "" is the whole tree
+        raise Refused("review.uncounted in ceo.toml must be a list of globs")
+    return [f":(exclude,glob){one}" for one in globs]
 def oversized(record, raw, repo):
-    """Refuse oversized first-run code additions; tests, a Cargo.lock, records, Markdown, rounds and joins do not count."""
+    """Refuse oversized first-run code additions; tests, a Cargo.lock, records, Markdown, the data ceo.toml names,
+    rounds and joins do not count."""
     if re.search(r"^REPLACES:", raw.decode("utf-8").split("\n## ", 1)[0], re.M):
         return ""
     main = "refs/remotes/origin/main" if rev(repo, "refs/remotes/origin/main") else "refs/heads/main"
     numstat = git("diff", "--numstat", f"{main}...{record['commit']}", "--", ".", ":(exclude,glob)**/test_*.py",
                   ":(exclude,glob)**/*.test.*", ":(exclude,glob)**/*.spec.*", ":(exclude,glob)**/Cargo.lock",
-                  ":(exclude)orders/", ":(exclude)plans/", ":(exclude)results/", ":(exclude,glob)**/*.md", cwd=repo)
-    # A binary file's row says -; a diff that cannot run counts nothing, so the run is reviewed as before.
+                  ":(exclude)orders/", ":(exclude)plans/", ":(exclude)results/", ":(exclude,glob)**/*.md", *uncounted(repo),
+                  cwd=repo)
+    if numstat.returncode:
+        return "cannot count added lines: git diff failed: " + " ".join(numstat.stderr.split())
     added = sum(int(row.split("\t")[0]) for row in numstat.stdout.splitlines() if row[:1].isdigit())
-    if numstat.returncode or added <= SPLIT:
+    if added <= SPLIT:
         return ""
     return f"adds {added}{SPLIT_IT}"
 def wrote_lessons(record, repo):

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import ceo
 import ceo_decisions as decisions
+import ceo_night
 from test_ceo import order_text
 from test_tick import TickCase
 
@@ -26,6 +27,21 @@ class DraftProbe(TickCase):
     def apply(self, raw, **kwargs):
         with patch.dict(os.environ, self.env):
             return decisions.apply(self.repo, self.stall, raw, **kwargs)
+
+    def apply_with_timeout(self, probe):
+        # Git preparation and publication are outside the command's timeout.
+        run_bounded = ceo_night.run_bounded
+
+        def timed(*args, **kwargs):
+            began = time.monotonic()
+            code = run_bounded(*args, **kwargs)
+            self.assertLess(time.monotonic() - began, 10, 'bounded command took too long')
+            return code
+
+        with patch.object(ceo_night, 'run_bounded', side_effect=timed) as run:
+            result = self.apply(self.draft(probe), timeout=.1)
+        run.assert_called_once()
+        return result
 
     def gate(self, body):
         path = self.repo / 'gate.sh'
@@ -77,9 +93,7 @@ class DraftProbe(TickCase):
 
     def test_timed_out_gate_files_no_round(self):
         self.gate('sleep 60')
-        began = time.monotonic()
-        result = self.apply(self.draft('test -f built'), timeout=.1)
-        self.assertLess(time.monotonic() - began, 10)
+        result = self.apply_with_timeout('test -f built')
         self.assertEqual(result['decision'], 'ask', result)
         self.assertIn('./gate.sh timed out', result['reason'])
         self.assertFalse((self.repo / 'orders/026-round-2.md').exists())
@@ -123,9 +137,7 @@ class DraftProbe(TickCase):
         self.assertTrue((self.repo / 'orders/026-round-2.md').exists())
 
     def test_timed_out_probe_files_no_round(self):
-        began = time.monotonic()
-        result = self.apply(self.draft('sleep 60'), timeout=.1)
-        self.assertLess(time.monotonic() - began, 10)
+        result = self.apply_with_timeout('sleep 60')
         self.assertEqual(result['decision'], 'ask')
         self.assertIn('timed out', result['reason'])
         self.assertFalse((self.repo / 'orders/026-round-2.md').exists())
@@ -141,6 +153,41 @@ class DraftProbe(TickCase):
         self.assertEqual(self.apply(raw), result)
         self.assertEqual(self.git('rev-parse', 'main'), head)
         self.assertFalse(marker.exists())
+
+    def test_failed_save_leaves_the_round_pending_until_it_can_be_published(self):
+        raw = self.draft('test -f built')
+        self.stub.write_text('import sys\nsys.stdin.read()\nprint(' + repr(raw) + ')\n')
+        with (self.repo / 'ceo.toml').open('a') as config:
+            config.write('ceo = ' + json.dumps(self.model()) + '\n')
+        self.git('add', '--', 'ceo.toml')
+        self.git('commit', '-qm', 'configure the deciding CEO')
+        base = self.git('rev-parse', 'main')
+        key = decisions.identity(self.stall)
+        folder = self.repo / '.ceo/decisions' / key
+        folder.mkdir(parents=True)
+        ceo.write_json(folder / 'stall.json', self.stall)
+
+        def fail_save(repo, what, change):
+            change(base)  # The valid draft has been checked, but publication fails.
+            raise ceo.Refused('origin unavailable')
+
+        with patch.dict(os.environ, self.env):
+            with patch.object(decisions, 'record_on_main', side_effect=fail_save):
+                with self.assertRaisesRegex(ceo.Refused, 'origin unavailable'):
+                    decisions.run(self.repo, key, 5)
+            self.assertEqual(ceo.read_json(folder / 'DECISION.json'), json.loads(raw))
+            self.assertFalse((folder / 'applied.json').exists())
+            self.assertFalse((self.repo / '.ceo/waiting/026-ready.json').exists())
+            self.assertEqual(self.git('rev-parse', 'main'), base)
+            decisions.run(self.repo, key, 5)
+            entry = ceo.read_json(folder / 'applied.json')
+            self.assertEqual(entry['decision'], 'round')
+            self.assertTrue((self.repo / 'orders/026-round-2.md').is_file())
+            head = self.git('rev-parse', 'main')
+            decisions.run(self.repo, key, 5)
+        self.assertEqual(self.git('rev-parse', 'main'), head)
+        self.assertEqual(decisions.entries((self.repo / 'decisions.md').read_text()), [entry])
+        self.assertFalse((self.repo / '.ceo/waiting/026-ready.json').exists())
 
     def test_ceo_can_correct_the_probe_after_receiving_its_import_error(self):
         owner = self.tmp / 'ceo'
