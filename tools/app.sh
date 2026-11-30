@@ -6,12 +6,13 @@
 #
 # It installs tauri-cli at the one version below when `cargo tauri --version` says another, makes the bundle's
 # icons from app/icon.svg, and builds with `cargo tauri build`. When this Mac's keychain holds a "Developer ID
-# Application" identity (CEO_APP_IDENTITY names one when there are several), the bundler signs with it, with the
+# Application" identity (CEO_APP_IDENTITY names one when there are several), the app is signed with it, with the
 # hardened runtime; when notarytool credentials are stored as a keychain profile (`xcrun notarytool
 # store-credentials ceo-app`, or the name in CEO_APP_NOTARY_PROFILE), it notarizes the app and staples the ticket.
-# Without an identity the build is unsigned and local. After the build it runs tools/menubar.sh, which puts the menu
-# bar's plugin (app/menubar/) where SwiftBar runs it, so the app and its menu bar come from one commit. It ends by
-# printing the .app's path; nothing is published.
+# Without an identity the build is unsigned and local. The build maps this home folder to /build and this checkout to
+# /src in the paths rustc writes into the binary. The bundle is built once, unsigned, and checked: one that still holds
+# either path stops there, before anything is signed, and codesign signs only that checked bundle. After the build it runs tools/menubar.sh, which puts the menu bar's plugin (app/menubar/) where SwiftBar
+# runs it, so the app and its menu bar come from one commit. It ends by printing the .app's path; nothing is published.
 set -euo pipefail
 
 TAURI_CLI=2.12.4  # the one tauri-cli this app is built with
@@ -72,21 +73,81 @@ if [ -z "$identity" ]; then
 fi
 profile=${CEO_APP_NOTARY_PROFILE:-ceo-app}
 
-# Tauri's bundler signs with APPLE_SIGNING_IDENTITY and would notarize with its own credentials, which are unset
-# here: this script notarizes with the keychain profile instead.
+# Tauri's bundler would sign with APPLE_SIGNING_IDENTITY, in a build nothing had checked, and notarize with its own
+# credentials: all stay unset here, and this script signs the checked bundle and notarizes with the keychain profile.
 unset APPLE_SIGNING_IDENTITY APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID \
   APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH
-if [ -n "$identity" ]; then
-  APPLE_SIGNING_IDENTITY=$identity cargo tauri build --bundles app
-else
-  cargo tauri build --bundles app --no-sign
+
+# Rust's trim takes every Unicode White_Space off a piece's ends; in a byte locale [:space:] knows only the ASCII ones,
+# so the rest are spelled as their UTF-8 bytes.
+blanks=(' ' $'\t' $'\n' $'\v' $'\f' $'\r' $'\xc2\x85' $'\xc2\xa0' $'\xe1\x9a\x80' $'\xe2\x80\x80' $'\xe2\x80\x81'
+  $'\xe2\x80\x82' $'\xe2\x80\x83' $'\xe2\x80\x84' $'\xe2\x80\x85' $'\xe2\x80\x86' $'\xe2\x80\x87' $'\xe2\x80\x88'
+  $'\xe2\x80\x89' $'\xe2\x80\x8a' $'\xe2\x80\xa8' $'\xe2\x80\xa9' $'\xe2\x80\xaf' $'\xe2\x81\x9f' $'\xe3\x80\x80')
+trim_as_cargo() {
+  local piece=$1 blank more=1
+  while [ "$more" = 1 ]; do
+    more=0
+    for blank in "${blanks[@]}"; do
+      case $piece in "$blank"*) piece=${piece#"$blank"}; more=1 ;; esac
+      case $piece in *"$blank") piece=${piece%"$blank"}; more=1 ;; esac
+    done
+  done
+  printf '%s' "$piece"
+}
+
+# rustc writes the source paths of every crate into its binary as panic locations, which `strip` leaves in. The
+# remaps turn this home folder and this checkout into /build and /src, whoever builds. The flags travel in
+# CARGO_ENCODED_RUSTFLAGS, split by the 0x1f byte, because RUSTFLAGS splits at spaces and a path may hold one. The
+# caller's own flags stay first, and a RUSTFLAGS of theirs is split as cargo splits it: at the space byte alone, each
+# piece trimmed, the empty ones dropped, so a tab inside a flag stays inside it. The checkout's remap comes last: rustc
+# applies the last match, and the checkout may sit inside the home folder. Cargo hands rustc physical paths, so the
+# checkout is named by `pwd -P`.
+sep=$(printf '\037')
+checkout=$(cd "$root" && pwd -P)
+flags=${CARGO_ENCODED_RUSTFLAGS:-}
+if [ -z "$flags" ]; then
+  rest=${RUSTFLAGS:-}
+  while [ -n "$rest" ]; do
+    word=${rest%% *}
+    case $rest in *' '*) rest=${rest#* } ;; *) rest= ;; esac
+    word=$(trim_as_cargo "$word")
+    if [ -n "$word" ]; then flags=${flags:+$flags$sep}$word; fi
+  done
 fi
-app=$(ls -d "$root"/app/src-tauri/target/release/bundle/macos/*.app | head -1)
+CARGO_ENCODED_RUSTFLAGS=${flags:+$flags$sep}--remap-path-prefix=$HOME=/build${sep}--remap-path-prefix=$checkout=/src
+export CARGO_ENCODED_RUSTFLAGS
+
+# The app ships as a public download: one that still holds a build path goes no further.
+refuse_build_paths() {
+  local leaks= hits path file
+  for path in "$HOME" "$checkout"; do
+    hits=$(LC_ALL=C grep -rlaF -e "$path" "$app") || [ $? -eq 1 ]  # 1 is no match; 2 is a file grep could not read
+    if [ -n "$hits" ]; then
+      while IFS= read -r file; do
+        leaks="$leaks  ${file#"$app"/} holds $path"$'\n'
+      done <<< "$hits"
+    fi
+  done
+  if [ -n "$leaks" ]; then
+    printf 'The built app still holds a build path, so it is not notarized or installed:\n%s' "$leaks" >&2
+    exit 1
+  fi
+}
+
+# The bundler signs while it bundles, and a second build can differ from the one checked: the app is built once, unsigned,
+# and the bundle checked is the bundle signed. Anything older in the bundle folder is cleared first, so the check reads
+# the app this build made.
+bundles="$root/app/src-tauri/target/release/bundle/macos"
+rm -rf "$bundles"
+cargo tauri build --bundles app --no-sign
+app=$(ls -d "$bundles"/*.app | head -1)
+refuse_build_paths
 
 local_note="a locally built app carries no quarantine and opens on the Mac that built it"
 if [ -z "$identity" ]; then
   echo "An unsigned local build: this keychain holds no Developer ID Application identity; $local_note."
 else
+  codesign --force --options runtime --timestamp --sign "$identity" "$app"
   codesign --verify --deep --strict "$app"
   if xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1; then
     zipped="$(mktemp -d)/app.zip"

@@ -71,6 +71,7 @@ routines/night.md
 routines/week.md
 test_agents.py
 test_app.py
+test_app_build.py
 test_asked_again.py
 test_awake.py
 test_bell.py
