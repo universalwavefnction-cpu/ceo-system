@@ -1,0 +1,159 @@
+/* The Number wall (wall.js), as the owner picked it on 2026-11-22: the desk's tokens, scoped to .wall, which holds the plan
+   sheet (plan.css) too; the first screen alone is .home, the container its sizes step by. */
+.wall {
+  --bg: #f5f4f7; --surface: #ffffff; --surface-2: #fbfafc; --ink: #121014; --ink-2: #57515e; --ink-3: #8f8898;
+  --line: rgba(18, 16, 20, .08); --line-2: rgba(18, 16, 20, .14); --peach: #f4b27a; --coral: #e55039; --rose: #c45a8e;
+  --magenta: #8e44ad; --deep: #3c6382; --track: rgba(18, 16, 20, .07); --stale: #a9a3b0; --mid: var(--rose);
+  --live: #34a35a; --late: #d29a2c;
+  --toolbar: rgba(245, 244, 247, .78); --sunset: linear-gradient(90deg, var(--peach), var(--mid) 55%, var(--magenta));
+  --shadow: 0 1px 1px rgba(18, 16, 20, .04), 0 2px 6px rgba(18, 16, 20, .05), 0 12px 32px -12px rgba(18, 16, 20, .12);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --num: ui-rounded, "SF Pro Rounded", "Nunito", -apple-system, system-ui, sans-serif;
+  color-scheme: light; height: 100%; background: var(--bg); color: var(--ink);
+  font: 13px/1.4 var(--font); -webkit-font-smoothing: antialiased;
+}
+[data-theme="dark"] .wall {
+  --bg: #0e0c11; --surface: #19161d; --surface-2: #151218; --ink: #f4f1f6; --ink-2: #b4adbb; --ink-3: #7d7686;
+  --line: rgba(255, 255, 255, .07); --line-2: rgba(255, 255, 255, .13); --peach: #f8c291; --coral: #f0654d; --rose: #d873a6;
+  --magenta: #b06ad3; --deep: #7fa6c9; --track: rgba(255, 255, 255, .08); --stale: #5d5764; --toolbar: rgba(14, 12, 17, .72);
+  --shadow: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 12px 32px -14px rgba(0, 0, 0, .6); color-scheme: dark;
+}
+.wall :focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; border-radius: 6px; }
+/* The plan sheet's number. */
+.wall .big { font: 600 46px/1 var(--num); letter-spacing: -.02em; }
+.wall .big small { margin-left: 2px; color: var(--ink-2); font-size: 24px; font-weight: 500; }
+
+.home { display: flex; flex-direction: column; height: 100%; container-type: inline-size; }
+.home button { border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.home .bar { flex: none; height: 52px; display: flex; align-items: center; gap: 16px; padding: 0 20px 0 84px;
+  background: var(--toolbar); backdrop-filter: blur(20px) saturate(180%); border-bottom: 1px solid var(--line); }
+.home .bar h1 { flex: 1; font-size: 13px; font-weight: 600; letter-spacing: -.005em; }
+.home .read { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+.home .read b { font-weight: 500; color: var(--ink); }
+.home .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.home .dot.fresh { background: var(--live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 18%, transparent); }
+.home .dot.ageing, .home .dot.yellow { background: var(--late); box-shadow: 0 0 0 3px color-mix(in srgb, var(--late) 18%, transparent); }
+.home .dot.lost { border: 1.5px solid var(--stale); }
+.home .dot.red { background: var(--coral); box-shadow: 0 0 0 3px color-mix(in srgb, var(--coral) 18%, transparent); }
+.home .badge { margin-left: auto; min-width: 22px; height: 22px; border-radius: 11px; background: var(--coral); color: #fff;
+  font: 600 12px/22px var(--num); text-align: center; padding: 0 7px; }
+.home .page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 16px; overflow: auto; padding: 20px 32px 24px; }
+.home .note { margin: 0; }
+
+/* A number, and the look that says how far to trust it. */
+.home .n { width: fit-content; font-family: var(--num); font-weight: 600; letter-spacing: -.03em; line-height: .95; }
+.home .n small { margin-left: .05em; font-size: .42em; font-weight: 500; letter-spacing: 0; }
+.n[data-look="fresh"] { background: linear-gradient(100deg, var(--peach) -25%, var(--mid) 42%, var(--magenta) 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+.n[data-look="ageing"] { padding-bottom: 7px; border-bottom: 3px solid var(--late); color: var(--ink-3); }
+.n[data-look="disagree"] { background: repeating-linear-gradient(135deg, var(--ink-2) 0 2.4px, transparent 2.4px 4.4px);
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+.n[data-look="unchecked"], .n[data-look="none"] { color: var(--ink-3); }
+.n[data-look="stopped"] { color: var(--coral); }
+.n[data-look="spent"] { color: var(--late); }
+.n[data-look="lost"] { color: transparent; -webkit-text-stroke: 1.6px var(--stale); }
+.home .n[data-look="disagree"] small { color: var(--ink-3); }
+
+.home .hero { flex: none; display: flex; align-items: center; gap: 22px; padding: 0 4px; }
+.home .hero .n { font-size: 80px; }
+.home .say { flex: 1; min-width: 0; color: var(--ink-2); font-size: 15px; overflow-wrap: anywhere; }
+.home .say b { color: var(--ink); font-weight: 600; }
+.home .say small { display: block; margin-top: 3px; color: var(--ink-3); font-size: 13px; }
+.home .more { color: var(--ink-2); font-size: 13px; text-align: right; white-space: nowrap; }
+.home .more b { display: block; color: var(--ink); font: 600 30px/1.1 var(--num); letter-spacing: -.02em; }
+.home .asks { display: flex; align-items: center; gap: 12px; flex: 0 1 auto; min-width: 0; max-width: 40%; padding: 12px 16px; border-radius: 16px;
+  background: var(--surface); box-shadow: var(--shadow); text-align: left; }
+.home .asks b { flex: none; color: var(--coral); font: 600 30px/1 var(--num); letter-spacing: -.02em; }
+.home .asks span { min-width: 0; font-size: 13px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.home .asks small { display: block; color: var(--ink-3); font-size: 12px; font-weight: 400; }
+.home .asks::after { content: ""; flex: none; width: 8px; height: 8px; margin-left: 6px; border-right: 1.6px solid var(--ink-3);
+  border-top: 1.6px solid var(--ink-3); transform: rotate(45deg); }
+
+/* The tiles never shrink under what they say (flex-shrink 0): too many for the window scroll, and none spills. */
+.home .tiles { flex: 1 0 auto; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(200px, 1fr); gap: 14px; }
+.home .tile { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 16px 20px 14px; border-radius: 18px;
+  background: var(--surface); box-shadow: var(--shadow); transition: transform .12s ease-out, box-shadow .15s; }
+.home button.tile:hover, .home .asks:hover { box-shadow: var(--shadow), 0 0 0 1px var(--line-2); }
+.home button.tile:active, .home .asks:active { transform: scale(.985); }
+.home .tile:focus-visible { border-radius: 18px; }
+.home .nm { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 15px; letter-spacing: -.01em; }
+.home .nm b { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.home .nm em { padding: 1px 7px; border: 1px solid var(--line-2); border-radius: 999px; color: var(--ink-3);
+  font: 500 10.5px var(--font); letter-spacing: .03em; white-space: nowrap; }
+.home .mid { display: flex; flex-direction: column; gap: 10px; margin: auto 0; }
+.home .tile .n { font-size: 84px; }
+.home .none { padding: 16px 0 14px; border-top: 2px dashed var(--line-2); border-bottom: 2px dashed var(--line-2);
+  color: var(--ink-3); font-size: 15px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
+.home .st { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 12.5px; }
+.home .st + .st { margin-top: 3px; }
+.home .st .gap { width: 8px; flex: none; }
+.home .st b { color: var(--ink); font-weight: 600; }
+.home [data-age="ageing"] b { color: var(--late); }
+.home [data-age="lost"] b { color: var(--ink-2); }
+.home [data-standing="Stopped"], .home [data-standing="Stopped"] b { color: var(--coral); }
+.home [data-check="agree"]::before { content: "\2713"; margin-right: 5px; color: var(--live); font-weight: 700; }
+.home [data-check="disagree"] { color: var(--ink); font-weight: 600; }
+.home [data-check="disagree"]::before { content: "\2260"; margin-right: 5px; font-weight: 700; }
+.home .foot { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding-top: 9px; border-top: 1px solid var(--line); }
+.home .foot > span { color: var(--ink-3); font-size: 10.5px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; }
+.home .foot b { display: block; margin-top: 1px; color: var(--ink); font: 600 15px var(--num); letter-spacing: -.01em; text-transform: none; }
+.home .foot b small { color: var(--ink-2); font: 400 12px var(--font); letter-spacing: 0; }
+.home .foot .top { padding-left: 12px; border-left: 1px solid var(--line); }
+.home .tile[data-look="lost"] .foot b { color: var(--ink-2); }
+.home .tile.rest { justify-content: flex-end; border: 1px dashed var(--line-2); background: none; box-shadow: none; color: var(--ink-3); font-size: 12px; }
+.home .rest b { color: var(--ink-2); font-size: 13px; font-weight: 600; }
+.home .rest span { overflow-wrap: anywhere; }
+/* The drawers other programs leave (drawers.js), under the tiles: legible only, the look is the owner's to pick later. A grey
+   one, past its true-until, fades and loses its card so it reads as old at a glance. */
+.home .drawers { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.home .drawer { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px 18px; border-radius: 18px;
+  background: var(--surface); box-shadow: var(--shadow); overflow-wrap: anywhere; }
+.home .drawer h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.home .drawer p { margin: 0; color: var(--ink-2); }
+.home .drawer .dr-age { color: var(--ink-3); font-size: 12px; }
+.home .drawer ul { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); list-style: none; }
+.home .drawer li { display: flex; align-items: baseline; gap: 8px; color: var(--ink-2); font-size: 12.5px; }
+.home .drawer li::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--stale); }
+.home .drawer li b { margin-left: auto; color: var(--ink); font-weight: 600; text-align: right; }
+.home .drawer [data-row-state="ok"]::before { background: var(--live); }
+.home .drawer [data-row-state="late"]::before { background: var(--late); }
+.home .drawer [data-row-state="bad"]::before { background: var(--coral); }
+.home .drawer[data-state="grey"] { background: none; box-shadow: none; border: 1px dashed var(--line-2); opacity: .6; filter: grayscale(1); }
+.home .drawer[data-state="grey"] .dr-age { color: var(--ink-2); font-weight: 600; }
+.home .drawer[data-state="unreadable"] { box-shadow: var(--shadow), inset 0 0 0 1px var(--coral); }
+.home .drawer .dr-why b { color: var(--coral); }
+/* The Desk and Jobs tabs (jobs.js), and the jobs on the Jobs tab and on a CEO's page: legible only, the look is the owner's to
+   pick later. A job on time wears the live dot; late, missed, failed and not reported each read apart from it. */
+.home .tab { padding: 4px 12px; border-radius: 999px; background: none; color: var(--ink-2); font-size: 13px; font-weight: 500; }
+.home .tab[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.home .jobs { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
+.home .job-group { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px 18px; border-radius: 18px;
+  background: var(--surface); box-shadow: var(--shadow); overflow-wrap: anywhere; }
+.home .job-group h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.home .job-group h2 small { color: var(--ink-3); font-size: 12px; font-weight: 500; }
+.wall .jb-read, .wall .job-error { margin: 0; color: var(--ink-2); font-size: 12.5px; }
+.wall .job-error { color: var(--coral); font-weight: 600; }
+.wall .jb-list { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 0; padding: 8px 0 0; border-top: 1px solid var(--line); list-style: none; }
+.wall .jb-list li { display: flex; flex-direction: column; gap: 1px; padding-left: 15px; position: relative; color: var(--ink-2); font-size: 12.5px; }
+.wall .jb-list li::before { content: ""; position: absolute; left: 0; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--live); }
+.wall .jb-head { display: flex; align-items: baseline; gap: 8px; color: var(--ink); }
+.wall .jb-state { margin-left: auto; font-weight: 600; }
+.wall .jb-proof, .wall .jb-why { color: var(--ink-3); }
+.wall [data-job-state="late"]::before { background: var(--late); }
+.wall [data-job-state="late"] .jb-state { color: var(--late); }
+.wall [data-job-state="missed"]::before, .wall [data-job-state="failed"]::before { background: var(--coral); }
+.wall [data-job-state="missed"] .jb-state, .wall [data-job-state="failed"] .jb-state { color: var(--coral); }
+.wall [data-job-state="not reported"]::before { background: none; border: 1.5px solid var(--stale); width: 5px; height: 5px; }
+.wall [data-job-state="not reported"] .jb-state { color: var(--ink-3); font-style: italic; }
+@container (max-width: 1100px) {
+  .home .page { padding: 16px 18px; }
+  .home .tiles { gap: 10px; grid-auto-rows: minmax(190px, 1fr); }
+  .home .tile { padding: 12px 14px 10px; }
+  .home .tile .n { font-size: 56px; }
+  .home .hero .n { font-size: 60px; }
+  .home .foot { gap: 8px; }
+  .home .foot .top { padding-left: 8px; }
+  .home .st { font-size: 11.5px; }
+  .home .say { font-size: 13.5px; }
+}
+@media (prefers-reduced-motion: reduce) { .wall *, .wall *::before { animation: none !important; transition: none !important; } }

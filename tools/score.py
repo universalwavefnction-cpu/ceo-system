@@ -96,6 +96,8 @@ def passes(repo, ref, start, end):
     `<title> (#<n>)` that one order file is titled; it passed with no `orders/<n>-round-<k>.md`, a join being no round.
     Not merged, a family with a .cut counts as cut on the day the oldest commit added it; any other counts nowhere."""
     files = source_orders(repo, ref)
+    if lost := [path for path, data in files.items() if data is None]:
+        raise Refused(f"the blob of {lost[0]} cannot be read")
     texts = {path: data.decode("utf-8", "replace") for path, data in files.items() if path.endswith(".md")}
     number = lambda path: (found := re.match(r"orders/(\d+)-", path)) and found[1]
     day = lambda at: datetime.fromtimestamp(int(at), timezone.utc).date()

@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `$CEO_HOME`, else `$HOME/.ceo`: the CEO home, read as the kernel's `ceo_base.home()` reads `CEO_HOME` (empty counts
 /// as unset; `~` is the home folder, `~name` that user's). The thumbs are kept in it (`thumbs.rs`).
-pub fn ceo_home() -> PathBuf {
+pub(crate) fn ceo_home() -> PathBuf {
     ceo_home_of(std::env::var_os("CEO_HOME"), std::env::var_os("HOME"), user_home)
 }
 
@@ -86,7 +86,7 @@ pub fn feed(dir: &Path) -> String {
 }
 
 /// One file's entry, or None for what is no file (a folder named *.json).
-fn file(path: &Path) -> Option<String> {
+pub(crate) fn file(path: &Path) -> Option<String> {
     let name = path.file_name()?;
     let (modified, body) = match fs::metadata(path) {
         Ok(meta) if !meta.is_file() => return None,
@@ -117,7 +117,7 @@ fn seconds(at: SystemTime) -> i64 {
 }
 
 /// text as a JSON string.
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {

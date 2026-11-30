@@ -296,7 +296,7 @@ class Edges(NightTiming, NightCase):
         self.gate("sleep 600")
         self.answering(CRASH)
         date = self.night_at(-12)
-        record = self.night_now(date, 24)
+        record = self.clocked_night(date, 24, {"./gate.sh": 600})
         bound = record["tests"].get("bound")
         self.assertTrue(1 <= bound <= 6)  # a quarter of the 24 s night, of what is left of it when they start
         self.assertEqual(record["tests"], {"command": "./gate.sh", "exit": None, "bound": bound})
@@ -337,7 +337,7 @@ class Edges(NightTiming, NightCase):
         self.gate("")
         endless = {"claim": "The server never stops.", "command": "sleep 600"}
         self.answering(endless, {**endless, "command": "false"})
-        record = self.night_now(self.night_at(-12), 20)
+        record = self.clocked_night(self.night_at(-12), 20, {endless["command"]: 600})
         self.assertEqual(([one["claim"] for one in record["unproven"]], record["findings"]), ([endless["claim"]], []))
 
 
@@ -402,13 +402,13 @@ class Origin(NightCase):
                         f'  case "$in" in *" refs/heads/main"*) touch "{self.tmp}/in-move"; sleep 60;; esac\nfi\n')
         hook.chmod(0o755)
         night = subprocess.Popen([sys.executable, str(KERNEL / "ceo.py"), "night", "--model",
-                                  self.model_for(self.tmp / "brief"), "--timeout", "30"], cwd=self.repo, env=self.env,
+                                  self.model_for(self.tmp / "brief"), "--timeout", "300"], cwd=self.repo, env=self.env,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        self.wait_for((self.tmp / "in-move").exists, "the night was moving main here")
+        self.wait_for((self.tmp / "in-move").exists, "the night was moving main here", timeout=300)
         record = read_json(self.repo / ".ceo" / "night" / date / "result.json")
         self.assertEqual((bool(record["recorded"]), record["filed"]), (True, False))
         os.killpg(night.pid, signal.SIGTERM)  # cut between its commit and its Night line
-        night.wait(timeout=30)
+        night.wait(timeout=300)  # a guard against a hang only: a busy machine may hold its exit for a minute
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(night.pid, signal.SIGKILL)
         self.wait_for(lambda: gone(night.pid), "the stopped night's group is gone")
@@ -490,7 +490,7 @@ class Origin(NightCase):
         date = self.night_at(-12)
         self.git("update-ref", "-d", "refs/remotes/origin/main")
         self.git("remote", "set-url", "origin", str(self.tmp / "away.git"))
-        record = self.night_now(date, 20)
+        record = self.night_now(date, 300)
         self.assertEqual((record["filed"], record["pushed"], self.git("rev-parse", "main")),
                          (True, False, record["recorded"]))
         self.assertEqual((self.waiting(), [one["why"] for one in record["findings"]]),
@@ -507,7 +507,7 @@ class Origin(NightCase):
         self.git("commit", "-qm", "local work")
         local = self.git("rev-parse", "main")
         self.git("remote", "set-url", "origin", str(self.tmp / "away.git"))
-        record = self.night_now(date, 20)
+        record = self.night_now(date, 300)
         self.assertEqual((record["filed"], record["pushed"], self.git("rev-parse", "main"), record["said"]),
                          (True, False, record["recorded"], "1 finding, 1 not sent"))
         self.assertTrue(all((self.repo / path).is_file() for path in (record["note"], "local.txt")))

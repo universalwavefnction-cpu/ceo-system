@@ -51,11 +51,13 @@ def free_ram():
 
 def quota(command, repo, timeout=60):
     """What a `quota_cmd` of ceo.toml prints: {"left": share left, 0 to 100}, or {"trouble": why not}."""
-    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
-        left = float(subprocess.run(["bash", "-c", str(command)], cwd=repo, stdin=subprocess.DEVNULL,
-                                    capture_output=True, text=True, timeout=timeout, check=True).stdout)
-        if 0 <= left <= 100:
-            return {"left": left}
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError), tempfile.TemporaryFile(mode="w+") as output:
+        code = run_bounded(["bash", "-c", str(command)], repo, output, timeout, [], errors=subprocess.DEVNULL)
+        if code == 0:
+            output.seek(0)
+            left = float(output.read())
+            if 0 <= left <= 100:
+                return {"left": left}
     return {"trouble": f"`{command}` printed no number from 0 to 100"}
 
 def vendor_of(conf, model, role="the model"):
@@ -115,11 +117,15 @@ def pressure():
 
 def draw(repo, kind, slug, shares=1):
     """Draw shares GB for an agent from the machine's one memory budget, memory_budget_gb in $CEO_HOME/
-    machine.toml (its RAM by default), one CEO at a time: the share's descriptor, held while this process
-    lives, or None when the tick that started it drew it. Refused while the machine swaps, unless the
+    machine.toml (its RAM by default), one CEO at a time: the share's descriptor, newly drawn or inherited,
+    or None if only another process holds it. Refused while the machine swaps, unless the
     project's RAM floor is 0, or while the agents at work hold all of the budget."""
     mine = home() / "memory" / f"{hashlib.sha256(str(repo).encode()).hexdigest()[:12]}.{kind}.{slug}"
     if held(mine):  # handed down: tick and child decide once, so a refused start spawns nothing
+        for path in Path("/dev/fd").glob("[0-9]*"):
+            with contextlib.suppress(OSError):
+                if os.path.samestat(mine.stat(), os.fstat(fd := int(path.name))):
+                    return fd
         return None
     mine.parent.mkdir(parents=True, exist_ok=True)
     with open(home() / "memory.lock", "a") as lock:
@@ -144,6 +150,15 @@ def isolation(repo, model):
     program = Path(shlex.split(model)[0]).name
     flags = settings(repo).get(f"isolation.{program}", ISOLATION.get(program))
     return None if flags is None else shlex.split(str(flags))
+
+def keep_answer(repo, model):
+    """Keep when model last gave a real answer, to stand in for its probe: never in login.json, where this write
+    could lose a failure the tick wrote at that moment. Runs and reviews take turns by a lock beside tick.lock,
+    so none drops another's time. A failed write only costs a probe: it never changes how a run or review ends."""
+    path, answered = repo / ".ceo" / "answered.json", time.time()  # when it came, not when the lock let it through
+    with contextlib.suppress(OSError), open(path.with_suffix(".lock"), "a") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        write_json(path, {**read_json(path), model: answered})
 
 def clean(repo, model):
     """The command line (None without a model) and environment model starts with, to see only this
@@ -174,7 +189,12 @@ def dry_run(repo, slug, base, script, log, timeout, survivors, lock, **bounded):
     record = {"base": base, "exit_code": None, "output": ""}
     mark(log, f"done-when, on its base {base} in a clean clone: it must fail")
     try:
-        if trouble := clone(repo, base, copy, lock):
+        try:
+            trouble = clone(repo, base, copy, lock)
+        except OSError as err:
+            trouble = repr(err)
+        if trouble:
+            record["copy_failed"] = True
             record["output"] = f"no copy of commit {base} could be made: {trouble}"
         else:
             since = log.tell()

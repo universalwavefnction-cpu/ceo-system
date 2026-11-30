@@ -1,5 +1,5 @@
 /* The plan sheet (plan.js), as the ring demo drew it: a panel from the right over a dim scrim, in the desk's tokens
-   (rings.css), so light and dark follow the desk's. It slides in once, when it opens (.in), and never on a redraw. */
+   (wall.css), so light and dark follow the desk's. It slides in once, when it opens (.in), and never on a redraw. */
 .pl-scrim { position: fixed; inset: 0; z-index: 20; background: rgba(10, 8, 12, .32); }
 .pl { position: fixed; top: 0; right: 0; bottom: 0; z-index: 21; width: min(680px, 100%); box-sizing: border-box; overflow: auto;
   padding: 26px 30px 40px; background: var(--surface); color: var(--ink); box-shadow: -18px 0 48px -12px rgba(0, 0, 0, .28); }
@@ -72,8 +72,8 @@
 .pl .mark.not-filed { border: 1.4px dashed var(--ink-3); opacity: .7; }
 .pl .mark.cut { border: 1.4px solid var(--line); opacity: .5; }
 @keyframes pl-spin { to { transform: rotate(360deg); } }
-.pl-out { margin-top: 26px; padding-top: 16px; border-top: 2px dashed var(--line-2); }
-.pl-out h3 { margin: 0 0 4px; font-size: 14px; }
+.pl-out, .pl-jobs { margin-top: 26px; padding-top: 16px; border-top: 2px dashed var(--line-2); }
+.pl-out h3, .pl-jobs h3 { margin: 0 0 4px; font-size: 14px; }
 .pl-out p { margin: 0 0 10px; color: var(--ink-2); font-size: 12.5px; }
 .pl-out .pl-ol li { grid-template-columns: 16px minmax(0, 1fr); }
 .pl-none { padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); color: var(--ink-2); }

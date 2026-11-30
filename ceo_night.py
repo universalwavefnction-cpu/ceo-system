@@ -67,7 +67,7 @@ def night_known(repo, commit):
         elif f"{stem}.cut" in orders:
             declined += found
         elif not (read_json(repo / ".ceo" / "runs" / slug / "result.json").get("merged")
-                  or (repo / ".ceo" / "swept" / slug).exists()):  # a merge swept away is merged too
+                  or (tomb := repo / ".ceo" / "swept" / slug).exists() and not read_json(tomb).get("failed")):  # a merge swept away is merged too
             open_ += [{**one, "comments": blob(repo, commit, f"{stem}.comment")} for one in found]
     return declined, open_, drafts
 

@@ -1,13 +1,13 @@
 // The CEO app's view: it draws what model.js returns and decides nothing. It reaches Rust only through
 // window.__TAURI__.core.invoke("feed"), and reads the board again every 30 seconds and whenever the window comes
-// back to the front. The desk of rings is rings.js's, and a tap on a ring opens that CEO's plan over it (plan.js); the
+// back to the front. The wall of numbers is wall.js's, and a tap on a tile opens that CEO's plan over it (plan.js); the
 // theme follows the system's. A thumb goes to Rust as invoke("thumb", {line}), which adds that line to thumbs.jsonl.
 import {ago, clock, day, model, thumbLine} from "./model.js";
 import {plan} from "./plan.js";
-import {desk, esc} from "./rings.js";
+import {desk, esc} from "./wall.js";
 
 const PULL = 30 * 1000;
-let shown = "all", seen = null, asked = 0, drawn = null, box = null;
+let shown = "all", tab = "desk", seen = null, asked = 0, drawn = null, box = null;
 const thumbs = new Map();  // each CEO's last saved thumb and what it says of it, while the app runs
 const dark = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -35,11 +35,11 @@ function draw() {
   if (!m.ceos.some(one => one.name === shown)) shown = "all";
   const one = m.ceos.find(row => row.name === shown), was = document.querySelector("aside[data-view]");
   const same = was && was.dataset.view === shown, kept = $("scroll") ? $("scroll").scrollTop : 0, top = same ? was.scrollTop : 0;
-  const focused = !one && document.activeElement?.closest("[data-ceo]");  // a card the keyboard is on stays on it
-  $("main").innerHTML = desk(m, trouble(m), one ? plan(one, notes(one, now) + thumbed(one.name) + asks(one, now), !same) : "");
+  const focused = !one && document.activeElement?.closest("[data-ceo], [data-door]");  // a door the keyboard is on stays on it
+  $("main").innerHTML = desk(m, trouble(m), one ? plan(one, notes(one, now) + thumbed(one.name) + asks(one, now), !same) : "", tab);
   $("scroll").scrollTop = kept;
   if (one) document.querySelector("aside[data-view]").scrollTop = top;
-  if (focused) document.querySelector(`[data-ceo="${CSS.escape(focused.dataset.ceo)}"]`)?.focus();
+  if (focused) document.querySelector(focused.dataset.ceo === undefined ? "[data-door]" : `[data-ceo="${CSS.escape(focused.dataset.ceo)}"]`)?.focus();
 }
 
 // What waits for the owner, question by question, or one line that says nothing does.
@@ -125,14 +125,19 @@ document.addEventListener("click", event => {
     const name = hand.closest("[data-thumbs]").dataset.thumbs;
     return hand.dataset.thumb === "up" ? thumb(name, "up", "") : ask(name);
   }
-  // The sheet's close button and the dim beside it close it; a click anywhere on a ring or a chip opens its plan.
-  const card = event.target.closest("[data-ceo]:not([data-unreadable])");
-  open(event.target.closest("[data-close]") ? "all" : card ? card.dataset.ceo : undefined);
+  const tabbed = event.target.closest("[data-tab]");  // Desk or Jobs, in the header
+  if (tabbed) {
+    tab = tabbed.dataset.tab;
+    return draw();
+  }
+  // The sheet's close button and the dim beside it close it; a click on a tile, or on the need-you door, opens the plan
+  // it names. Both are buttons, so Enter and Space click them.
+  const door = event.target.closest("[data-ceo]:not([data-unreadable]), [data-door]");
+  open(event.target.closest("[data-close]") ? "all" : door ? door.dataset.ceo ?? door.dataset.door : undefined);
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && box) unask();  // Escape closes the box and never the sheet behind it
   else if (event.key === "Escape") open("all");
-  else if (event.key === "Enter" && event.target.matches("[data-ceo]:not([data-unreadable])")) open(event.target.dataset.ceo);
 });
 dark.addEventListener("change", look);
 look();

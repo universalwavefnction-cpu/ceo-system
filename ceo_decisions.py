@@ -1,6 +1,4 @@
 from ceo_release import *  # A stall's CEO answer, a pure file transformation, and its asynchronous process boundary.
-
-REFUSED = "CEO answer refused"  # the mark of an answer the kernel will not apply, quoted back to the CEO
 DECISIONS = ("round", "revise", "cut", "ask", "wait", "merge")
 PROBE_ERROR = re.compile(
     r"(?m)^(?:(?:ModuleNotFoundError|ImportError|SyntaxError|IndentationError|TabError|FileNotFoundError):"
@@ -150,9 +148,8 @@ def transform(raw, files, stall, cap, at, records=None):
                 lineage = f"REPLACES: {path}"
             else:
                 if any(header(files[one], "Revises") for one in family):
-                    asked = next((one for one in reversed(history)
-                                  if one["order"] == path and one["decision"] == "ask"), None)
-                    # The CEO interprets the reply; the kernel checks which ask it answered.
+                    asked = next((one for one in reversed(history)  # an answer to the kernel's own question is not his
+                                  if one["order"] == path and one["decision"] == "ask" and asks_owner(one)), None)
                     words = (records or {}).get("owner.json", {}).get("words", [])
                     if not asked or not any(word.get("decision") == asked["id"] and word.get("answer")
                                             for word in words):
@@ -316,7 +313,7 @@ def apply(repo, stall, raw, timeout=1800):
                 entry, writes = {}, {}  # A worker may have started during the draft probes.
         except (OSError, ValueError, TypeError, KeyError, AttributeError, Refused) as why:
             entry = dict(id=identity(stall), time=now("microseconds"), order=f"orders/{stall['slug']}.md", stop=stall,
-                         decision="file" if stall.get("state") == "idle" else "ask", reason=f"CEO decision could not be applied: {why}",
+                         decision="file" if stall.get("state") == "idle" else "ask", reason=f"{UNAPPLIED}: {why}",
                          question=f"How should this stop proceed: {why}?")
             writes = {"decisions.md": blob(repo, base, "decisions.md").rstrip() + "\n- " + json.dumps(entry, ensure_ascii=False) + "\n"}
         return (writes, f"CEO {stall['slug']}: {entry['decision']}", entry) if writes else None

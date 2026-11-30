@@ -1,8 +1,9 @@
-// The plan sheet the owner picked on 2026-11-15 (the ring demo's plan.js): a tap on a CEO's ring opens its whole plan,
+// The plan sheet the owner picked on 2026-11-15 (the ring demo's plan.js): a tap on a CEO's tile opens its whole plan,
 // nothing folded: the signed intent in its own words, the number, every stage with what is built and what is proven,
-// every order by name and where it stands, then what runs outside the plan. It draws what model.js returns and decides
+// every order by name and where it stands, then what runs outside the plan and its own recurring jobs. It draws what model.js returns and decides
 // nothing; plan.css holds its look.
-import {esc} from "./rings.js";
+import {esc} from "./wall.js";
+import {pageJobs} from "./jobs.js";
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const WORD = {landed: "Landed", building: "Building", "in review": "In review", queued: "Queued", held: "Held",
@@ -25,7 +26,7 @@ const number = map => `<div class="pl-num" data-landed="${map.landed}" data-need
   map.percent === null ? "–" : `${map.percent}<small>%</small>`}</div><span>${map.landed} of ${map.all} orders landed</span></div>
   <p class="pl-rule">${RULE}</p>${eta(map.estimate)}`;
 
-const order = one => `<li class="${slug(one.state)}" data-map-order="${esc(one.number)}" data-state="${esc(one.state)}"><span
+const order = (one, mark = "data-map-order") => `<li class="${slug(one.state)}" ${mark}="${esc(one.number)}" data-state="${esc(one.state)}"><span
   class="mark ${slug(one.state)}"></span><span class="no">${esc(one.number || "—")}</span><span class="tt" title="${esc(one.title)}">${
   esc(one.title)}</span><span class="w">${WORD[one.state] || "Unknown"}</span></li>`;
 
@@ -40,8 +41,13 @@ function stage(one) {
     <div class="proof" data-proven="${esc(one.proven)}"><span class="ps ps-${slug(one.proven)}">${BADGE[one.proven] || "Proof unknown"}</span>${
   one.proof.length ? `<ul>${one.proof.map(proofLine).join("")}</ul>` : ""}</div>
     <div class="pl-bar"><i style="width: ${all ? 100 * landed / all : 0}%"></i></div>
-    <ul class="pl-ol">${one.orders.map(order).join("")}</ul></section>`;
+    <ul class="pl-ol">${one.orders.map(row => order(row)).join("")}</ul></section>`;
 }
+
+// The orders on top: still to land and on no open intent's map, so they count in no number.
+const onTop = one => (one.top.length ? `<section class="pl-stage" data-on-top><h3>On top of the plan</h3><p class="pl-rule">${
+  plural(one.top.length, "order")} still to land that the plan does not name. None of them count in the percentage.</p>
+  <ul class="pl-ol">${one.top.map(row => order(row, "data-top-order")).join("")}</ul></section>` : "");
 
 // What runs beside the plan and counts in no number: the agents at work and the questions owed.
 function outside(one) {
@@ -61,5 +67,5 @@ export function plan(one, blocks, fresh) {
     : intentOf(intents[0]) + number(map) + intents[0].stages.map(stage).join("");
   return `<div class="pl-scrim${fresh ? " in" : ""}" data-close></div><aside class="pl${fresh ? " in" : ""}" data-view="${esc(one.name)}"
     aria-label="Entire plan"><div class="pl-top"><h2>${esc(one.name)}</h2><button class="pl-x" data-close aria-label="Close">✕</button></div>
-    <p class="pl-sub" data-standing="${esc(s.colour)}"><i class="sd"></i><b>${esc(s.word)}</b> · ${esc(s.why)}</p>${blocks}${body}${outside(one)}</aside>`;
+    <p class="pl-sub" data-standing="${esc(s.colour)}"><i class="sd"></i><b>${esc(s.word)}</b> · ${esc(s.why)}</p>${blocks}${body}${onTop(one)}${outside(one)}${pageJobs(one)}</aside>`;
 }

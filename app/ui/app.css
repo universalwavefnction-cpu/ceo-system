@@ -1,4 +1,4 @@
-/* What the rings and the plan sheet (rings.css, plan.css) take from the app's first look: the window, the notes, the
+/* What the wall and the plan sheet (wall.css, plan.css) take from the app's first look: the window, the notes, the
    questions, the thumbs and the box a thumb down opens. */
 :root { --win: #ffffff; --ink: #1d1d1f; --ink-2: #6e6e73; --ink-3: #a1a1a6;
   --text: -apple-system, BlinkMacSystemFont, system-ui, "Helvetica Neue", "Segoe UI", sans-serif; }

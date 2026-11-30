@@ -109,6 +109,29 @@ class WorkerChoice(TickCase):
         self.assertEqual(self.read("042-codex", "review.json")["reviewer"], self.cmd("opus"))
         self.assertIn("marker: opus ran as the reviewer", self.log("042-codex", "review.log"))
 
+    def test_a_changed_worker_alias_cannot_bypass_the_recorded_builders_vendor(self):
+        slug = "052-remapped"
+        self.named(slug, "opus")
+        run = self.ceo("run", f"orders/{slug}.md")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        result = self.read(slug)
+        self.assertEqual((result["state"], result["worker"]), ("done", self.cmd("opus")))
+        path = self.repo / "ceo.toml"
+        path.write_text(path.read_text().replace(f'opus = "{self.cmd("opus")}"',
+                                                f'opus = "{self.cmd("codex")}"', 1))
+        review = self.ceo("review", f"orders/{slug}.md")
+        self.assertEqual((review.returncode, review.stderr),
+                         (2, "ceo: refused: the recorded builder and selected reviewer have the same vendor.\n"))
+        self.assertFalse((self.run_dir(slug) / "review.log").exists())
+        self.assertFalse((self.run_dir(slug) / "review.json").exists())
+        path.write_text("same_vendor_review = true\n" + path.read_text())
+        review = self.ceo("review", f"orders/{slug}.md")
+        self.assertEqual(review.returncode, 0, review.stderr)
+        record = self.read(slug, "review.json")
+        self.assertEqual((record["verdict"], record["reviewer"], record["commit"]),
+                         ("survives", self.cmd("opus"), result["head"]))
+        self.assertIn("marker: opus ran as the reviewer", self.log(slug, "review.log"))
+
     def test_a_worker_and_reviewer_of_one_vendor_are_refused_before_anything_starts(self):
         self.named("043-alone", "plain")  # claude's, mapped to no reviewer: it would review itself
         self.named("044-twins", "astra")  # anthropic's, mapped below to opus, anthropic's too

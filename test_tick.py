@@ -393,14 +393,20 @@ test "$(git log -1 --format='%an <%ae> / %cn <%ce>')" = 'CEO kernel <ceo@localho
         self.assertEqual(result["dry_run"], self.lock_record(slug)["dry_run"])
         self.assertFalse((self.repo / ".ceo" / f"{slug}.dry-run").exists())
 
-    def test_a_dry_run_timeout_starts_the_worker(self):
+    def test_a_dry_run_timeout_blocks_the_worker(self):
         slug = "010-timeout"
+        marker, worker = self.marked_worker()
         self.commit_order(f"{slug}.md", order_text(
             'if test -d .git; then echo dry-clock; sleep 30; fi\ntest -f built'))
-        done = self.ceo("run", f"orders/{slug}.md", "--worker", self.model("build"), "--timeout", "1")
-        self.assertEqual(done.returncode, 0, done.stderr)
+        done = self.ceo("run", f"orders/{slug}.md", "--worker", worker, "--timeout", "1")
+        self.assertEqual(done.returncode, 2, done.stderr)
         result = self.read(slug)
-        self.assertEqual(result["state"], "done")
+        self.assertEqual((result["state"], result["worker_exit"], result["done_when_exit"]),
+                         ("blocked", None, None))
+        self.assertIn("did not finish: no failing exit was observed", result["reason"])
+        self.assertEqual(result["done_when_runs"], [])
+        self.assertFalse(marker.exists())
+        self.assertNotIn("worker", self.lock_record(slug))
         self.assertIsNone(result["dry_run"]["exit_code"])
         self.assertEqual(result["dry_run"]["output"], "dry-clock")
         self.assertEqual(result["survivors"], [])

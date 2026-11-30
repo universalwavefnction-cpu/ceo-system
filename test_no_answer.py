@@ -1,20 +1,28 @@
 """A CEO the desk could not reach is grey and says when it last answered; one it reached whose tick is not running is red
 and says Stopped. The status file's own `time` decides, in the app's model (app/ui/model.js, run by Node): never the
-age of the file, and never the tick alone."""
+age of the file, and never the tick alone. One online only because its tick holds the machine awake says Pass running,
+since the last pass that finished began, and is never green: on the desk's model, its Number wall and its menu bar."""
 import json
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from datetime import timedelta
+from pathlib import Path
+from unittest import mock
 
 from test_app import MODEL
 from test_board import AT, order, row, status
+from test_menubar import drawn, menubar
 
 NODE = shutil.which("node")
 RUN = ("import {model, clock, day} from %s; let text = ''; process.stdin.on('data', part => { text += part; })"
        ".on('end', () => process.stdout.write(JSON.stringify({model: model(JSON.parse(text), %d), clock: clock(%d), "
        "day: day(%d)})));")
+# The Number wall wall.js draws of the model, from the same feed at the same time.
+WALL = ("import {model} from %s; import {desk} from %s; let text = ''; process.stdin.on('data', part => { text += part; })"
+        ".on('end', () => process.stdout.write(desk(model(JSON.parse(text), %d), '', '')));")
 STOPPED_WORDS = {"stopped", "stop", "pass", "tick", "offline"}  # what no grey card may say
 ANSWER_WORDS = {"answer", "answered", "reached"}  # what no red one may say
 # (name, minutes since the board's time, minutes since the last tick, awake): the edges of a quarter hour either way.
@@ -44,15 +52,19 @@ def made(name, host, stamp=1, tick=1, awake=False, ask=True):
     return one
 
 
+def fed(files):
+    """files as feed.rs gives the board folder, each just written."""
+    return dict(dir="/board", files=[dict(name=f"{one['ceo']}.json", modified=int(AT.timestamp()), text=json.dumps(one))
+                                     for one in files])
+
+
 @unittest.skipUnless(NODE, "node is not installed, and the app's rules run in it")
 class Model(unittest.TestCase):
     def seen(self, files, answered):
         """What model.js makes of files at the page's time, and the day and clock it says of `answered` minutes ago."""
-        feed = dict(dir="/board", files=[dict(name=f"{one['ceo']}.json", modified=int(AT.timestamp()), text=json.dumps(one))
-                                         for one in files])
         ms = int((AT - timedelta(minutes=answered)).timestamp() * 1000)
         script = RUN % (json.dumps(MODEL.as_uri()), int(AT.timestamp() * 1000), ms, ms)
-        done = subprocess.run([NODE, "--input-type=module", "-e", script], input=json.dumps(feed),
+        done = subprocess.run([NODE, "--input-type=module", "-e", script], input=json.dumps(fed(files)),
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
@@ -82,6 +94,60 @@ class Model(unittest.TestCase):
                 self.assertFalse(said & STOPPED_WORDS, said)
             else:
                 self.assertEqual((one["standing"]["word"], said & ANSWER_WORDS), ("Stopped", set()), said)
+
+    def test_pass_running_comes_after_stopped_and_before_every_other_standing_and_changes_nothing_else(self):
+        # "busy" would be each later standing in turn: its login spent, an order held, a question owed, an agent at work.
+        busy = made("busy", "Mac", tick=40, awake=True)
+        busy["spent"] = dict(at="x", back="5pm")
+        busy["wave"]["orders"] += [dict(order("011"), stalled=True)]
+        busy["status"]["agents"] = [dict(role="worker", slug="010-x", started=ago(3))]
+        busy["status"]["rows"][0]["state"] = "running"
+        busy["status"]["rows"].append(row("012-y", "waiting", question="Which way?"))
+        quiet = made("quiet", "Mac", tick=40, awake=True, ask=False)  # nothing moved: it would read "Slow"
+        files = [busy, quiet, made("asks", "Mac", tick=40, awake=True),
+                 made("first", "Mac", tick=None, awake=True, ask=False),
+                 made("m15", "Mac", tick=15, awake=True), made("m16", "Mac", tick=16, awake=True),
+                 made("ahead16", "Mac", tick=-16, awake=True), made("fresh", "Mac", tick=2, awake=True),
+                 made("stopped", "Mac", tick=40), made("gone", "Mac", stamp=120, tick=130, awake=True)]
+        out = self.seen(files, 40)
+        cards = {one["name"]: one for one in out["model"]["ceos"]}
+        since = dict(colour="yellow", word="Pass running", why=f"since {out['day']}, {out['clock']}")
+        for name in ("busy", "quiet", "asks"):
+            self.assertEqual(cards[name]["standing"], since, name)
+        self.assertEqual(cards["first"]["standing"], dict(colour="yellow", word="Pass running",
+                                                          why="no pass has finished yet"))
+        words = {name: cards[name]["standing"]["word"] for name in ("m15", "m16", "ahead16", "fresh", "stopped", "gone")}
+        self.assertEqual(words, dict(m15="Waiting on you", m16="Pass running", ahead16="Pass running",
+                                     fresh="Waiting on you", stopped="Stopped", gone="No answer"))
+        one = cards["busy"]
+        self.assertEqual((one["online"], one["working"], one["look"], one["doing"], [each["status"] for each in one["orders"]]),
+                         (True, True, "spent", ["building order 010 · 3 min"], ["Building", "Held"]))
+
+    def test_pass_running_is_said_with_its_why_by_the_number_wall_and_the_menu_bar(self):
+        planned = made("planned", "Mac", tick=40, awake=True)
+        planned["maps"] = [dict(open=True, stages=[dict(proven="none", orders=[dict(state="queued")])])]
+        files = [planned, made("bare", "Mac", tick=40, awake=True), made("fresh", "Mac", tick=2, awake=True)]
+        out = self.seen(files, 40)
+        since = f"since {out['day']}, {out['clock']}"
+        script = WALL % (json.dumps(MODEL.as_uri()), json.dumps(MODEL.with_name("wall.js").as_uri()),
+                         int(AT.timestamp() * 1000))
+        done = subprocess.run([NODE, "--input-type=module", "-e", script], input=json.dumps(fed(files)),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        tiles = dict(re.findall(r'<button class="tile" data-ceo="([^"]+)".*?>(.*?)</button>', done.stdout, re.S))
+        said = f'data-standing="Pass running"><i class="dot yellow"></i><span><b>Pass running</b> · {since}<'
+        self.assertEqual({name: said in body for name, body in tiles.items()},
+                         dict(planned=True, bare=True, fresh=False))
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "board").mkdir()
+            for one in files:
+                (home / "board" / f"{one['ceo']}.json").write_text(json.dumps(one))
+            with mock.patch.object(menubar.time, "time", return_value=AT.timestamp()):
+                lines = [line.partition(" | ")[0] for line in drawn(menubar, home)]
+        for name, spoken in (("planned", True), ("bare", True), ("fresh", False)):
+            [line] = [line for line in lines if re.search(rf"\b{name}\b", line)]
+            self.assertEqual(f"pass running · {since}" in line, spoken, line)
 
 
 if __name__ == "__main__":

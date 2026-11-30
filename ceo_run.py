@@ -16,7 +16,7 @@ def run(args, told):
     cmd, env = clean(repo, worker)  # a ceo.toml that cannot be read refuses before anything exists
     admit(repo, worker)  # below a floor the run is not created, and the tick tries again next pass
     started = now()
-    draw(repo, "run", slug)  # its share, held by this process until it exits
+    share = draw(repo, "run", slug)  # the worker keeps this share if its controller dies
     locks = repo / ".ceo" / "locks"
     # Held from before anything exists until the last process of the run is gone, even when ceo.py
     # itself is killed: while it is held, recovery leaves the run alone.
@@ -60,18 +60,23 @@ def run(args, told):
               "retries": last.get("retries", []), "resumed_from": resumed, "source": args.source}
     if "dry_run" in meta:
         result["dry_run"] = meta["dry_run"]
-    bounded, why = {"keep": (lock,), "started": started_group}, ""
+    bounded, why, cannot = {"keep": tuple(fd for fd in (lock, share) if fd is not None), "started": started_group}, "", ""
     signal.signal(signal.SIGTERM, on_sigterm)
     try:
         with open(log_path, "a+b", buffering=0) as log:
             if first:
-                if "dry_run" not in meta:
+                # Old records did not distinguish a failed clone from an unfinished check; check again.
+                if "dry_run" not in meta or (meta["dry_run"]["exit_code"] is None
+                                            and not meta["dry_run"].get("copy_failed")):
                     meta["dry_run"] = dry_run(repo, slug, base, done_when, log, args.timeout, result["survivors"], lock, **bounded)
                     write_json(locks / f"{slug}.json", meta)
                 else:
                     mark(log, f"done-when: reusing its recorded dry run on {base}")
                 result["dry_run"] = meta["dry_run"]
                 before = result["dry_run"]["exit_code"]
+                if before is None and not result["dry_run"].get("copy_failed"):
+                    result["reason"] = f"its done-when on {base} did not finish: no failing exit was observed"
+                    return result
             else:
                 mark(log, "done-when, before the worker: it must fail")
                 before = run_bounded(["bash", "-c", done_when], wt, log, args.timeout, result["survivors"], **bounded)
@@ -98,7 +103,17 @@ def run(args, told):
                     result["worker_exit"] = run_bounded(cmd, wt, log, args.timeout, result["survivors"], stdin=told + brief, env=env, **bounded)
                     if result["worker_exit"] is None:
                         result["reason"] = f"the worker ran past the {args.timeout}s wall clock: {LIMIT}"
-                    why = api_error(log, since, began, result["worker_exit"], traces(wt) != before)
+                    log.seek(since)  # its answer: its last stream-json result's text, however spaced, else its plain lines
+                    said = worker_said(log.read().decode("utf-8", "replace"), True, ends := [])
+                    end = ends[-1] if ends else {}
+                    failed = end.get("terminal_reason") == "api_error"  # an api error's text is no answer
+                    said = [] if failed else str(end.get("result") or "").splitlines() if ends else said
+                    cannot = next((" ".join(hit[1].split()) for line in said if (hit := UNPASSABLE.match(line))), "")
+                    changed = traces(wt) != before
+                    why = api_error(log, since, began, result["worker_exit"], changed or bool(cannot))
+                    why = why or (" ".join(str(end.get("result") or "api_error").split()) if failed else "")
+                    if changed and not why and result["worker_exit"] is not None:  # Cannot pass alone stands in for none
+                        keep_answer(repo, worker)
                 except OSError as err:
                     result["reason"] = f"the worker could not start: {err}"
             completion_checks(repo, done_when, [(wt, log, result)], args.timeout, result["survivors"], **bounded)
@@ -108,6 +123,9 @@ def run(args, told):
                 result["reason"] = "the worker left uncommitted changes or its git status could not be read"
             if result["done_when_exit"] != 0 and why:  # failing after an api error is no verdict
                 result["reason"] = retry(result, "state", "worker", why)
+            elif result["state"] == "failed" and not result["reason"] and cannot:
+                result["reason"] = result["attention"] = ("its order is written wrong: its worker says its done-when "
+                                                          f"cannot pass: {cannot}")
         return result
     except Stopped:
         # An interruption, never a result: the next tick settles the run as it settles a kill.

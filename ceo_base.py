@@ -4,6 +4,7 @@ import ast
 import contextlib
 import difflib
 import fcntl
+import functools
 import glob
 import hashlib
 import io
@@ -50,14 +51,31 @@ def now(timespec="seconds"):
     return datetime.now(timezone.utc).isoformat(timespec=timespec)
 def slugify(stem):
     return re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")
-def git(*args, cwd, **kw):
+def git(*args, cwd, input=None, timeout=None, check=False, **kw):
     # Kernel-created commits must not depend on a host's Git identity or change its configuration.
     identity = ["-c", "user.name=CEO kernel", "-c", "user.email=ceo@localhost"] if args[0] in (
         "commit", "commit-tree", "merge") else []
-    try:
-        return subprocess.run(["git", *identity, *args], cwd=cwd, capture_output=True, text=True, **kw)
-    except subprocess.TimeoutExpired as err:
-        return subprocess.CompletedProcess(err.cmd, 1, "", f"git ran past its {err.timeout}s clock")
+    if input is not None:
+        if kw.get("stdin") is not None:
+            raise ValueError("stdin and input arguments may not both be used")
+        kw["stdin"] = subprocess.PIPE
+    with subprocess.Popen(["git", *identity, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True, **{"text": True, **kw}) as proc:  # text=False: bytes
+        try:
+            stdout, stderr = proc.communicate(input=input, timeout=timeout)
+        except BaseException as err:
+            # Git's foreground transport inherits its locks: stop both before returning control.
+            signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
+            try:
+                stop(proc)
+            finally:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, HELD)
+            if isinstance(err, subprocess.TimeoutExpired):
+                return subprocess.CompletedProcess(err.cmd, 1, "", f"git ran past its {err.timeout}s clock")
+            raise
+        if check and proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, proc.args, stdout, stderr)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 def rev(repo, ref):
     """The commit ref names, or "" when there is none."""
     return git("rev-parse", "-q", "--verify", f"{ref}^{{commit}}", cwd=repo).stdout.strip()
@@ -234,14 +252,20 @@ def read_json(path, *none):
         if isinstance(data := json.loads(path.read_text(encoding="utf-8")), dict):
             return data
     return none[0] if none else {}
-def to_make(path):
+read_json.there = Path.exists
+def once():
+    """A read_json that looks at each path once: all that share it take one version of a record, there or not."""
+    kept = functools.cache(lambda path: (path.exists(), read_json(path, None)))
+    read = lambda path, *none: found if (found := kept(path)[1]) is not None else none[0] if none else {}
+    read.there = lambda path: kept(path) != (False, None)
+    return read
+def to_make(path, read=read_json):
     """True while the record at path is still to be made: there is none, or it says retry."""
-    found = read_json(path)
-    return not path.exists() or "retry" in (found.get("state"), found.get("verdict"))
-def run_recorded(repo, slug):
+    return not read.there(path) or "retry" in ((found := read(path)).get("state"), found.get("verdict"))
+def run_recorded(repo, slug, read=read_json):
     """A retry reuses its worktree; swept orders never rerun; a folder holding only owner.json is no run."""
     ceo = repo / ".ceo"
-    again = read_json(ceo / "runs" / slug / "result.json").get("state") == "retry"
+    again = read(ceo / "runs" / slug / "result.json").get("state") == "retry"
     ran = {path.name for path in (ceo / "runs" / slug).glob("*")} != {"owner.json"}
     return any((ceo / where / slug).exists() and (where != "runs" or ran)
                for where in (("swept",) if again else ("runs", "wt", "swept")))
@@ -386,8 +410,8 @@ def blob(repo, commit, path):
     return git("cat-file", "blob", f"{commit}:{path}", cwd=repo, encoding="utf-8",
                errors="surrogateescape").stdout
 def listed(repo, commit, *paths):
-    """The files of commit, under paths when given, one path a line."""
-    return git("ls-tree", "-r", "--name-only", commit, "--", *paths, cwd=repo).stdout
+    """The files of commit, under paths when given, one path a line, never quoted (-z)."""
+    return git("ls-tree", "-rz", "--name-only", commit, "--", *paths, cwd=repo).stdout.replace("\0", "\n")
 
 def commit_files(repo, base, files, message, what, *joined):
     """Commit {path: text or None} on base using an isolated index, joining parents; leave the folder untouched or refuse."""

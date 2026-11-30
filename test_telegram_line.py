@@ -103,6 +103,12 @@ class Line(DoorCase):
     def board(self):
         done = self.ceo("board", "--name", "shop", "--out", str(self.shop))
         self.assertEqual(done.returncode, 0, done.stderr)
+    def in_main(self, slug):
+        """Cleared, and the folder's main, the one the status file reads, holds the merge: only a tick's fetch moves it."""
+        done = ceo.read_json(self.run_dir(slug) / "result.json")
+        return "cleared" in done and subprocess.run(
+            ["git", "merge-base", "--is-ancestor", done["merged"], "refs/remotes/origin/main"],
+            cwd=self.repo, env=self.env, capture_output=True).returncode == 0
     def told(self, at=NOON):
         """The board as the kernel writes it, one real pass of the ear at the local time at, and what it sent."""
         before = len(self.api.snapshot()[1])
@@ -118,8 +124,7 @@ class Line(DoorCase):
         work = ("--worker", self.model("own"), "--reviewer", self.model("clean"))
         for slug, lines in (("001-cart", []),
                             ("002-pay", ["shop · Checkout flow closed · 2 of 2 in · nothing needs you"])):
-            self.tick_while(lambda: "cleared" in ceo.read_json(self.run_dir(slug) / "result.json"),
-                            f"{slug} merged", *work)
+            self.tick_while(lambda: self.in_main(slug), f"{slug} merged", *work)
             self.assertEqual(self.told(), lines, "a merge alone was told" if not lines else "")
         wave = json.loads(self.shop.read_text())["wave"]["plans"]
         self.assertEqual([plan["plan"] for plan in wave], ["plans/later.md"], "the closed plan is still the wave")

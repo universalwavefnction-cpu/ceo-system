@@ -266,6 +266,140 @@ class Readiness(TickCase):
         ceo.write_json(self.repo / ".ceo" / "ready" / f"{slug}.json", {**self.record(slug), "since": since})
         return since
 
+    def test_a_local_replacement_keeps_its_parents_stall_until_published(self):
+        parent, child = "001-parent", "002-replacement"
+        self.commit_order(f"{parent}.md")
+        origin = self.tmp / "origin.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(origin))
+        self.git("remote", "add", "origin", str(origin))
+        self.git("push", "-q", "origin", "main")
+        at = time.time()
+        old = at - 7200
+        since = datetime.fromtimestamp(old, timezone.utc).isoformat()
+        put(self.run_dir(parent) / "result.json", json.dumps(dict(state="failed")), old)
+        put(self.repo / f".ceo/ready/{parent}.json", json.dumps(dict(since=since, reason="")), old)
+        self.commit_order(f"{child}.md", f"# Replacement\nREPLACES: orders/{parent}.md\n"
+                          + order_text("test -f built"))
+        cut = self.repo / f"orders/{child}.cut"
+        for closed in (False, True):
+            with self.subTest(local_replacement_cut=closed):
+                if closed:
+                    cut.touch()
+                snapshot = ceo.plan_snapshot(self.repo, self.git("rev-parse", "origin/main"))
+                decision = ceo.decide_plans(snapshot)
+                self.assertEqual(decision["start"] + decision["alone"], [])
+                ceo.readiness(self.repo, {})
+                rows = ceo.stall_snapshot(self.repo, ceo.ready_times(self.repo))
+                ceo.record_stalls(self.repo, rows, at)
+                self.assertTrue(ceo.stalled(rows[parent], at), "the unpublished child silenced its parent")
+                self.assertTrue((self.repo / f".ceo/stalls/{parent}.json").exists())
+        cut.unlink()
+        self.git("push", "-q", "origin", "main")
+        snapshot = ceo.plan_snapshot(self.repo, self.git("rev-parse", "origin/main"))
+        decision = ceo.decide_plans(snapshot)
+        self.assertEqual(decision["start"] + decision["alone"], [f"orders/{child}.md"])
+        ceo.readiness(self.repo, {child: "start withheld"}, [child])
+        rows = ceo.stall_snapshot(self.repo, ceo.ready_times(self.repo))
+        ceo.record_stalls(self.repo, rows, rows[child]["ready"] + 46 * 60)
+        self.assertEqual({p.stem for p in (self.repo / ".ceo/stalls").glob("*.json")}, {child})
+
+    def test_a_local_replacement_cannot_join_its_parent_to_an_unrelated_cut_on_origin(self):
+        parent, child, unrelated = "001-parent", "002-replacement", "002-z-unrelated"
+        (self.repo / ".gitignore").write_text(".ceo/\nSTATUS.md\n")
+        for slug in (parent, unrelated):
+            self.commit_order(f"{slug}.md")
+        cut = f"orders/{unrelated}.cut"
+        (self.repo / cut).touch()
+        self.git("add", "--", cut)
+        self.git("commit", "-qm", "Cut the unrelated order")
+        origin = self.tmp / "origin.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(origin))
+        self.git("remote", "add", "origin", str(origin))
+        self.git("push", "-q", "origin", "main")
+        source, at = self.git("rev-parse", "origin/main"), time.time()
+        old = at - 7200
+        since = datetime.fromtimestamp(old, timezone.utc).isoformat()
+        put(self.run_dir(parent) / "result.json", json.dumps(dict(state="failed")), old)
+        put(self.repo / f".ceo/ready/{parent}.json", json.dumps(dict(since=since, reason="")), old)
+
+        def stops():
+            decision = ceo.decide_plans(ceo.plan_snapshot(self.repo, self.git("rev-parse", "origin/main")))
+            self.assertEqual(decision["invalid"] + decision["capped"], [])
+            self.assertEqual(decision["start"] + decision["alone"], [])
+            ceo.readiness(self.repo, {})
+            rows = ceo.stall_snapshot(self.repo, ceo.ready_times(self.repo))
+            ceo.record_stalls(self.repo, rows, at)
+            return {p.stem for p in (self.repo / ".ceo/stalls").glob("*.json")}
+
+        self.assertEqual(stops(), {parent})
+        self.commit_order(f"{child}.md", f"# Replacement\nREPLACES: orders/{parent}.md\n"
+                          + order_text("test -f built"))
+        self.git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        self.assertEqual(self.git("rev-parse", "origin/main"), source)
+        self.assertEqual(stops(), {parent}, "the unpublished link silenced its parent's stall")
+        self.assertIn(f"`{parent}` held since", self.status())
+        self.git("push", "-q", "origin", "main")
+        self.assertEqual(stops(), set(), "the published cut family should end the stall")
+        self.assertNotIn(f"`{parent}` held since", self.status())
+
+    def test_a_local_replacement_cannot_borrow_an_unrelated_orders_merge(self):
+        self.unpublished_family_link(merged=True)
+
+    def test_a_local_replaces_edit_to_a_published_cut_cannot_silence_its_parent(self):
+        self.unpublished_family_link(merged=False)
+
+    def unpublished_family_link(self, merged):
+        parent, peer = "001-parent", "002-z-peer"
+        child = "002-replacement" if merged else peer
+        (self.repo / ".gitignore").write_text(".ceo/\nSTATUS.md\n")
+        for slug in (parent, peer):
+            self.commit_order(f"{slug}.md")
+        if merged:
+            (self.repo / "built").write_text("landed\n")
+            self.git("add", "--", "built")
+            self.git("commit", "-qm", "Land the independent order")
+            head = self.git("rev-parse", "HEAD")
+            put(self.run_dir(peer) / "result.json", json.dumps(dict(state="done", head=head, merged=head)), 1)
+        else:
+            cut = f"orders/{peer}.cut"
+            (self.repo / cut).touch()
+            self.git("add", "--", cut)
+            self.git("commit", "-qm", "Cut the independent order")
+        origin = self.tmp / "origin.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(origin))
+        self.git("remote", "add", "origin", str(origin))
+        self.git("push", "-q", "origin", "main")
+        source, at = self.git("rev-parse", "origin/main"), time.time()
+        old = at - 7200
+        since = datetime.fromtimestamp(old, timezone.utc).isoformat()
+        put(self.run_dir(parent) / "result.json", json.dumps(dict(state="failed")), old)
+        put(self.repo / f".ceo/ready/{parent}.json", json.dumps(dict(since=since, reason="")), old)
+
+        def stops():
+            decision = ceo.decide_plans(ceo.plan_snapshot(self.repo, self.git("rev-parse", "origin/main")))
+            self.assertEqual(decision["invalid"] + decision["capped"], [])
+            self.assertEqual(decision["start"] + decision["alone"], [])
+            ceo.readiness(self.repo, {})
+            ceo.record_stalls(self.repo, ceo.stall_snapshot(self.repo, ceo.ready_times(self.repo)), at)
+            return {p.stem for p in (self.repo / ".ceo/stalls").glob("*.json")}
+
+        self.assertEqual(stops(), {parent})
+        record = self.repo / f".ceo/stalls/{parent}.json"
+        saved = record.read_bytes(), record.stat().st_mtime_ns
+        self.commit_order(f"{child}.md", f"# Replacement\nREPLACES: orders/{parent}.md\n"
+                          + order_text("test -f built"))
+        self.git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        self.assertEqual(self.git("rev-parse", "origin/main"), source)
+        upstream = ceo.order_snapshot(self.repo, source)
+        self.assertNotIn(f"orders/{peer}.md", ceo.order_families(upstream)[f"orders/{parent}.md"]["members"])
+        for _ in range(2):
+            self.assertEqual(stops(), {parent}, "an unpublished family link silenced the failed parent")
+            self.assertEqual((record.read_bytes(), record.stat().st_mtime_ns), saved)
+            self.assertIn(f"`{parent}` held since", self.status())
+        self.git("push", "-q", "origin", "main")
+        self.assertEqual(stops(), set(), "the published finished family should end the stall")
+        self.assertNotIn(f"`{parent}` held since", self.status())
+
     def test_since_is_the_first_eligible_pass_and_its_alarm_rides_the_stall_clock_until_it_starts(self):
         slug = "001-one"
         hold_ceo(self)

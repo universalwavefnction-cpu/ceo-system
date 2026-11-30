@@ -15,6 +15,19 @@ def week(at):
     return "asked %d-W%02d" % datetime.fromtimestamp(at, timezone.utc).isocalendar()[:2]
 def asked(text):
     return dict(question=text, decision="d" * 64, choices=ceo.DECIDE_CHOICES)
+class ChoiceRows(unittest.TestCase):
+    def test_malformed_explicit_choices_offer_no_answers_even_for_a_decision(self):
+        for choices in (["answer", "cut"], [ceo.DECIDE_CHOICES[0], "cut"], [{}], [{"pick": "cut"}],
+                        [{"text": "cut"}], "cut", {"pick": "cut", "text": "cut"}, 1):
+            for decision in (None, "d" * 64):
+                with self.subTest(choices=choices, decision=decision):
+                    self.assertEqual(ceo.asked_choices({"choices": choices, "decision": decision}), [])
+    def test_valid_choices_and_legacy_decision_defaults_stay(self):
+        for choices in (ceo.DECIDE_CHOICES, BUG["choices"]):
+            self.assertEqual(ceo.asked_choices({"choices": choices}), choices)
+        for row in ({"decision": "d"}, {"decision": "d", "choices": []}):
+            self.assertEqual(ceo.asked_choices(row), ceo.DECIDE_CHOICES)
+        self.assertEqual(ceo.asked_choices({}), [])
 class Old(TickCase):
     def setUp(self):
         super().setUp()
@@ -31,6 +44,24 @@ class Old(TickCase):
             ceo.ring(self.repo, ceo.stall_snapshot(self.repo, ceo.ready_times(self.repo)), at)
         found = (json.loads(path.read_text()) for path in self.bells.glob("*.json"))
         return {one["key"]: one for one in found if one.get("kind") == "asked"}
+    def test_string_choices_leave_the_tick_and_valid_question_intact(self):
+        self.ask("001-valid", 600, asked("Which way now?"))
+        path = self.repo / ".ceo" / "waiting" / "002-malformed.json"
+        ceo.write_json(path, {"title": "Malformed question", "question": "Which way?",
+                              "choices": ["answer", "cut"], "asks_owner": True})
+        before = path.read_bytes()
+        self.idle_tick()
+        status = (self.repo / "STATUS.md").read_text()
+        self.assertIn("Last tick: ", status)
+        self.assertIn("Which way now?", status)
+        self.assertIn("  - answer\n  - cut\n", status)
+        self.assertIn("Which way now?", (self.repo / "RETURN.md").read_text())
+        self.assertEqual([one.stem for one in ceo.waiting_rows(self.repo)], ["001-valid"])
+        refused = self.ceo("answer", "002-malformed", "cut")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("no row 002-malformed waits for your word", refused.stderr)
+        self.assertFalse((self.repo / ".ceo" / "answers" / "002-malformed.json").exists())
+        self.assertEqual(path.read_bytes(), before)
     def test_five_questions_a_week_old_ring_one_bell_a_week_and_their_rows_stay(self):
         since, _ = self.ask("001-oldest", 8 * DAY, asked("Which way for the oldest?" + "\nthe log goes on" * 300))
         rows = {f"00{n}-old": self.ask(f"00{n}-old", 7 * DAY + n * 60, BUG if n == 2 else asked(f"Which way {n}?"))[1]
@@ -42,17 +73,19 @@ class Old(TickCase):
         snapshot = ceo.stall_snapshot(self.repo, {"002-old": time.time() - 8 * DAY})["002-old"]
         self.assertTrue(snapshot["waiting"])
         self.assertFalse(ceo.stalled(snapshot, time.time() + 7 * DAY), "the order stopped waiting for the owner's word")
-        found = self.rung()
-        self.assertEqual(list(found), [week(time.time())], "not one bell for the week's old questions")
-        line = found[week(time.time())]["line"]
-        self.assertRegex(line, r"(?<![\d-])5(?![\d-])", "the bell does not say how many questions wait")
+        found, rang = self.rung(), time.time()
+        self.assertEqual(list(found), [week(rang)], "not one bell for the week's old questions")
+        line = found[week(rang)]["line"]
+        self.assertRegex(line, r"(?<![\d-])4(?![\d-])", "the bell does not say how many questions wait for the owner")
+        self.assertNotRegex(line, r"(?<![\d-])5(?![\d-])", "a bug's question, its CEO's, was counted for the owner")
         self.assertNotRegex(line, r"(?<![\d-])6(?![\d-])", "a fresh question was counted as old")
         for words in ("`001-oldest`", since[:16], "Which way for the oldest?"):
             self.assertIn(words, line)
         self.assertNotIn("\n", line)
         self.assertLess(len(line), 400, "the oldest question is not cut to one short line")
-        self.assertEqual(self.rung(time.time() + 60), found, "it rang twice in one week")
-        later = time.time() + 7 * DAY
+        monday = rang - (rang - 4 * DAY) % (7 * DAY) + 7 * DAY  # the next one, 00:00 UTC; the epoch's first was day 4
+        self.assertEqual(self.rung(min(rang + 60, monday - 1)), found, "it rang twice in one week")
+        later = monday + 2.5 * DAY  # Wednesday noon, so no step from it leaves the week, whatever hour the test starts
         self.assertEqual(list(self.rung(later)), [week(later)], "the next week rang no bell of its own")
         self.assertEqual(list(self.rung(later + 3600)), [week(later)], "it rang twice in the next week")
         self.assertEqual([one["key"] for one in board.rung(self.repo) if one.get("kind") == "asked"], [week(later)],
@@ -81,7 +114,8 @@ class Old(TickCase):
         self.assertEqual(list(self.bells.glob("asked-*.json")), [], "an asked bell outlived the last old question")
         self.assertEqual([one["key"] for one in board.rung(self.repo) if one.get("kind") == "asked"], [])
         self.ask("002-later", 2 * DAY, asked("And now?"))
-        self.assertEqual(list(self.rung(time.time())), [week(time.time())], "a question old later rang no bell")
+        at = time.time()
+        self.assertEqual(list(self.rung(at)), [week(at)], "a question old later rang no bell")
     def test_the_daily_bells_of_before_go_on_the_first_pass_and_no_other_kind_is_touched(self):
         self.bells.mkdir()
         legacy = {f"asked {slug} {days}": f"`{slug}` has waited for your word since 2026-11-01T09:00: Which way?"

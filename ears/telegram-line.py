@@ -11,6 +11,13 @@ order landed or cut; then a bell whose key it has not seen. A project's first si
 holds at most 4 event lines and 2 digests (--morning, default 09:00; --evening, 21:00); an event past the 4 is
 counted into the next digest. A bell of kind `week` is sent as its `message`, whole, before any other line of its
 pass, outside the 4 and in no digest. --now fixes the time of every pass (local when it names no offset), for tests.
+A drawer is a folder of $CEO_HOME/modules/ not named with a dot; it asks for one ring by appending a line
+{"key": ..., "line": ...} (at most 160 characters) to its rings.jsonl. A ring is sent once per drawer and key, after the
+pass's other lines, as `<title> · <line>`, only from 09:00 up to 20:00, and counts toward the 4. A drawer's first sight
+is silent at any hour; a line that does not parse alone as a ring is skipped and tried again on the next pass. Only
+the drawer's own rings.jsonl and manifest.json are read, each as a regular file and never through a symlink: a link, a
+folder or a pipe in their place cannot be read, so rings.jsonl waits for a pass that can and the title is the folder's name.
+The bare words NaN and Infinity are no JSON there.
 Memory is $CEO_HOME/telegram-line.json, replaced whole after each send, held event and project; each local date
 keeps its own lines and digests, so a clock stepped back across midnight reopens nothing; of the dates it has
 let go, the newest is kept, and that date and every one before it is spent. A failed send stops the pass: one line
@@ -22,6 +29,7 @@ import math
 import os
 import re
 import signal
+import stat
 import sys
 import time
 import urllib.request
@@ -31,6 +39,7 @@ from pathlib import Path
 EVENTS, LINE, KEPT, WEEK = 4, 300, 500, 3500  # event lines a local day, the most characters of one, bell keys
 # remembered, and the most characters of the week's report
 NEWS = ("asked", "open", "bells")  # what a project's memory keeps: waiting slugs, open plans, bell keys
+RING, HOURS = 160, (clock(9), clock(20))  # the most characters of a ring's line; rings go from the first up to the second
 
 def report(error, token):
     text = str(error).replace(token, "<token>") if token else str(error)
@@ -48,6 +57,65 @@ def cut(text, size):
 
 def count(number, noun):
     return f"{number} {noun}{'s' * (number != 1)}"
+
+def whole(value):
+    """Whether value is a non-empty string UTF-8 can hold: a lone surrogate would break the memory file."""
+    try:
+        return isinstance(value, str) and bool(value.encode("utf-8"))
+    except UnicodeEncodeError:
+        return False
+
+def refuse(word):
+    raise ValueError(f"{word} is no JSON")
+
+def strict(text):
+    """text as JSON, though not the bare words NaN and Infinity, which Python's loads takes and JSON does not have."""
+    return json.loads(text, parse_constant=refuse)
+
+def plain(path):
+    """The bytes of the regular file at path. A symlink (dangling or not), a folder or a pipe is an OSError: a link
+    left in a drawer could lead the ear to a file it must not read, and a pipe could hold it forever."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return file.read()
+
+def rings(data):
+    """The rings of a rings.jsonl as {key: line}, a key's first line in file order. The file is split at newlines and
+    each line decoded and parsed alone, so a bad byte or a half-written line spoils only itself and is skipped."""
+    found = {}
+    for raw in data.split(b"\n"):
+        try:
+            one = strict(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            continue
+        if (isinstance(one, dict) and whole(one.get("key")) and whole(one.get("line")) and one["line"].strip()
+                and len(one["line"]) <= RING):
+            found.setdefault(one["key"], one["line"])
+    return found
+
+def title(folder):
+    """A drawer's title: its manifest's when that is a JSON object whose `title` holds a letter or digit, cut at a
+    word to 60 characters, else the folder's name."""
+    try:
+        said = strict(plain(folder / "manifest.json").decode("utf-8"))
+        said = said.get("title") if isinstance(said, dict) else None
+    except (OSError, ValueError, RecursionError):
+        said = None
+    return cut(said, 60) if whole(said) and any(one.isalpha() or one.isdecimal() for one in said) else folder.name
+
+def listed(modules):
+    """The drawers of a modules folder in name order: its folders not named with a dot. An entry is looked at only once
+    its name is not a dot's, and one that cannot be looked at (a link into a folder nobody may search) is no drawer and
+    spoils no other."""
+    found = []
+    for one in modules.iterdir():
+        try:
+            if not one.name.startswith(".") and whole(one.name) and one.is_dir():
+                found.append(one)
+        except OSError:
+            continue
+    return sorted(found)
 
 def shape(found, key, kind):
     """The dicts of found[key] that hold a string under `kind`."""
@@ -158,10 +226,11 @@ class Ear:
             memory, first = json.loads(self.memory.read_text(encoding="utf-8")), False
         except FileNotFoundError:
             memory, first = {}, True
-        if not (isinstance(memory, dict) and all(isinstance(memory.get(key, {}), dict) for key in ("projects", "days"))
+        if not (isinstance(memory, dict) and all(isinstance(memory.get(key, {}), dict)
+                                                 for key in ("projects", "drawers", "days"))
                 and isinstance(memory.get("before", ""), str)):
-            raise ValueError("memory is not a record of projects and days")
-        memory = dict(dict(projects={}, held=0, days={}, before=""), **memory)
+            raise ValueError("memory is not a record of projects, drawers and days")
+        memory = dict(dict(projects={}, drawers={}, held=0, days={}, before=""), **memory)
         today, days = now.strftime("%Y-%m-%d"), sorted(memory["days"].items())
         memory["before"] = max([memory["before"]] + [date for date, _ in days[:-6]])  # the newest date forgotten
         memory["days"] = dict(days[-6:])  # the last six dates and today's; a forgotten date is spent, not fresh
@@ -170,6 +239,40 @@ class Ear:
         memory["days"].setdefault(today, dict(sent=EVENTS if spent else 0, digests=[
             name for name, at in self.args.digests if spent or first and at <= now.time()]))
         return memory, memory["days"][today]
+
+    def drawers(self, memory, now):
+        """The rings the drawers of $CEO_HOME/modules ask for and have not been told, as rank 3, after a bell. A
+        drawer's first sight, at any hour, records the keys its file holds and tells none; every pass reads the file
+        and prunes the seen keys to those it holds and the newest 500 others, yet tells rings from 09:00 to 20:00 only."""
+        todo = []
+        try:
+            folders = listed(self.home / "modules")
+        except OSError:
+            return todo  # no modules folder, or one that cannot be listed: no drawer
+        for folder in folders:
+            state = memory["drawers"].get(folder.name)
+            first = not (isinstance(state, dict) and isinstance(state.get("rings"), list))
+            try:
+                found = rings(plain(folder / "rings.jsonl"))
+            except FileNotFoundError:
+                found = None  # no file: no ring, and nothing read to prune by
+            except OSError:
+                continue  # a file that cannot be read (a link, a folder, no permission) waits for a pass that can
+            if first:
+                memory["drawers"][folder.name] = dict(rings=list(found or ()))
+                continue
+            if found is not None:
+                absent = [key for key in state["rings"] if key not in found]  # oldest first
+                gone = set(absent[:-KEPT])  # all but the newest 500 keys the file no longer holds
+                state["rings"] = [key for key in state["rings"] if key not in gone]
+            if not HOURS[0] <= now.time() < HOURS[1]:
+                continue  # a ring found outside the hours is neither recorded nor counted: the first pass inside sends it
+            seen = set(state["rings"])
+            new = [(key, line) for key, line in (found or {}).items() if key not in seen]
+            head = f"{title(folder)} · " if new else ""
+            # the line is whole whatever the name: cut() here only folds, as the title and the line are each bounded
+            todo += [(3, "rings", key, cut(head + line, len(head) + RING), state) for key, line in new]
+        return todo
 
     def tell(self, now):
         (memory, day), todo, projects = self.load(now), [], self.boards()
@@ -182,6 +285,8 @@ class Ear:
                                                         open=[plan["plan"] for plan in project.live])
             todo += [(*one, state) for one in project.news(state)]
             self.save(memory)
+        todo += self.drawers(memory, now)
+        self.save(memory)
         for rank, field, value, text, state in sorted(todo, key=lambda one: one[0]):  # the rank, a stable sort
             if rank < 0 or day["sent"] < EVENTS:  # the week's report, then the day's lines
                 self.send(text)

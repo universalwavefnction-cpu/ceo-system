@@ -5,11 +5,187 @@ import io
 import json
 import os
 import shutil
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import patch
 
 import ceo
+import ceo_orders
 from ceo import claim, read_json
-from test_sweep import SweepCase, age
+from test_sweep import SweepCase, age, du
+from test_tick import TickCase
+
+
+class ActiveDiskUsage(TickCase):
+    def check_folder(self, kind, directory):
+        slug = f"120-active-{kind}"
+        self.commit_order(slug + ".md")
+        run = self.run_dir(slug)
+        run.mkdir(parents=True)
+        record = dict(order=f"orders/{slug}.md", title="Active work", started=ceo.now())
+        if kind == "review":
+            ceo.write_json(run / "result.json", dict(record, state="done", head=self.git("rev-parse", "HEAD")))
+        lock = claim(self.repo / ".ceo" / "locks" / f"{slug}.{kind}")
+        self.assertIsNotNone(lock)
+        self.addCleanup(os.close, lock)
+        ceo.sign(lock)
+        if kind == "run":
+            ceo.write_json(self.repo / ".ceo" / "locks" / f"{slug}.json", record)
+        folder = self.repo / ".ceo" / directory / slug
+        folder.mkdir(parents=True)
+        stale = folder.with_name("119-inactive")
+        stale.mkdir()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "payload").write_bytes(os.urandom(8 * 1024**2))
+        (folder / "link").symlink_to(outside, target_is_directory=True)
+        status, config = self.repo / "STATUS.md", self.repo / "ceo.toml"
+        original = config.read_text()
+        self.idle_tick()
+        self.assertNotIn(str(folder.relative_to(self.repo)), status.read_text())
+        floor = int(shutil.disk_usage(self.repo).free / 1e9) + 1000
+        config.write_text(original.replace("disk_floor_gb = 0", f"disk_floor_gb = {floor}"))
+        for size in (8, 24):
+            (folder / "payload").write_bytes(os.urandom(size * 1024**2))
+            expected = f"`{folder.relative_to(self.repo)}`, {du(folder) / 1e9:.2f} GB"
+            self.idle_tick()
+            page = status.read_text()
+            self.assertIn(expected, page)
+            self.assertNotIn(str(stale.relative_to(self.repo)), page)
+            self.assertTrue(ceo.held(self.repo / ".ceo" / "locks" / f"{slug}.{kind}"))
+        config.write_text(original)
+        self.idle_tick()
+        self.assertNotIn(str(folder.relative_to(self.repo)), status.read_text())
+        self.assertTrue((folder / "payload").is_file())
+
+    def test_low_disk_reports_the_active_review_size_and_refreshes_after_growth(self):
+        self.check_folder("review", "review")
+
+    def test_low_disk_reports_the_active_worker_checkout_and_clears_after_recovery(self):
+        self.check_folder("run", "wt")
+
+
+class ClosedRetention(TickCase):
+    def test_stall_watch_keeps_finished_runs_when_swept_between_record_reads(self):
+        cases = (("closed", "receipt"), ("closed", "result"), ("merged", "receipt"), ("merged", "result"))
+        for number, (kind, read_at) in enumerate(cases, 1):
+            with self.subTest(kind=kind, read_at=read_at):
+                slug = f"{number:03}-{kind}-{read_at}"
+                order = f"orders/{slug}.md"
+                self.commit_order(slug + ".md")
+                folder = self.run_dir(slug)
+                folder.mkdir(parents=True)
+                result = folder / "result.json"
+                found = dict(order=order, state="failed", closed="dropped on its CEO's word")
+                if kind == "merged":
+                    found = dict(order=order, state="done", merged=self.git("rev-parse", "HEAD"), cleared="earlier")
+                ceo.write_json(result, found)
+                ready = self.repo / ".ceo/ready" / f"{slug}.json"
+                ready.parent.mkdir(exist_ok=True)
+                since = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+                ceo.write_json(ready, dict(since=since, reason=""))
+                age(folder)
+                age(ready)
+                receipt = self.repo / ".ceo/swept" / slug
+                read, interleaved = ceo_orders.read_json, False
+
+                def sweep_after_read(path, *args):
+                    nonlocal interleaved
+                    value = read(path, *args)
+                    if path == (receipt if read_at == "receipt" else result) and not interleaved:
+                        interleaved = True
+                        self.assertTrue(result.is_file() and ready.is_file())
+                        other = self.ceo("sweep")
+                        self.assertEqual(other.returncode, 0, other.stderr)
+                        self.assertFalse(result.exists() or ready.exists(), other.stdout)
+                        self.assertEqual(read(receipt).get(kind), found[kind])
+                    return value
+
+                with patch.dict(os.environ, self.env), patch.object(ceo_orders, "read_json", sweep_after_read):
+                    rows = ceo.watch_stalls(self.repo)
+                self.assertTrue(interleaved, "the sweep did not run between the snapshot's reads")
+                self.assertIsNotNone(rows[slug]["ready"], "readiness was not captured before the sweep")
+                self.assertFalse((self.repo / ".ceo/stalls" / f"{slug}.json").exists(), "cleanup caused a false stall")
+                self.assertTrue(rows[slug]["inactive"])
+                for source in (None, "main"):
+                    family = ceo.order_families(ceo.order_snapshot(self.repo, source))[order]
+                    self.assertTrue(family["finished"])
+                    self.assertEqual(family["complete"], kind == "merged")
+
+    def test_overlapping_sweeps_keep_the_closure_and_merge_that_allowed_cleanup(self):
+        for number, kind in enumerate(("closed", "merged"), 1):
+            with self.subTest(kind=kind):
+                slug = f"{number:03}-{kind}"
+                order = f"orders/{slug}.md"
+                self.commit_order(slug + ".md")
+                folder = self.run_dir(slug)
+                folder.mkdir(parents=True)
+                result = dict(order=order, state="failed", closed="dropped on its CEO's word")
+                if kind == "merged":
+                    result = dict(order=order, state="done", merged=self.git("rev-parse", "HEAD"), cleared="earlier")
+                ceo.write_json(folder / "result.json", result)
+                age(folder)
+                swept = self.repo / ".ceo/swept"
+                receipt = {"merged": result.get("merged")}
+                if kind == "closed":
+                    receipt["closed"] = result["closed"]
+                mkdir, interleaved = Path.mkdir, False
+
+                def finish_other_sweep(path, *args, **kwargs):
+                    nonlocal interleaved
+                    if path == swept and not interleaved:
+                        interleaved = True
+                        other = self.ceo("sweep")
+                        self.assertEqual(other.returncode, 0, other.stderr)
+                        self.assertFalse(folder.exists(), other.stdout)
+                        self.assertEqual(read_json(swept / slug), receipt)
+                    return mkdir(path, *args, **kwargs)
+
+                with patch.dict(os.environ, self.env), patch.object(Path, "mkdir", finish_other_sweep):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        ceo.sweep(self.repo)
+                self.assertTrue(interleaved, "the second sweep did not run")
+                self.assertEqual(read_json(swept / slug), receipt)
+                for source in (None, "main"):
+                    family = ceo.order_families(ceo.order_snapshot(self.repo, source))[order]
+                    self.assertTrue(family["finished"])
+                    self.assertEqual(family["complete"], kind == "merged")
+
+    def test_sweeping_keeps_closure_without_completing_dependencies_or_closing_a_new_round(self):
+        slug = "001-bug-1-reproduce"
+        order, dependent = f"orders/{slug}.md", "orders/002-dependent.md"
+        self.commit_order(slug + ".md")
+        self.commit_order("002-dependent.md")
+        (self.repo / "plans").mkdir()
+        (self.repo / "plans/steps.md").write_text(f"# Steps\n- {order}\n- {dependent} after 001\n")
+        self.git("add", "plans")
+        self.git("commit", "-qm", "dependent plan")
+        folder = self.run_dir(slug)
+        folder.mkdir(parents=True)
+        closed = "dropped on its CEO's word"
+        ceo.write_json(folder / "result.json", dict(order=order, state="failed", closed=closed))
+        age(folder)
+        done = self.ceo("sweep")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(folder.exists())
+        self.assertEqual(read_json(self.repo / ".ceo/swept" / slug).get("closed"), closed)
+        for source in (None, "main"):
+            with self.subTest(source=source):
+                snapshot = ceo.plan_snapshot(self.repo, source)
+                families = ceo.order_families(snapshot["orders"])
+                self.assertTrue(families[order]["finished"])
+                self.assertFalse(families[order]["complete"], "a dropped reproduction did not satisfy its dependency")
+                self.assertEqual(ceo.decide_plans(snapshot)["start"], [])
+                live = {Path(row["latest"]).stem for row in families.values() if not row["finished"]
+                        and snapshot["orders"][row["latest"]]["started"]}
+                ceo.readiness(self.repo, {}, live)
+                self.assertFalse((self.repo / ".ceo/ready" / f"{slug}.json").exists())
+                self.assertTrue(ceo.stall_snapshot(self.repo)[slug]["inactive"])
+        latest = "orders/001-round-2.md"
+        self.commit_order("001-round-2.md", f"ROUND: 2\nREPLACES: {order}\n" + (self.repo / order).read_text())
+        snapshot = ceo.plan_snapshot(self.repo)
+        self.assertFalse(ceo.order_families(snapshot["orders"])[order]["finished"])
+        self.assertEqual(ceo.decide_plans(snapshot)["start"], [latest])
 
 
 class CutRetention(SweepCase):

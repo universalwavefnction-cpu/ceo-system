@@ -3,6 +3,7 @@ BUG_ORDER = re.compile(r"\d+-bug-(\d+)-(reproduce|fix)")  # the slugs of the ord
 ERRORISH = re.compile(r"error|exception|fatal|panic", re.I)  # a line of an attachment naming an error
 CANNOT = "Cannot reproduce: drop, or add detail?"  # what the owner is asked of a bug not reproduced
 LESSON = re.compile(r"\s*Lesson:\s*(.+)")  # a worker's lesson, a line of its final answer
+UNPASSABLE = re.compile(r"\s*Cannot pass:\s*(\S.*)")  # a worker's word that its done-when cannot pass
 MECHANISMS = {"door": "merge door|the door|a door|its door|kernel's door|door's|door run",  # the words naming each
               "tick": "the tick|a tick|its tick|each tick|every tick|kernel's tick|tick's|ticks", "done-when": "done-when",
               "worktree": "worktrees?", "stall": "stall|stalls|stalled",  # whole, any case; a lesson's is the first named
@@ -257,19 +258,26 @@ def bug_moves(repo):
         except Refused as why:
             print(f"ceo: bug {n}: {why}.", flush=True)
 
-def worker_lessons(log):
-    """{lesson: the kernel's mechanism it names, or None} of each `Lesson:` line in the run's log, once, of the worker's
-    own output alone: after a `worker starts:` mark and before the next mark, of a stream-json line its result's text."""
-    said, inside = [], False
-    for line in (log.read_text(encoding="utf-8", errors="replace") if log.is_file() else "").splitlines():
+def worker_said(text, inside=False, ends=None):
+    """The lines of the worker's own output in a log's text: after a `worker starts:` mark (or from the start, inside)
+    and before the next mark, of a stream-json line its result's text alone; each result event appended to ends."""
+    said = []
+    for line in text.splitlines():
         if line.startswith("== ceo "):  # a mark of the kernel's, mark()'s
             inside = ": worker starts: " in line
         elif inside:
             with contextlib.suppress(ValueError):
                 if isinstance(event := json.loads(line), dict):  # stream-json: of its events, a result's text alone
-                    said += str(event.get("result") or "").splitlines() if event.get("type") == "result" else []
+                    if event.get("type") == "result":
+                        said += str(event.get("result") or "").splitlines()
+                        ends is None or ends.append(event)
                     continue
             said.append(line)  # a plain line, as written
+    return said
+
+def worker_lessons(log):
+    """{lesson: the kernel's mechanism it names, or None} of each `Lesson:` line of the worker's own output, once."""
+    said = worker_said(log.read_text(encoding="utf-8", errors="replace") if log.is_file() else "")
     lessons = dict.fromkeys(" ".join(hit[1].split()) for line in said if (hit := LESSON.match(line)))  # each once
     return {lesson: next((name for name, words in MECHANISMS.items() if re.search(
         rf"\b(?:{words})\b", lesson.replace("\u2019", "'"), re.I)), None) for lesson in lessons}  # a typographic ’ reads as '
@@ -336,9 +344,8 @@ def chute(repo, kernel=KERNEL.parent):
 def tried(repo, n, result):
     """What the worker of bug n's failed reproduce order said it tried, from its worktree, or ""."""
     return text_of(repo / str(result.get("worktree") or "-") / "bugs" / str(n) / "cannot-reproduce.md")
-
 def cannot(repo, slug, n, result):
-    """Put bug n, whose reproduce order failed, to the owner as a waiting row: drop it, or add detail."""
+    """Put bug n, whose reproduce order failed, to its CEO as a waiting row: drop it, or add detail."""
     said = " ".join(tried(repo, n, result).split()).rstrip(".")
     wait_on(repo, slug, {
         "order": result.get("order"), "title": result.get("title"), "bug": n, "question": CANNOT,
@@ -347,16 +354,16 @@ def cannot(repo, slug, n, result):
     event(repo, "waiting", slug, f"{result.get('title')}: cannot reproduce: drop, or add detail.")
 
 def bug_answer(repo, slug, answer):
-    """The owner's word on a bug that cannot be reproduced, read once by the tick: 1 drops it; 2 adds his
+    """Its CEO's word on a bug that cannot be reproduced, read once by the tick: 1 drops it; 2 adds its
     comment to its report as detail, with what was tried, and files a new reproduce order."""
     waiting, run = repo / ".ceo" / "waiting" / f"{slug}.json", repo / ".ceo" / "runs" / slug
     n, result = read_json(waiting).get("bug"), read_json(run / "result.json")
     if answer.get("pick") == 1:
-        record_on_main(repo, f"bug {n}", closing(repo, n, "dropped on the owner's word"))
-        closed = "dropped on your word"
+        record_on_main(repo, f"bug {n}", closing(repo, n, "dropped on its CEO's word"))
+        closed = "dropped on its CEO's word"
     elif answer.get("pick") == 2:
         before = tried(repo, n, result)
-        said = report("from the owner, as detail", answer.get("comment") or "",
+        said = report("from its CEO, as detail", answer.get("comment") or "",
                       [("what was tried before, cannot-reproduce.md", before)] if before else [])
         order = record_on_main(repo, f"bug {n}", filing(repo, n, "reproduce", said))
         closed = f"detail added, and {order} tries again"

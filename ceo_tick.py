@@ -3,11 +3,11 @@ import ceo_decisions  # loaded with the tick's own image: its dispatcher stays i
 from tools import score, week  # `ceo.py score` and `week`, and the tick's weekly records: the pass rate, the report
 # The macOS hold: no idle sleep (-i) or sleep on mains power (-s), until this pid ends (-w).
 HOLD = ("caffeinate", "-i", "-s", "-w")
-WAITING = "## Waiting for your word"
+WAITING, THEIRS = "## Waiting for your word", "## For the CEO to answer"  # the CEO answers the kernel's own questions
 RUNNING = "## Running now"
 NO_CEO = "- `ceo.toml` names no `ceo` command: no held order is decided until it names one"
 IDLE = re.compile(r"- an intent is open \(`intents/.*`\) and nothing has run since \S+$")  # each pass's own: an idle intent
-UNMAPPED = re.compile(r"- `intents/.*` is open and draws no (?:map|plan): .*$")  # each pass's own: an intent with no map
+UNMAPPED = re.compile(r"- `((?:intents|plans)/.*)` (?:is open and draws no (?:map|plan)|is filed and no open intent names it): .*$")
 
 def footprint(path, fresh=float("inf")):
     """(newest change, bytes on disk) of path and all in it, links not followed, until one at fresh."""
@@ -24,23 +24,35 @@ def sweep(repo, dry=False, tight=False):
     """Print and remove unused kernel scratch and sweep.txt paths, idle for two days; return the STATUS.md line.
     tight (the disk is below its floor): a finished run's clean checkouts, kept on main or origin, go at once."""
     ceo, old = repo / ".ceo", time.time() - 2 * DAY
-    locks, doomed, branches, swept, kept = ceo / "locks", [], [], [], []
+    locks, doomed, branches, swept, kept = ceo / "locks", [], [], {}, []
+    origin_tips = None  # A cached origin ref may outlive its remote branch; read live tips without changing refs.
     unshown = {path.parent for path, _ in attention_lines(repo)}
-    for record in sorted((ceo / "runs").glob("*/result.json")):
+    orders, failed = order_snapshot(repo), set()
+    families = order_families(orders)  # read once a sweep
+    for record in sorted(path / "result.json" for path in (ceo / "runs").glob("*") if path.is_dir()):
         slug, result = record.parent.name, read_json(record)
+        result = result or read_json(locks / f"{slug}.json")  # an interrupted run may never have written its result
         wt, cut = ceo / "wt" / slug, (repo / result.get("order", "-")).with_suffix(".cut")
-        merged = result.get("merged")
-        retired = not (merged and result.get("cleared") or cut.is_file() or result.get("closed"))
-        if retired and (order_active(repo, slug) or not (wt / ".git").is_file()):
+        merged, family = result.get("merged"), families.get(result.get("order"), {})
+        # Once its family is finished, even a try with stale run or review records can go as finished work.
+        settled = bool(family.get("finished") and not merged and not result.get("closed")
+                       and not asked_choices(read_json(ceo / "waiting" / f"{slug}.json")))
+        retired = not (merged and result.get("cleared") or cut.is_file() or result.get("closed") or settled)
+        if retired and (round_active(orders, families, f"orders/{slug}.md") or not (wt / ".git").is_file()):
             continue
         if (merged and git("merge-base", "--is-ancestor", merged, "refs/heads/main", cwd=repo).returncode or record.parent in unshown):
             continue  # keep a merge pull() still needs and a line STATUS.md has not shown yet
-        # A run of spins, from before spins left the kernel, has a worktree for each spin and its choices in .ceo/waiting.
-        trees = [wt, *(ceo / "wt" / f"{slug}-spin-{n}" for n in range(1, len(result.get("spins", ())) + 1))]
+        # Legacy locks store a spin count; results store a list. Each spin has its own worktree.
+        spins = result.get("spins", ())
+        spins = spins if isinstance(spins, int) else len(spins)
+        trees = [wt, *(ceo / "wt" / f"{slug}-spin-{n}" for n in range(1, spins + 1))]
         mine = [*trees, record.parent, ceo / "review" / slug, ceo / "review" / f"{slug}.replay", ceo / "waiting" / f"{slug}.json"]
         mine.append(ceo / "ready" / f"{slug}.json")  # its readiness record too
+        rounds = [path for member in family.get("members", ()) if settled for name in [slugify(Path(member).stem)] for path in (
+                  ceo / "runs" / name, ceo / "landed-by-hand" / name, ceo / "ready" / f"{name}.json", (repo / member).with_suffix(".cut"))]
         young = any(footprint(path, old)[0] >= old for path in [*mine, cut])
-        if (young and not tight or any(held(locks / f"{slug}.{kind}") for kind in ("run", "review"))
+        settling = any(footprint(path, old)[0] >= old for path in rounds)  # a try's two days run from its order's settling, tight too
+        if (young and not tight or settling or any(held(locks / f"{slug}.{kind}") for kind in ("run", "review"))
                 or groups_alive(read_json(locks / f"{slug}.json")) or held(locks / "door.lock") and not result.get("cleared")):
             continue
         dirty = [str(tree.relative_to(repo)) for tree in trees if (tree / ".git").is_file() and (
@@ -48,20 +60,24 @@ def sweep(repo, dry=False, tight=False):
         if dirty:  # nothing of the run goes while one of its worktrees holds a change
             kept += dirty
             continue
-        unsaved = (wt / ".git").is_file() and (not (found := git("for-each-ref", f"--contains={rev(wt, 'HEAD')}", "refs/remotes/origin/", cwd=repo)).stdout.strip() or found.returncode)
+        if origin_tips is None:
+            live = git("ls-remote", "--heads", "origin", cwd=repo, timeout=NET)
+            origin_tips = [line.split()[0] for line in live.stdout.splitlines()] if live.returncode == 0 else []
+        unsaved = (wt / ".git").is_file() and not on(repo, rev(wt, "HEAD"), *origin_tips)
         if retired or unsaved:  # A head origin lacks may be the only copy: the run stays. A retired run keeps its records and branches for a later round.
             doomed += [] if unsaved else [wt]
             continue
         tips = [line.split() for line in git("for-each-ref", "--format=%(objectname) %(refname:short)", *(
             f"refs/heads/order/{slug}{tail}" for tail in ("", "-cut-*", "-spin-*")), cwd=repo).stdout.splitlines()]
         heads = {rev(tree, "HEAD") for tree in trees if (tree / ".git").is_file()} | {tip for tip, _ in tips}
-        if not all(on(repo, head, "refs/heads/main", "--remotes=origin") for head in heads): continue  # none goes while a head or tip it holds is on neither
+        if not all(on(repo, head, "refs/heads/main", *origin_tips) for head in heads): continue  # none goes while a head or tip it holds is on neither
         if young:  # tight: only its checkouts, now; its records and branches keep their two days
             doomed += [tree for tree in trees if (tree / ".git").is_file()]
             continue
         doomed += [path for path in mine if os.path.lexists(path)]
-        branches += [name for _, name in tips]
-        swept.append(slug)
+        branches += tips
+        swept[slug] = result  # retain what allowed cleanup before another sweep removes its source
+        failed |= {slug} if settled else set()
     doomed += [path for path in sorted((ceo / "interrupted").glob("*")) if footprint(path, old)[0] < old]
     pushing = {path.parent for path, _ in unpushed(repo)}  # a record the tick still pushes from
     doomed += [path for path in sorted((ceo / "night").glob("*")) if path not in pushing and footprint(path, old)[0] < old]
@@ -81,11 +97,11 @@ def sweep(repo, dry=False, tight=False):
                 repo / ".git", repo / ".ceo"} & {real, *real.parents} and footprint(path, old)[0] < old]
         except (OSError, RuntimeError, ValueError) as err:  # RuntimeError: a link loop, before 3.13
             print(f"ceo: not swept: line {number} of sweep.txt, {entry}: {err}", flush=True)
-    for slug in [] if dry else swept:  # first the tombstone: the tick never starts a swept order again
+    for slug, result in [] if dry else swept.items():  # first the tombstone: the tick never starts a swept order again
         (ceo / "swept").mkdir(exist_ok=True)
-        write_json(ceo / "swept" / slug, {"merged": read_json(ceo / "runs" / slug / "result.json").get("merged")})
-        for kind in ("run", "json", "review"):
-            (locks / f"{slug}.{kind}").unlink(missing_ok=True)
+        # An unmerged try's state never: it would read as in review.
+        write_json(ceo / "swept" / slug, {**({"merged": None, "failed": True} if slug in failed else {"merged": result.get("merged")}),
+                                        **({"closed": result["closed"]} if result.get("closed") else {})})
     freed, verb = 0, "would remove" if dry else "removed"
     for path in dict.fromkeys(doomed):
         shown, size = path.relative_to(repo) if repo in path.parents else path, footprint(path)[1]
@@ -101,9 +117,16 @@ def sweep(repo, dry=False, tight=False):
         except OSError as err:  # one line, and the sweep goes on with the rest
             print(f"ceo: not removed: {shown}: {err}", flush=True)
         freed += size - (0 if dry else footprint(path)[1])
-    git("worktree", "prune", *(["--dry-run"] if dry else []), cwd=repo)  # git keeps a branch it holds
-    for name in branches:
-        if dry or git("branch", "-D", name, cwd=repo).returncode == 0:
+    for slug in [] if dry else swept:
+        if (ceo / "runs" / slug).exists(): continue  # a failed removal still needs its interrupted-run metadata on retry
+        for kind in ("run", "json", "review"):
+            (locks / f"{slug}.{kind}").unlink(missing_ok=True)
+    git("worktree", "prune", *(["--dry-run"] if dry else []), cwd=repo)
+    attached = git("worktree", "list", "--porcelain", cwd=repo)  # keep branches held by surviving worktrees
+    for tip, name in branches:
+        if not dry and (attached.returncode or f"branch refs/heads/{name}" in attached.stdout.splitlines()): continue
+        # A commit saved after retention checking must keep its branch, even at the instant of deletion.
+        if dry or git("update-ref", "-d", f"refs/heads/{name}", tip, cwd=repo).returncode == 0:
             print(f"ceo: {verb} the branch {name}", flush=True)
     line = (("the sweep would free" if dry else f"Job: the clean-up at {now()}, freed") + f" {freed / GB:.2f} GB"
             + (f"; kept, with uncommitted changes: {', '.join(kept)}" if kept else ""))
@@ -182,8 +205,9 @@ def tick_pass(repo, args, children):
         del children[key]  # collected, so no finished child stays behind as a zombie
     busy = {key for key in children if key[0] != "door"} | {(kind, slug) for kind, slug, _ in at_work(repo)}
     busy |= {("night", "")} if held(ceo / "locks" / "night.lock") else set()  # a night another tick started
+    working = set(busy)  # before this pass starts any agent
     results = sorted((ceo / "runs").glob("*/result.json"), key=lambda path: path.stat().st_mtime)
-    healthy(repo, args.worker or default_worker(repo))  # on every pass, idle or not, before anything starts
+    healthy(repo, worker := args.worker or default_worker(repo))  # on every pass, idle or not, before anything starts
     for result in results:  # reviews, the oldest result first
         slug, found = result.parent.name, read_json(result)
         if (found.get("state") == "done" and found.get("order")
@@ -218,12 +242,18 @@ def tick_pass(repo, args, children):
         if why is not None:
             tried[path] = why
     night_due(repo, args, children, busy)  # last: the owner's orders go first
+    if busy <= working:  # no agent started to meet a dead login: no answer stands in, so it shows as soon as ever
+        healthy(repo, worker, answers=False)
     shown = list(attention_lines(repo))
     retries = sum(when[:10] == started[:10] for name in RECORD.values() for path in (ceo / "runs").glob(f"*/{name}")
                   for when in read_json(path).get("retries", ()))
     login = login_health(repo)
-    asks = [line for path in waiting_rows(repo) for line in choices(path)]
+    asks, theirs = ([line for path in waiting_rows(repo, its) for line in choices(path)] for its in (False, True))
     running = [f"- {row['sentence']}" for row in agents(repo)]
+    if low_disk(repo):
+        running += [f"- Below the disk floor: `{path.relative_to(repo)}`, {footprint(path)[1] / GB:.2f} GB."
+                    for kind, slug, _ in at_work(repo)
+                    for path in [ceo / ("review" if kind == "review" else "wt") / slug]]
     snapshot = plan_snapshot(repo, source, cache)
     plans = list(plan_lines(snapshot, decision := decide_plans(snapshot), tried))
     live = {slugify(Path(path).stem) for path in [*decision["start"], *decision["alone"]]} | {  # a capped round is not eligible
@@ -235,11 +265,13 @@ def tick_pass(repo, args, children):
                 for path in decision["invalid"]]
     unfiled += shared_numbers(snapshot["orders"])
     readiness(repo, {slugify(Path(path).stem): why for path, why in tried.items()}, live)
-    stamp(repo, [line for _, line in shown] + unfiled, {"## Plans": plans, RUNNING: running, WAITING: asks}, anew=ANEW,
+    stamp(repo, [line for _, line in shown] + unfiled, {"## Plans": plans, RUNNING: running, WAITING: asks, THEIRS: theirs}, anew=ANEW,
           tick=f"Last tick: {started}",
           health=f"Health: {started}, {login}, {retries} retries today",
           free=f"Free: disk {shutil.disk_usage(repo).free / GB:.1f} GB, RAM {free_ram() / GB:.1f} GB",
           behind=f"main is {behind} behind origin" if behind else "", night=night_line(repo), orders=source_line)
+    said = unmapped(repo, (seen := open_intents(repo), read := once())[0][2] and plan_snapshot(repo, seen[0], cache, False, seen[3], read), seen, read)
+    stamp(repo, ["- " + line for _, line in said], anew=UNMAPPED)  # from the board's commit and cut markers, not the starts'
     write_return(repo, snapshot, running)  # from what this pass wrote: the owner's screen on his return
     for path, line in shown:  # after the line is written: a pass cut off between writes it once more
         write_json(path, {**read_json(path), "shown": line})
@@ -287,7 +319,6 @@ def tick(args):
             try:
                 spell = idle_spell(repo, snapshot := watch_stalls(repo), time.time())
                 stamp(repo, ["- " + spell["said"]] if spell else [], anew=IDLE)  # once while it lasts, gone after
-                stamp(repo, ["- " + line for _, line in unmapped(repo)], anew=UNMAPPED)  # whatever runs or waits
                 pending = (any((repo / ".ceo/stalls").glob("*.json")) or any(not path.with_name("applied.json").exists()
                            for path in (repo / ".ceo/decisions").glob("*/stall.json"))) or spell
                 # An empty ceo command decides nothing: said once, in the log and STATUS.md, until ceo.toml names one.

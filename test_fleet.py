@@ -1,6 +1,7 @@
 """The board pull, tools/fleet.py, run as its job runs it: a subprocess over scratch projects, each a git repository
 with one commit, under a scratch CEO_HOME, with stand-ins for ssh, scp and launchctl first on PATH, so no real host
 and no launchd is ever reached."""
+import fcntl
 import json
 import os
 import plistlib
@@ -11,6 +12,9 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from tools import fleet
 
 ROOT = Path(__file__).resolve().parent
 TOOL = ROOT / "tools" / "fleet.py"
@@ -42,6 +46,12 @@ if host.startswith("down."):
 for file in files:
     shutil.copy(file, Path(os.environ["FLEET_THERE"], folder))
 '''
+
+
+def told(data):
+    """A status file's bytes as its kernel printed them: without the `check` the pull adds last."""
+    head, sep, _ = data.rpartition(b',\n  "check": ')
+    return (head if sep else data.rstrip()[:-1].rstrip()) + b"}"
 
 
 class Fleet(unittest.TestCase):
@@ -99,7 +109,61 @@ class Fleet(unittest.TestCase):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def said(self, lines, name):
-        return [line for line in lines if line.startswith(f"{name}: ")]
+        """What the pull said of name's status file: the line on the tokens drawer is test_tokens.py's to count."""
+        return [line for line in lines if line.startswith(f"{name}: ")
+                and not line.startswith(f"{name}: its tokens were not read: ")]
+
+    def test_group_signal_retries_transient_denial_and_keeps_persistent_errors(self):
+        denied = PermissionError(1, "denied")
+        for eventual, exists in ((None, True), (ProcessLookupError(), False)):
+            with self.subTest(exists=exists), \
+                 patch.object(fleet.os, "killpg", side_effect=[denied, eventual]), \
+                 patch.object(fleet.time, "sleep"):
+                self.assertEqual(fleet.signal_group(123, fleet.signal.SIGKILL), exists)
+        with patch.object(fleet.os, "killpg", side_effect=denied), \
+             patch.object(fleet.time, "monotonic", side_effect=range(100)), \
+             patch.object(fleet.time, "sleep"), self.assertRaises(PermissionError):
+            fleet.signal_group(123, fleet.signal.SIGKILL)
+
+    def test_timeout_stops_a_descendant_that_ignores_term_and_redirects_output(self):
+        child = self.tmp / "child.py"
+        child.write_text('''import fcntl, signal, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open("child-lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    Path("ready").touch()
+    deadline = time.monotonic() + 60
+    while not Path("release").exists() and time.monotonic() < deadline:
+        time.sleep(.02)
+    if Path("release").exists():
+        Path("continued").touch()
+''')
+        parent = ("import subprocess, sys; subprocess.run(sys.argv[1:], "
+                  "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)")
+        with (self.tmp / "child-lock").open("a") as lock:
+            def stopped():
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return False
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                return True
+
+            try:
+                answer = fleet.attempt([sys.executable, "-B", "-c", parent,
+                                        sys.executable, "-B", str(child)], self.tmp, 5)
+                self.assertTrue((self.tmp / "ready").exists(), "the child never reached its wait loop")
+                ended = stopped()
+            finally:
+                (self.tmp / "release").touch()
+                deadline = time.monotonic() + 30
+                while not stopped() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(stopped(), "the scratch child did not finish before cleanup")
+        self.assertEqual(answer, (b"", "timed out after 5 s"))
+        self.assertTrue(ended, "the descendant still held its lock after the timeout returned")
+        self.assertFalse((self.tmp / "continued").exists(), "the descendant wrote after the timeout returned")
 
     def test_each_ceo_is_pulled_or_keeps_its_last_good_file_and_says_why(self):
         shop = self.project(self.tmp / "shop")
@@ -177,6 +241,132 @@ class Fleet(unittest.TestCase):
         self.assertFalse((self.board / "new.json").exists())
         self.assertEqual([path.name for path in (self.there / ".ceo" / "board").iterdir()], ["shop.json"])
         self.assertFalse((self.board / "index.html").exists())
+
+    def test_overlapping_pull_is_refused_across_processes_but_other_destinations_run(self):
+        self.board.mkdir(parents=True)
+        captured, release, response = (self.tmp / name for name in ("captured", "release", "response.json"))
+        response.write_bytes(self.status_file("shop"))
+        entry = dict(name="shop", host="lab", folder=str(self.tmp), python=self.fake("held",
+                     f"touch '{captured}'\nwhile [ ! -e '{release}' ]; do sleep .02; done\ncat '{response}'"))
+        script = ("import json, sys; from pathlib import Path; from tools import fleet; "
+                  "print(fleet.pull_one(json.loads(sys.argv[1]), Path(sys.argv[2]), 60))")
+        with subprocess.Popen([sys.executable, "-B", "-c", script, json.dumps(entry), str(self.board)],
+                              cwd=ROOT, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) as older:
+            try:
+                deadline = time.monotonic() + 30
+                while not captured.exists() and older.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.02)
+                self.assertTrue(captured.exists(), "the first pull never captured its response")
+                with patch.object(fleet, "attempt", return_value=(response.read_bytes(), None)) as attempt:
+                    self.assertEqual(fleet.pull_one(entry, self.board, 30), "pull already running")
+                    attempt.assert_not_called()
+                    attempt.return_value = (self.status_file("blog"), None)
+                    self.assertIsNone(fleet.pull_one(dict(entry, name="blog"), self.board, 30))
+                    self.assertEqual(told((self.board / "blog.json").read_bytes()), told(self.status_file("blog")))
+                    elsewhere = self.tmp / "elsewhere"
+                    elsewhere.mkdir()
+                    attempt.return_value = (response.read_bytes(), None)
+                    self.assertIsNone(fleet.pull_one(entry, elsewhere, 30))
+                    self.assertEqual(told((elsewhere / "shop.json").read_bytes()), told(response.read_bytes()))
+            finally:
+                release.touch()
+                out, err = older.communicate(timeout=90)
+        self.assertEqual((older.returncode, out.strip(), err), (0, "None", ""))
+        self.assertEqual(told((self.board / "shop.json").read_bytes()), told(response.read_bytes()))
+        newer = json.dumps({**json.loads(response.read_bytes()), "host": "new"}).encode()
+        with patch.object(fleet, "attempt", return_value=(newer, None)):
+            self.assertIsNone(fleet.pull_one(entry, self.board, 30))
+        self.assertEqual(told((self.board / "shop.json").read_bytes()), told(newer))
+
+    def test_retargeted_board_keeps_the_newer_wave_and_signed_map(self):
+        previous, current = self.tmp / "previous", self.tmp / "current"
+        previous.mkdir()
+        current.mkdir()
+        self.home.mkdir()
+        self.board.symlink_to(previous, target_is_directory=True)
+        snapshots = []
+        for numbers in (("901",), ("901", "902")):
+            orders = [dict(number=number) for number in numbers]
+            stage = dict(orders=orders, plans=[dict(plan="plans/wave.md", orders=len(orders))])
+            snapshots.append(json.dumps(dict(ceo="shop", host="lab", status={}, wave=dict(orders=orders),
+                                            maps=[dict(intent="intents/work.md", stages=[stage])])).encode())
+        old, new = snapshots
+        entry = dict(name="shop", host="lab", folder=str(self.tmp), python=sys.executable)
+
+        def collect_old(*args):
+            replacement = self.home / "next-board"
+            replacement.symlink_to(current, target_is_directory=True)
+            replacement.replace(self.board)
+            with patch.object(fleet, "attempt", return_value=(new, None)):
+                self.assertIsNone(fleet.pull_one(entry, self.board, 30))
+            self.assertEqual(told((self.board / "shop.json").read_bytes()), told(new))
+            return old, None
+
+        with patch.object(fleet, "attempt", side_effect=collect_old):
+            self.assertIsNone(fleet.pull_one(entry, self.board, 30))
+        self.assertEqual(told((self.board / "shop.json").read_bytes()), told(new))
+        self.assertEqual(told((previous / "shop.json").read_bytes()), told(old))
+
+    def test_replaced_board_directory_keeps_the_newer_wave_and_signed_map(self):
+        snapshots = []
+        for numbers in (("901",), ("901", "902")):
+            orders = [dict(number=number) for number in numbers]
+            stage = dict(orders=orders, plans=[dict(plan="plans/wave.md", orders=len(orders))])
+            snapshots.append(json.dumps(dict(ceo="shop", host="lab", status={}, wave=dict(orders=orders),
+                                            maps=[dict(intent="intents/work.md", stages=[stage])])).encode())
+        old, new = snapshots
+        entry = dict(name="shop", host="lab", folder=str(self.tmp), python=sys.executable)
+        replace = os.replace
+        for boundary in ("collection", "publication"):
+            with self.subTest(boundary=boundary):
+                root = self.tmp / boundary
+                board, previous, current = (root / name for name in ("board", "previous", "current"))
+                board.mkdir(parents=True)
+                current.mkdir()
+                moved = False
+
+                def move_board():
+                    nonlocal moved
+                    moved = True
+                    board.rename(previous)
+                    board.symlink_to(current, target_is_directory=True)
+                    with patch.object(fleet, "attempt", return_value=(new, None)):
+                        self.assertIsNone(fleet.pull_one(entry, board, 30))
+                    self.assertEqual(told((current / "shop.json").read_bytes()), told(new))
+
+                def collect_old(*args):
+                    if boundary == "collection":
+                        move_board()
+                    return old, None
+
+                def publish(*args, **kwargs):
+                    if boundary == "publication" and not moved:
+                        move_board()
+                    return replace(*args, **kwargs)
+
+                with patch.object(fleet, "attempt", side_effect=collect_old), \
+                        patch.object(fleet.os, "replace", side_effect=publish):
+                    self.assertIsNone(fleet.pull_one(entry, board, 30))
+                self.assertTrue(moved, "the board replacement never ran")
+                self.assertEqual(told((board / "shop.json").read_bytes()), told(new))
+                self.assertEqual(told((previous / "shop.json").read_bytes()), told(old))
+                for folder in (previous, current):
+                    self.assertEqual([path.name for path in folder.iterdir()], ["shop.json"])
+
+    def test_failed_pull_releases_its_destination_for_the_next_pull(self):
+        self.board.mkdir(parents=True)
+        entry = dict(name="shop", host="lab", folder=str(self.tmp), python=sys.executable)
+        good = self.status_file("shop")
+        for answer in ((b"", "exited 1"), (b"{", None)):
+            with self.subTest(answer=answer), patch.object(fleet, "attempt", return_value=answer):
+                self.assertIsNotNone(fleet.pull_one(entry, self.board, 30))
+            with patch.object(fleet, "attempt", return_value=(good, None)):
+                self.assertIsNone(fleet.pull_one(entry, self.board, 30))
+        with patch.object(fleet, "attempt", return_value=(good, None)):
+            with patch.object(fleet, "write_whole", side_effect=PermissionError(13, "denied")):
+                self.assertEqual(fleet.pull_one(entry, self.board, 30), "could not be written: denied")
+            self.assertIsNone(fleet.pull_one(entry, self.board, 30))
 
     def test_a_relative_ceo_home_is_taken_from_where_the_pull_runs(self):
         shop = self.project(self.tmp / "shop")

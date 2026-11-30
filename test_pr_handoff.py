@@ -60,8 +60,10 @@ class PrHandoff(DoorCase):
         for _ in range(2):
             self.assertNotIn("started the review", self.tick("--reviewer", self.model("clean")))
             self.assertEqual(self.waiting.read_bytes(), saved)
-        row = json.loads(self.ceo("status", "--json").stdout)["rows"][0]
-        self.assertEqual((row["state"], row["question"]), ("waiting", json.loads(saved)["question"]))
+        row = json.loads(self.ceo("status", "--json").stdout)["rows"][0]  # a branch to reconcile is its CEO's
+        self.assertNotEqual(row["state"], "waiting", row)
+        status = (self.repo / "STATUS.md").read_text()
+        self.assertIn(f"`python3 ceo.py answer {self.slug} ", status.split("## For the CEO to answer\n", 1)[1].split("\n\n")[0])
         # Simulate an explicit reconciliation, with a lease, then use the advertised answer path.
         self.git("push", "-q", f"--force-with-lease={self.ref}:{earlier}", "origin",
                  f"{result['head']}:{self.ref}")

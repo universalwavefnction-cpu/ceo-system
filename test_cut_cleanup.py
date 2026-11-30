@@ -1,12 +1,17 @@
 """Fresh cuts reclaim only clean, idle Git worktrees whose current commits remain retained."""
+import contextlib
+import io
 import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
+import ceo_tick
 from ceo import boot, claim, read_json, write_json
 from test_ceo import order_text
 from test_door import DoorCase
+from test_sweep import age
 
 
 class CutCleanup(DoorCase):
@@ -138,6 +143,113 @@ class CutCleanup(DoorCase):
         write_json(record, {**read_json(record), "state": "failed", "done_when_exit": 1})
         self.tick()
         self.retained(slug, wt)
+
+    def test_sweep_requires_live_origin_retention_for_checkouts_and_branch_only_work(self):
+        for number, (change, checkout) in enumerate(
+                ((change, checkout) for change in ("deleted", "rewound", "unreachable")
+                 for checkout in (True, False)), 44):
+            with self.subTest(change=change, checkout=checkout):
+                slug = f"{number:03}-{change}"
+                wt = self.finished(slug)
+                branch = f"refs/heads/order/{slug}"
+                tracking = f"refs/remotes/origin/order/{slug}"
+                head, main = self.git("rev-parse", branch), self.git("rev-parse", "main")
+                record = self.run_dir(slug) / "result.json"
+                before = record.read_bytes()
+                if not checkout:
+                    self.git("worktree", "remove", str(wt))
+                for path in (wt, record.parent, self.repo / "orders" / f"{slug}.cut"):
+                    if path.exists():
+                        age(path)
+                if change == "unreachable":
+                    self.git("remote", "set-url", "origin", str(self.tmp / "unavailable.git"))
+                else:
+                    args = ("-d", branch) if change == "deleted" else (branch, main)
+                    self.git("--git-dir", str(self.origin), "update-ref", *args)
+                try:
+                    self.assertEqual(self.git("rev-parse", tracking), head)
+                    refs = self.git("for-each-ref")
+                    for args in (("--dry-run",), ()):
+                        swept = self.ceo("sweep", *args)
+                        self.assertEqual(swept.returncode, 0, swept.stdout + swept.stderr)
+                        self.assertNotIn(slug, swept.stdout)
+                        self.assertEqual(record.read_bytes(), before)
+                        self.assertEqual(wt.exists(), checkout)
+                        self.assertEqual(self.git("for-each-ref"), refs)
+                        self.assertFalse((self.repo / ".ceo" / "swept" / slug).exists())
+                finally:
+                    self.git("remote", "set-url", "origin", str(self.origin))
+                # A live alternative branch really retains the work, even with stale order refs.
+                saved = f"refs/heads/saved/{slug}"
+                self.git("push", "-q", "origin", f"{head}:{saved}")
+                swept = self.ceo("sweep")
+                self.assertEqual(swept.returncode, 0, swept.stdout + swept.stderr)
+                self.assertFalse(wt.exists() or record.exists())
+                self.assertEqual(self.git("for-each-ref", branch), "")
+                self.assertEqual(self.git("rev-parse", "main"), main)
+                self.git("fetch", "-q", "--prune", "origin")
+                self.assertEqual(self.on_origin(saved), head)
+
+    def test_sweep_keeps_commits_saved_after_retention_or_at_branch_deletion(self):
+        for timing in ("tombstone", "delete"):
+            with self.subTest(timing=timing):
+                slug = f"050-{timing}"
+                wt = self.finished(slug)
+                ref = f"refs/heads/order/{slug}"
+                original = self.git("rev-parse", ref)
+                saved = []
+                for path in (wt, self.run_dir(slug), self.repo / "orders" / f"{slug}.cut"):
+                    age(path)
+                real_write, real_git = ceo_tick.write_json, ceo_tick.git
+
+                def save():
+                    if timing == "tombstone":
+                        (wt / "later.txt").write_text("Work saved during cleanup.\n")
+                        self.git("-C", str(wt), "add", "later.txt")
+                        self.git("-C", str(wt), "commit", "-qm", "Later work")
+                        head = self.git("-C", str(wt), "rev-parse", "HEAD")
+                    else:
+                        head = self.git("commit-tree", "-m", "Later work", "-p", original, f"{original}^{{tree}}")
+                        self.git("update-ref", ref, head, original)
+                    self.assertNotEqual(head, original)
+                    self.assertEqual(self.git("for-each-ref", "--format=%(refname)", f"--contains={head}"), ref)
+                    self.assertNotIn(head, self.git("--git-dir", str(self.origin), "rev-list", "--all").splitlines())
+                    saved.append(head)
+
+                def after_write(path, data):
+                    real_write(path, data)
+                    if timing == "tombstone" and path == self.repo / ".ceo/swept" / slug:
+                        save()
+
+                def before_delete(*args, **kwargs):
+                    if timing == "delete" and not saved and args[:2] in (("branch", "-D"), ("update-ref", "-d")):
+                        if args[2] in (ref, f"order/{slug}"):
+                            save()
+                    return real_git(*args, **kwargs)
+
+                with patch.dict(os.environ, self.env), patch.object(ceo_tick, "write_json", after_write), \
+                        patch.object(ceo_tick, "git", before_delete), contextlib.redirect_stdout(io.StringIO()) as out:
+                    ceo_tick.sweep(self.repo)
+                self.assertEqual(len(saved), 1, "the concurrent commit was not created")
+                self.assertEqual(self.git("for-each-ref", "--format=%(objectname)", ref), saved[0],
+                                 "sweep deleted the branch holding concurrent work")
+                self.assertNotIn(f"removed the branch order/{slug}", out.getvalue())
+
+    def test_sweep_keeps_a_branch_checked_out_elsewhere(self):
+        slug = "051-held-branch"
+        wt = self.finished(slug)
+        branch = f"order/{slug}-cut-1"
+        other = self.tmp / "other-checkout"
+        self.git("worktree", "add", "-q", "-b", branch, str(other), f"order/{slug}")
+        head = self.git("-C", str(other), "rev-parse", "HEAD")
+        for path in (wt, self.run_dir(slug), self.repo / "orders" / f"{slug}.cut"):
+            age(path)
+        done = self.ceo("sweep")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.removed(slug, wt)
+        self.assertEqual(self.git("for-each-ref", "--format=%(objectname)", f"refs/heads/{branch}"), head)
+        self.assertEqual(self.git("-C", str(other), "rev-parse", "HEAD"), head)
+        self.assertNotIn(f"removed the branch {branch}", done.stdout)
 
 
 if __name__ == "__main__":

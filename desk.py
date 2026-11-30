@@ -5,10 +5,9 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from ceo_tick import (Refused, agents, asked_choices, awake, claude_home, events, git, groups_alive, held, now,
-                      origin, read_json, toplevel, write_json)
-
-def rows(repo):
+from ceo_tick import (Refused, agents, asked_choices, asks_owner, awake, claude_home, events, git, groups_alive, held, now,
+                      origin, read_json, toplevel, waiting_row, write_json)
+def rows(repo, read=read_json, cut=None, mains=None):
     """One row for each order the kernel keeps a record of in repo: first those waiting for the owner's word,
     the oldest first, as their waiting rows were written; then the others, the newest first. Each says its
     state, one sentence from its title, what happens to it now in plain words, and since when."""
@@ -16,32 +15,29 @@ def rows(repo):
     slugs = {path.name for path in (ceo / "runs").glob("*") if path.is_dir()}
     slugs |= {path.stem for path in (ceo / "waiting").glob("*.json")}
     # By name first, so that rows of one time keep one order whatever the hash seed of this process.
-    found = sorted((row(repo, slug, remote) for slug in sorted(slugs)), key=lambda one: one["since"] or "",
-                   reverse=True)
+    found = sorted((row(repo, slug, remote, read, cut, mains) for slug in sorted(slugs)), key=lambda one: one["since"] or "", reverse=True)
     waiting = sorted((one for one in found if one["state"] == "waiting"), key=lambda one: str(one["since"] or ""))
     return waiting + [one for one in found if one["state"] != "waiting"]
-
-def row(repo, slug, remote):
+def row(repo, slug, remote, read, cut, mains):
     ceo, run = repo / ".ceo", repo / ".ceo" / "runs" / slug
-    result, review, meta, waiting = map(read_json, (run / "result.json", run / "review.json",
-        ceo / "locks" / f"{slug}.json", ceo / "waiting" / f"{slug}.json"))
+    result, review, meta = map(read, (run / "result.json", run / "review.json", ceo / "locks" / f"{slug}.json"))
+    waiting = waiting_row(ceo / "waiting" / f"{slug}.json", read)
     title = str(result.get("title") or waiting.get("title") or meta.get("title") or slug)
     order = result.get("order") or waiting.get("order") or meta.get("order")
     times = [meta.get("started"), result.get("ended"), review.get("ended"), result.get("cleared")]
     one = {"slug": slug, "order": order, "sentence": title if title[-1:] in ".!?" else f"{title}.",
            "since": max(filter(None, times), default=None)}
-    # A bug or a CEO's stop waits for a word; a row of mocks or spins, from before they left, asks nothing.
-    if choices := asked_choices(waiting):
-        answer = read_json(ceo / "answers" / f"{slug}.json")
+    # A CEO's question waits for the owner's word; the kernel's own, its CEO's, show what the run's records say.
+    if asks_owner(waiting):
+        answer = read(ceo / "answers" / f"{slug}.json")
         return {**one, "since": waiting.get("time") or one["since"], "state": "waiting",  # since it was asked
                 "question": waiting.get("question"), "detail": waiting.get("detail"),
-                "answered": answer.get("choice") if answer else None, "choices": choices}
-    state, detail = situation(repo, slug, order, result, review, meta, remote)
+                "answered": answer.get("choice") if answer else None, "choices": asked_choices(waiting)}
+    state, detail = situation(repo, slug, order, result, review, meta, remote, cut, mains)
     return {**one, "state": state, "detail": " ".join(str(detail).split()).rstrip(".")}
-
-def situation(repo, slug, order, result, review, meta, remote):
-    """(state, what happens now) of an order, as its records say."""
-    if order and (repo / order).with_suffix(".cut").exists():
+def situation(repo, slug, order, result, review, meta, remote, cut=None, mains=None):
+    """(state, what happens now) of an order, as its records say; cut: the cut markers of the commit read, else the folder's; mains: its tips, one of which must hold a merge."""
+    if order and (str(Path(order).with_suffix(".cut")) in cut if cut is not None else (repo / order).with_suffix(".cut").exists()):
         return "finished", "cut; no more work goes into it"
     if not result:
         alive = held(repo / ".ceo" / "locks" / f"{slug}.run") or groups_alive(meta)
@@ -55,7 +51,7 @@ def situation(repo, slug, order, result, review, meta, remote):
         return "finished", f"mock {result['picked']} picked; branch {result['branch']} kept for a new order"
     if result.get("attention"):
         return "needs attention", f"it cannot be merged: {result['attention']}"
-    if result.get("merged"):
+    if result.get("merged") and (mains is None or any(git("merge-base", "--is-ancestor", result["merged"], tip, cwd=repo).returncode == 0 for tip in mains)):
         return "finished", "merged into main"
     verdict = review.get("verdict")
     found = sum(bool(finding.get("counts")) for finding in review.get("findings", []))
@@ -68,7 +64,6 @@ def situation(repo, slug, order, result, review, meta, remote):
     if verdict == "survives":
         return "in progress", "reviewed; it is merged next"
     return "in progress", "a fresh reviewer checks it"
-
 def line(repo, found, unread=0, holding=False):
     """The repository's one line: what runs, waits for the owner, needs attention, whether its tick holds
     the machine awake, or cannot be read."""
@@ -79,7 +74,6 @@ def line(repo, found, unread=0, holding=False):
     lost = [f"{unread} unreadable line{'s' * (unread != 1)} in .ceo/events.jsonl"] if unread else []
     hold = ["holding the machine awake"] if holding else []
     return " · ".join([repo.name, *(said or ["nothing running"]), *hold, *lost])
-
 def memory(repo):
     """repo's LESSONS.md, then the index of the Claude Code notebook its main folder and worktrees share, each
     over what a session loads, 200 lines or 25,000 bytes; read, never written. A missing file is not over."""
@@ -89,30 +83,24 @@ def memory(repo):
     sizes = [{"file": str(path), "lines": len(data.splitlines()), "bytes": len(data)}
              for path in (repo / "LESSONS.md", notebook) for data in [path.read_bytes() if path.is_file() else b""]]
     return [one for one in sizes if one["lines"] > 200 or one["bytes"] > 25000]
-
 def too_long(one):
     """What status and the board say of a file memory() lists."""
     return (f"{Path(one['file']).name} is {one['lines']:,} line{'s' * (one['lines'] != 1)} and {one['bytes']:,} bytes, "
             f"over the 200 lines or 25,000 bytes a session loads: only its top loads ({one['file']})")
-
 def answer(repo, slug, choice, comment=None):
-    """Write the owner's choice for a row `status --json` shows waiting where the tick reads it,
-    .ceo/answers/<slug>.json in its repository, from `ceo.py answer`; refuse
-    any other row or choice. Return what was sent."""
-    asked = next((one for one in rows(repo) if one["slug"] == slug and one["state"] == "waiting"), None)
-    if asked is None:
+    """Write the owner's, or its CEO's, choice for a waiting row that holds choices where the tick reads it,
+    .ceo/answers/<slug>.json in its repository, from `ceo.py answer`; refuse any other row or choice. Return what was sent."""
+    asked = asked_choices(next((read_json(path) for path in (repo / ".ceo" / "waiting").glob("*.json") if path.stem == slug), {}))
+    if not asked:
         raise Refused(f"no row {slug} waits for your word in {repo.name}")
-    chosen = next((one for one in asked["choices"] if str(one["pick"]) == str(choice)), None)
-    if chosen is None:
-        raise Refused(f"{choice} is not a choice of {slug}, whose choices are "
-                      + ", ".join(str(one["pick"]) for one in asked["choices"]))
+    if (chosen := next((one for one in asked if str(one["pick"]) == str(choice)), None)) is None:
+        raise Refused(f"{choice} is not a choice of {slug}, whose choices are " + ", ".join(str(one["pick"]) for one in asked))
     if chosen.get("ask") and not (comment or "").strip():  # an answer to a CEO is its words
         raise Refused(f"{chosen['text']} needs your words: --comment \"<text>\"")
     (answers := repo / ".ceo" / "answers").mkdir(exist_ok=True)
     write_json(answers / f"{slug}.json", {"pick": chosen["pick"], "choice": chosen["text"], "time": now(),
                                           **({"comment": comment} if comment else {})})
     return f"sent {chosen['pick']} ({chosen['text']}) for {slug}; the next tick takes it"
-
 def main(args):
     """`status` and `answer`, as ceo.py dispatches them."""
     repo = toplevel()

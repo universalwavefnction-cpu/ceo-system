@@ -11,11 +11,13 @@ UNSTARTED = re.compile(r"- `[^`]+` is eligible and not started: ")  # each stall
 BELL_SINCE = datetime(2026, 10, 25, tzinfo=timezone.utc).timestamp()  # older stops ring no bell: no first-pass burst
 DECIDE_CHOICES = [{"pick": "answer", "text": "answer", "ask": "Your answer, for the CEO:"},
                   {"pick": "cut", "text": "cut"}]
+CUT = re.compile(r" \[\d+ more lines left out(?:; the whole text: `[^`]*`)?\]\Z")  # clipped()'s notice
+REFUSED, UNAPPLIED = "CEO answer refused", "CEO decision could not be applied"  # the first is quoted back to the CEO
 def wait_on(repo, slug, row, where=""):
-    """Write the owner's waiting row, its question and detail clipped, timestamped for oldest-first ordering."""
-    (repo / ".ceo" / "waiting").mkdir(exist_ok=True)
-    write_json(repo / ".ceo" / "waiting" / f"{slug}.json", {**row, "time": now("microseconds"), **{
-        key: clipped(row[key], where) for key in ("question", "detail") if key in row}})
+    """Write the waiting row, timestamped, its question and detail clipped, with whom its whole texts ask."""
+    (path := repo / ".ceo" / "waiting" / f"{slug}.json").parent.mkdir(exist_ok=True)
+    write_json(path, {**row, **{key: clipped(row[key], where) for key in ("question", "detail") if key in row},
+                      "time": now("microseconds"), "asks_owner": asks_owner(row)})
 def clipped(text, where=""):
     """text past 40 lines or 4,000 characters cut to 4,000 or fewer: its first 40 lines, what is left out and where."""
     if not isinstance(text, str) or len(lines := text.splitlines()) <= 40 and len(text) <= 4000:
@@ -23,23 +25,40 @@ def clipped(text, where=""):
     shown = (whole := "\n".join(lines[:40]))[:min(3800, 3900 - len(where))]  # leaves room for a long where
     left = len(lines) - (min(40, len(lines)) if shown == whole else len(shown.splitlines()))  # one in part is shown
     return f"{shown} [{left} more lines left out" + f"; the whole text: `{where}`" * bool(where) + "]"
-def waiting_rows(repo):
-    """The paths of repo's waiting rows that ask the owner, with choices, the oldest instant first, whatever its offset;
-    first by name, those without. A row of mocks or spins, from before they left the kernel, asks him nothing."""
+def asks_owner(row):
+    """Whether a waiting row, or a decisions.md ask, asks the owner: one that asks does, but a bug's, a branch to reconcile
+    and a question in the kernel's own words that only says its reason again, which are its CEO's to answer."""
+    said = " ".join(said.split()) if isinstance(said := row.get("detail", row.get("reason")), str) else ""  # none: no echo
+    echo = re.fullmatch(r"How should this stop proceed(?:: (.*))?\?", str(row.get("question")), re.S)
+    why = echo and ("CEO process interrupted" if echo[1] is None else echo[1])
+    kernel = echo and said and said in [" ".join((mark + why).split()) for mark in ("", REFUSED + ": ", UNAPPLIED + ": ")]
+    return bool(asked_choices(row)) and row.get("asks_owner", not (row.get("bug") or row.get("pr_handoff") or kernel))
+def waiting_row(path, read=read_json):
+    """The waiting row at path, or {}; one cut before rows said whom they ask is judged from its decision's whole receipt."""
+    row = dict(read(path))
+    if "asks_owner" not in row and any(CUT.search(str(row.get(key))) for key in ("question", "detail")):
+        whole = read(path.parent.parent / "decisions" / str(row.get("decision")) / "applied.json")  # none: the owner's
+        row["asks_owner"] = asks_owner({**row, "question": whole.get("question"), "detail": whole.get("reason")})
+    return row
+def waiting_rows(repo, ceo=False):
+    """The paths of repo's waiting rows that ask the owner (ceo: those that ask its CEO alone), the oldest instant first,
+    whatever its offset; first by name, those without. A row of mocks or spins, from before they left, asks no one."""
     def instant(path):
         with contextlib.suppress(ValueError, TypeError):
             return datetime.fromisoformat(read_json(path).get("time")).timestamp()
         return float("-inf")
-    return sorted((path for path in (repo / ".ceo" / "waiting").glob("*.json") if asked_choices(read_json(path))),
+    return sorted((path for path in (repo / ".ceo" / "waiting").glob("*.json") if asked_choices(found := waiting_row(path))
+                   and asks_owner(found) != ceo),
                   key=lambda path: (instant(path), path.name))
 def asked_choices(waiting):
-    """Return explicit choices, or the standard choices for a CEO decision predating them."""
-    return waiting.get("choices") or (DECIDE_CHOICES if waiting.get("decision") else [])
+    """Return well-formed choices, or the standard choices for a CEO decision predating them."""
+    found = waiting.get("choices") or (DECIDE_CHOICES if waiting.get("decision") else [])
+    return found if isinstance(found, list) and all(isinstance(one, dict) and "pick" in one and "text" in one
+                                                   for one in found) else []
 def ceo_merge_pending(result):
     override = result.get("ceo_merge") or {}
     return bool(override and override.get("head") == result.get("head")
                 and not override.get("tried") and not result.get("merged"))
-
 def attention_lines(repo):
     """(record, line) for unseen run/review attention and nights not recorded on main or pushed."""
     for path in sorted(path for name in RECORD.values() for path in (repo / ".ceo" / "runs").glob(f"*/{name}")):
@@ -114,7 +133,6 @@ def unstarted(repo):
     for path in sorted((repo / ".ceo" / "ready").glob("*.json")):
         if (found := read_json(path)).get("reason") and (stall := read_json(repo / ".ceo" / "stalls" / path.name)):
             yield path.stem, found, stall
-
 def stall_snapshot(repo, ready=None):
     """Read file/event progress and observe CPU deltas; ready maps slugs to readiness timestamps."""
     ceo, rows, source = repo / ".ceo", {}, rev(repo, "refs/remotes/origin/main")
@@ -122,6 +140,10 @@ def stall_snapshot(repo, ready=None):
     upstream = order_snapshot(repo, source) if source else {}
     local, theirs = order_snapshot(repo), order_families(upstream)
     orders, families = {**upstream, **local}, {**theirs, **order_families(local)}
+    # Unpublished links cannot borrow another origin family's cut or merge to silence an unresolved stop.
+    for path, family in theirs.items():
+        if families[path]["members"] - family["members"]:
+            families[path] = family
     activity, working = run_activity(repo), {slug for _, slug, _ in at_work(repo)}  # a live run or review: no stall
     for path in orders:
         order = repo / path
@@ -219,25 +241,50 @@ def watch_stalls(repo):
     snapshot = stall_snapshot(repo, ready_times(repo))
     record_stalls(repo, snapshot, time.time(), minutes)
     return snapshot
-
 def identity(stall):
     return hashlib.sha256(json.dumps(stall, sort_keys=True).encode()).hexdigest()
 MAP = re.compile(r"^## Map[^\S\n]*$(.*?)(?=^## |\Z)", re.M | re.S)  # an intent's map: to the next `## ` line or the end
+MAPPED = re.compile(r"plans/[^/\s]+\.md")  # a map's `- ` name that is a plan, to the board and the notice alike
 def open_intents(repo):
-    """The main the stall watch reads, the files under `intents/` there, and the open intents: no `.closed` beside."""
-    main = "refs/remotes/origin/main" if rev(repo, "refs/remotes/origin/main") else "refs/heads/main"
-    tree = set(git("ls-tree", "-rz", "--name-only", main, "--", "intents", cwd=repo).stdout.split("\0"))
-    return main, tree, sorted(name for name in tree if re.fullmatch(r"intents/[^/]+\.md", name) and name[:-3] + ".closed" not in tree)
-def unmapped(repo):
-    """Each open intent whose `## Map` holds no `### ` stage, and the line that says so: no card can count its plan."""
-    main, _, intents = open_intents(repo)
+    """The commit of the main the stall watch reads ("" with none), its files under `intents/`, the open intents, and the folder's main."""
+    tips = dict(line.split(" ")[::-1] for line in git("for-each-ref", "--format=%(if:equals=commit)%(objecttype)%(then)%(objectname)%(else)%(if:equals=commit)%(*objecttype)%(then)%(*objectname)%(end)%(end) %(refname)", "refs/heads/main", "refs/remotes/origin/main", cwd=repo).stdout.splitlines())
+    home, main = (home := tips.get("refs/heads/main", "")), tips.get("refs/remotes/origin/main") or home
+    tree = set(os.fsdecode(git("ls-tree", "-rz", "--name-only", main, "--", "intents", cwd=repo, text=False).stdout).split("\0"))
+    return main, tree, sorted(name for name in tree if re.fullmatch(r"intents/[^/]+\.md", name) and name[:-3] + ".closed" not in tree), home
+def stages(text):
+    """An intent's `## Map` stages in order: each its title and, per `- ` line, its name, sentence and `  - ` lines."""
+    found, drawn = [], MAP.search(text)
+    for title, *lines in (chunk.split("\n") for chunk in re.split(r"^### ", drawn[1] if drawn else "", flags=re.M)[1:]):
+        found.append((title.strip(), named := []))
+        for line in lines:
+            if line.startswith("- "):
+                named.append([*(part.strip() for part in line[2:].partition(" — ")[::2]), []])
+            elif named and (need := re.fullmatch(r"  - (\S.*)", line)):
+                named[-1][2].append(need[1].strip())
+    return found
+def unmapped(repo, snap=None, seen=None, read=None):
+    """Each open intent whose `## Map` holds no `### ` stage and, given the plans at seen, open_intents()' reading, each plan with an order
+    that may still land (its latest round or a reviewed one; not cut, swept or asked) no open intent's map names, and why."""
+    (main, _, intents, _), names, read = seen or open_intents(repo), set(), read or once()  # each waiting record read once a pass, the snapshot's
     for path in intents:
-        drawn = MAP.search(git("show", f"{main}:{path}", cwd=repo, encoding="utf-8", errors="replace").stdout)
-        if not (drawn and re.search(r"^### ", drawn[1], re.M)):
+        drawn = stages(git("show", f"{main}:{path}", cwd=repo, encoding="utf-8", errors="replace").stdout)
+        names |= {name for _, named in drawn for name, *_ in named if MAPPED.fullmatch(name)}
+        if not drawn:
             yield path, f"`{path}` is open and draws no plan: no `### ` stage under `## Map`, so no card can count its plan"
+    plans, orders, families = (snap["plans"], snap["orders"], order_families(snap["orders"])) if snap and intents else ({}, {}, {})
+    for plan in sorted(set(plans) - names):  # a plan that cannot be read still holds the orders it lists
+        live = [p for path in [one["path"] for one in plans[plan]["orders"]] or plans[plan].get("listed", ()) if path in families
+                and not families[path]["finished"] and not asks_owner(waiting_row(  # the owner's question shows it to him
+                    repo / ".ceo/waiting" / f"{slugify(Path(latest := families[path]['latest']).stem)}.json", read))
+                for p in families[path]["members"]  # under a cut latest round, the door may still merge a reviewed one
+                if p == latest or orders[p]["reviewed"] and orders[latest]["cut"]]
+        if any(not (orders[p]["cut"] or read.there(repo / ".ceo/swept" / slugify(Path(p).stem))) for p in live):
+            yield plan, (f"`{plan}` is filed and no open intent names it: add `- {plan}` under a stage of its intent's `## Map`"
+                         " in a commit, and never edit the lines above `## Map`"
+                         + ("" if MAPPED.fullmatch(plan) else "; no card counts a name with a space, so rename it first"))
 def idle_spell(repo, snapshot, at):
     """An open intent with nothing alive, stalled, asked within a day, run or filed for 30 minutes: the spell, else None."""
-    main, _, intents = open_intents(repo)
+    main, _, intents, _ = open_intents(repo)
     if not intents or any(row["alive"] or stalled(row, float("inf")) for row in snapshot.values()) or any(
             held(path) for path in (repo / ".ceo" / "locks").glob("*.lock")):
         return None
@@ -282,14 +329,13 @@ def ring(repo, snapshot, at=None):
         rung.append((week, f"questions waiting a day or more for your word: {len(old)}; the oldest, `{path.stem}`, since "
                      f"{asked.isoformat()[:16]}: {' '.join(str(row.get('question') or row.get('title')).split())[:100]}"))
     (ceo / "bells").mkdir(parents=True, exist_ok=True)
-    for bell in (ceo / "bells").glob("asked-*.json"):  # what is true now: this week's bell, while a question is old
+    for bell in (ceo / "bells").glob("asked-*.json"):  # what is true now: this week's bell, its line, rung once
         if not old or bell.stem != slugify(week):
             bell.unlink(missing_ok=True)
     for key, line in rung:
         tail = "-" + hashlib.sha256(key.encode()).hexdigest()[:12] if key.startswith("unmapped ") else ""  # a-b, a_b; [:200] keeps a long name, and its temporary, under 255 bytes
-        if not (bell := ceo / "bells" / f"{slugify(key)[:200]}{tail}.json").exists():
-            write_json(bell, {"key": key, "kind": key.split()[0], "line": line, "time": now()})
-
+        if not (bell := ceo / "bells" / f"{slugify(key)[:200]}{tail}.json").exists() or key == week:
+            write_json(bell, {"key": key, "kind": key.split()[0], "line": line, "time": read_json(bell).get("time") or now()})
 def older(line):
     """line as a kernel before the owner's seven words wrote it."""
     return (line.replace(" held since ", " stalled since ").replace("no held order is", "no stalled order is")
@@ -325,7 +371,6 @@ def stamp(repo, attention_=(), sections=None, remove=(), anew=None, **top):
                 lines += ["", NEEDS]
             lines.insert(lines.index(NEEDS) + 1, new)
     write_whole(path, "\n".join(lines) + "\n")
-
 def write_return(repo, snapshot, running):
     """Rewrite the 40-line return screen each pass; exclude it and its temp file in this checkout only."""
     exclude = repo / git("rev-parse", "--git-path", "info/exclude", cwd=repo).stdout.strip()

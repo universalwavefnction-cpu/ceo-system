@@ -28,6 +28,38 @@ def heal(repo):
                 f"the reviewer met an api error after three retries on {blocked[0]}, so the "
                 f"{when} makes it again: {blocked[1]}")})
 
+def sees_project(folder, repo):
+    """Whether a probe started in folder would read a project: it lies in this repository, CEO_HOME or $HOME, or
+    below any .git or CLAUDE.md, which the CLI would load as that project's."""
+    folder = folder.resolve()
+    return (any(folder.is_relative_to(own.resolve()) for own in (repo, home(), Path.home()))
+            or any(os.path.exists(up / marker) for up in (folder, *folder.parents) for marker in (".git", "CLAUDE.md")))
+
+def probe_folder(repo):
+    """A context of the folder a probe runs in: one for all this user's probes, in every project, so that each
+    reads the prefix another cached; private, emptied first and never removed, for another probe may be in it.
+    It lies in the first temp folder tempfile would name (TMPDIR, TEMP, TMP) that no project holds, else in /tmp
+    or /var/tmp. Where it cannot be made so, a new temporary folder: that probe only costs more."""
+    names = (os.environ.get(name) for name in ("TEMP", "TMP"))
+    bases = (Path(tempfile.gettempdir()), *(Path(one) for one in names if one), Path("/tmp"), Path("/var/tmp"))
+    temp = next((one for one in bases if one.is_dir() and os.access(one, os.W_OK | os.X_OK)
+                 and not sees_project(one, repo)), None)
+    if temp is not None:
+        path = temp / f"ceo-probe-{os.getuid()}"
+        with contextlib.suppress(OSError):
+            path.mkdir(mode=0o700, exist_ok=True)
+            found = path.lstat()
+            if stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid():  # never a link, nor another user's
+                path.chmod(0o700)
+                for one in path.iterdir():
+                    if one.is_dir() and not one.is_symlink():
+                        shutil.rmtree(one, ignore_errors=True)  # another probe may be removing it too
+                    else:
+                        one.unlink(missing_ok=True)
+                if not any(path.iterdir()):
+                    return contextlib.nullcontext(path)
+    return tempfile.TemporaryDirectory(dir=temp)
+
 def probe(repo, model):
     """Why one turn of model, started clean as a worker in an empty folder, does not answer: "" when it
     answers, None when it is no agent CLI, for only an agent CLI has a login (a script is never probed)."""
@@ -37,7 +69,7 @@ def probe(repo, model):
         cmd, env = clean(repo, model)
     except Refused as why:  # a ceo.toml that cannot be read starts nothing, and the health line says so
         return str(why)
-    with tempfile.TemporaryDirectory() as away, tempfile.TemporaryFile() as log:
+    with probe_folder(repo) as away, tempfile.TemporaryFile() as log:
         try:
             began, code = time.monotonic(), run_bounded(cmd, away, log, 120, [], stdin=PROBE, env=env)
         except OSError as err:
@@ -57,16 +89,18 @@ def login_of(model):
     except (ValueError, IndexError):
         return model
 
-def healthy(repo, need=None):
+def healthy(repo, need=None, answers=True):
     """False while a login probe of need's program failed in the last ten minutes, or while a hand-written
-    '*' entry holds every start; without need, false for any fresh failure. need is probed unless it, or a
-    failure of its program, is fresh; '*' (the door) checks only the hold. .ceo/login.json keeps each
-    probe's time and why it failed, "" when it answered; a program with no probe is said once in the tick's
-    log, and .ceo/unprobed, which never expires, keeps that it was."""
+    '*' entry holds every start; without need, false for any fresh failure. need is probed unless its probe,
+    a failure of its program or, with answers, its real answer (.ceo/answered.json, which clears no failure)
+    is fresh; '*' (the door) checks only the hold. .ceo/login.json keeps each probe's time and why it
+    failed, "" when it answered; a program with no probe is said once in the tick's log, and
+    .ceo/unprobed, which never expires, keeps that it was."""
     path, unprobed = repo / ".ceo" / "login.json", repo / ".ceo" / "unprobed"
     seen = {model: last for model, last in read_json(path).items() if time.time() - last[0] < FRESH}
     failed = {login_of(model) for model, (_, why) in seen.items() if why}
-    if need and need != "*" and need not in seen and login_of(need) not in failed:
+    if (need and need != "*" and need not in seen and login_of(need) not in failed
+            and not (answers and time.time() - read_json(repo / ".ceo" / "answered.json").get(need, 0) < FRESH)):
         why = probe(repo, need)
         if why is not None:
             seen[need] = [time.time(), why]
@@ -92,11 +126,15 @@ def login_health(repo):
         "Login spent: " + "; ".join(dict.fromkeys(failed)) if failed else "login ok")
 
 def login_recovered(repo, model, since):
-    """A successful probe of this model after its failure; a cached success before it proves nothing."""
+    """A successful probe or real answer of this model after its failure; one cached before it proves nothing."""
     if model and healthy(repo, model):
         when, why = read_json(repo / ".ceo" / "login.json").get(model, (0, ""))
+        answered = read_json(repo / ".ceo" / "answered.json").get(model, 0)
         with contextlib.suppress(ValueError, TypeError):
-            return not why and when > datetime.fromisoformat(since).timestamp()
+            failed = datetime.fromisoformat(since)
+            if answered > when:  # the newer; where since names only a second, an answer within it may precede it
+                return answered >= failed.timestamp() + (not failed.microsecond)
+            return not why and when > failed.timestamp()
     return False
 
 def start(repo, kind, order, args, children, busy, slug, source=None, planned=False, cache=None):
@@ -115,13 +153,20 @@ def start(repo, kind, order, args, children, busy, slug, source=None, planned=Fa
                     with open(repo / ".ceo" / "tick.log", "ab") as log:
                         mark(log, f"not started: {order.relative_to(repo)}: {why}.")
                     stamp(repo, [line])
+                if re.fullmatch(r"\d+-join-[0-9a-f]{7}", slug) and not (repo / ".ceo" / "waiting" / f"{slug}.json").exists():
+                    question = f"How should this stop proceed: {why}?"
+                    wait_on(repo, slug, {"order": str(order.relative_to(repo)), "title": parse_order(text)[0],
+                                        "question": question, "detail": why, "decision": f"round-cap-{slug}",
+                                        "choices": DECIDE_CHOICES})
+                    event(repo, "waiting", slug, question)
                 return
             worker, reviewer = crew(repo, text, model, model)
             model = reviewer if kind == "review" else worker
         except (OSError, UnicodeDecodeError, Refused) as why:
             print(f"ceo: not started: the {kind} of {order.relative_to(repo)}: {why}.", flush=True)
             return str(why)
-    if not healthy(repo, need := "*" if kind == "door" else (model or default_worker(repo))):
+    # Only a review leans on a real answer, as it follows what that login just answered: new work is probed.
+    if not healthy(repo, need := "*" if kind == "door" else (model or default_worker(repo)), answers=kind == "review"):
         return f"the login of {login_of(need)} failed in the last ten minutes, or a '*' entry holds every start"
     # The night's clock is its window's end, not a phase's.
     cmd = [sys.executable, str(KERNEL), kind, *([str(order)] if order else []),
@@ -177,15 +222,14 @@ def logs_of(repo, kind, stem, since):
     logs = [path for when, path in newest if when >= since]
     return stem, logs[0].parent.name if logs and where == runs else None, logs
 
-def agents(repo):
+def agents(repo, read=read_json):
     """One row for each live agent of repo, the longest at work first: its role, order, when
     it began and for how long, its phase by the kernel's last mark in its log, the newest line of text
     there, its process id, and all of it as the sentence STATUS.md shows. It lives while its lock is held
     and the process the lock names, or a process group of its run, is alive; the door's is a lock of no
     order, named after its role. The kernel reads files and never asks the model."""
     ceo, rows = repo / ".ceo", []
-    live = [*at_work(repo), *(("lock", lock.stem, lock) for lock in sorted((ceo / "locks").glob("*.lock"))
-                              if held(lock))]
+    live = [*at_work(repo, read), *(("lock", lock.stem, lock) for lock in sorted((ceo / "locks").glob("*.lock")) if held(lock))]
     table = process_table() if live else []
     pids, groups = {pid for pid, _, _ in table}, {group for _, _, group in table}
     for kind, stem, lock in live:
@@ -194,14 +238,13 @@ def agents(repo):
             role, slug, logs = logs_of(repo, kind, stem, since)
         except OSError:
             continue  # it ended, and was swept, while it was read
-        meta = read_json(lock.with_suffix(".json")) if kind == "run" else {}
+        meta = read(lock.with_suffix(".json")) if kind == "run" else {}
         # Its own process, or, once that is gone, the newest group of the run that still lives.
         pid = int(signed) if signed.isdigit() and int(signed) in pids else next(
             (group for group in reversed(meta.get("groups", [])) if group in groups), None)
         if pid is None:
             continue  # its process is gone, as when the tick holds a cut-off run's lock to look at it
-        order = slug and (read_json(ceo / "runs" / slug / "result.json").get("order")
-                          or read_json(ceo / "locks" / f"{slug}.json").get("order"))
+        order = slug and (read(ceo / "runs" / slug / "result.json").get("order") or read(ceo / "locks" / f"{slug}.json").get("order"))
         # As the owner says it, the order by its file: building `orders/010-x.md`; any other role is a job.
         verb = {"worker": "building", "reviewer": "judging", "door": "merging"}.get(role)
         who = (verb or "a job" + " on" * bool(slug)) + f" `{order or slug}`" * bool(slug)

@@ -35,7 +35,7 @@ class SelfReview(DoorCase):
         self.assertEqual(self.given_to("wt", slug), BLOCK + raw + ENDING)
         self.assertEqual((ENDING[:1], ENDING[1:].count(b"\n"), ENDING[-1:]), (b"\n", 1, b"\n"))  # one line
         for words in (b"Never change LESSONS.md: only the kernel writes it", b"refused before review",
-                      b"final answer, one line `Lesson: <one line>` each"):
+                      b"final answer, one line `Lesson: <one line>` each", b"`Cannot pass: <why, in one line>`"):
             self.assertIn(words, ENDING)
         for brief in (ENDING, review_brief(head)):
             self.assertIn(b"the door runs the whole suite once, on the joined commit", b" ".join(brief.split()))

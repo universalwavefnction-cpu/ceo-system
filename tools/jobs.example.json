@@ -1,0 +1,6 @@
+{"jobs": [
+  {"job": "fleet-pull", "owner": "machine", "host": "mac", "schedule": "every 5 min", "grace": 10},
+  {"job": "tick", "owner": "kernel", "host": "mac", "schedule": "every 1 min", "grace": 5},
+  {"job": "daily-report", "owner": "kernel", "host": "mac", "schedule": "at 06:10, 14:10, 22:10", "grace": 30},
+  {"job": "week-score", "owner": "machine", "host": "mac", "schedule": "at Sun 18:30", "grace": 60}
+]}

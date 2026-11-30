@@ -140,6 +140,29 @@ class Edges(TickCase, Board):
             (self.repo / path).write_text(text)
         self.git("add", "-A")
         self.git("commit", "-qm", message)
+    def test_a_malformed_signed_plan_keeps_its_unbuilt_order_on_the_map_but_cannot_start_it(self):
+        self.commit("a landed plan and a malformed pending plan", **{
+            "orders/001-landed.md": order_text("test -f first", title="Landed"),
+            "orders/002-pending.md": order_text("test -f second", title="Pending"),
+            "plans/first.md": "# First\n- orders/001-landed.md\n",
+            "plans/next.md": "# Next\n- orders/002-pending.md after 001,\n",
+            "intents/delivery.md": "# Delivery\n\n## Map\n### First\n- plans/first.md\n### Next\n- plans/next.md\n"})
+        folder = self.run_dir("001-landed")
+        folder.mkdir(parents=True)
+        (folder / "result.json").write_text(json.dumps(dict(
+            order="orders/001-landed.md", state="done", merged=self.git("rev-parse", "HEAD"))))
+        snapshot = ceo.plan_snapshot(self.repo)
+        self.assertIn("error", snapshot["plans"]["plans/next.md"])
+        decision = ceo.decide_plans(snapshot)
+        self.assertEqual((decision["start"], decision["alone"]), ([], []))
+        found = self.board()
+        first, pending = found["maps"][0]["stages"]
+        self.assertEqual([(one["number"], one["state"]) for one in first["orders"]], [("001", "landed")])
+        self.assertEqual(pending["orders"], [row("002-pending", "queued", "plans/next.md", "Pending")])
+        self.assertEqual((pending["plans"][0]["orders"], pending["plans"][0]["landed"], pending["state"]),
+                         (1, 0, "running"))
+        self.assertEqual(found["on_top"], [], "the malformed plan's order escaped its signed map")
+        self.assertFalse(self.run_dir("002-pending").exists())
     def test_a_cut_plan_settles_a_broken_one_runs_and_a_stage_with_a_plan_unfiled_is_ahead(self):
         self.commit("start")
         self.assertEqual(self.board()["maps"], [], "a project with no intent has a map")

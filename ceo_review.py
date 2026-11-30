@@ -22,7 +22,10 @@ fails there. When you find nothing, write "findings": [].
 The order:
 
 """
-ENDING = (b"\nBefore you end, commit your work and leave git status empty, and run the tests your change "
+ENDING = (b"\nFirst, before building anything, judge whether this done-when can pass at all (a contradiction, a check "
+          b"of something that cannot exist, a missing tool); when it cannot, change nothing, stop, and say "
+          b"`Cannot pass: <why, in one line>` in your final answer. "
+          b"Before you end, commit your work and leave git status empty, and run the tests your change "
           b"touches and this done-when; the door runs the whole suite once, on the joined commit. Never change "
           b"LESSONS.md: only the kernel writes it, and work that changes it is refused before review; what this "
           b"work taught the next worker here goes in your final answer, one line `Lesson: <one line>` each.\n")
@@ -46,6 +49,10 @@ def inspect(args, told):
     commit = result.get("state") == "done" and result.get("head")
     if not commit or not to_make(run_dir / RECORD[kind]):
         raise Refused(f"a {kind} needs a run that ended done, with no {RECORD[kind]} yet")
+    conf = settings(repo)
+    if (parse_order(raw.decode("utf-8"))[2] and conf.get("same_vendor_review") is not True
+            and vendor_of(conf, result["worker"]) == vendor_of(conf, model)):
+        raise Refused("the recorded builder and selected reviewer have the same vendor")
     # The review goes on the run's pull request: without one, it waits for the next tick.
     if origin(repo) and not result.get("pr"):
         if not ensure_pr(repo, slug, result) and "OWNER/REPO" not in result["reason"]:  # else gh cannot name origin: no PR
@@ -76,7 +83,7 @@ def inspect(args, told):
         for path in (copy, copy.with_name(f"{slug}.replay")):
             shutil.rmtree(path, ignore_errors=True)
         if record is not None:
-            record["ended"] = now()
+            record["ended"] = now("microseconds")  # an answer in the same second counts only if after it
             write_json(run_dir / RECORD[kind], record)
             verdict, found = record["verdict"], sum(one["counts"] for one in record.get("findings", ()))
             if verdict == "survives" and not result.get("pr"): note(repo, slug, attention="it survived its review, but " + no_github(origin(repo)))
@@ -135,6 +142,8 @@ def look(record, kind, told, raw, repo, copy, starts, log, lock, timeout):
     why = api_error(log, since, began, record[f"{role}_exit"], (copy / ANSWER).exists())
     if why:
         return retry(record, "verdict", role, why)
+    if (copy / ANSWER).exists():
+        keep_answer(repo, record[role])
     return judge(record, repo, copy, log, lock, timeout)
 def judge(review, repo, copy, log, lock, timeout):
     """Fill in review from the reviewer's answer and the replay of its commands, or say why not."""

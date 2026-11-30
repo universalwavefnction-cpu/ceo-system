@@ -45,9 +45,12 @@ class RevisionAnswer(TickCase):
         refused = self.apply()
         self.assertEqual(refused['decision'], 'ask')
         self.assertIn('a second revised order needs the owner', refused['reason'])
+        self.stall['since'] = 'asked'  # the CEO asks the owner itself: an answer to the kernel's question is not his
+        asked = self.apply(json.dumps(dict(decision='ask', reason='It needs a second revision.',
+                                           question='May 002 be revised again?')))
         self.reply()
         words = decisions.records(self.repo, self.stall)['owner.json']['words']
-        self.assertEqual(words[-1]['decision'], refused['id'])
+        self.assertEqual(words[-1]['decision'], asked['id'])
         self.stall['since'] = 'answered'
         result = self.apply()
         self.assertEqual(result['decision'], 'revise', result)

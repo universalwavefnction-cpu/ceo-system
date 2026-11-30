@@ -1,6 +1,7 @@
 """The tick keeper, the health line and clean workers end to end: real git, real processes, real files,
 and a HOME of the test's own, so that no agent of this machine is ever touched. Only the model is
 replaced: by the stub of test_door, and by a fake claude first on PATH that keeps what it was given."""
+import hashlib
 import json
 import os
 import plistlib
@@ -136,9 +137,12 @@ class KeepAliveCase(DoorCase):
 class Keeper(KeepAliveCase):
     def setUp(self):
         super().setUp()
-        self.home = self.tmp / "home"  # HOME for every process of these tests: agents go nowhere else
+        self.home = self.tmp / "home"
         self.home.mkdir()
         self.env["HOME"] = str(self.home)
+        self.name = "repo-" + hashlib.sha256(os.fsencode(self.repo)).hexdigest()[:12]
+        self.agent = self.home / f"Library/LaunchAgents/ceo.{self.name}.plist"
+        self.unit = self.home / f".config/systemd/user/ceo-{self.name}.service"
 
     def files_at_home(self):
         return sorted(str(path.relative_to(self.home)) for path in self.home.rglob("*") if path.is_file())
@@ -155,17 +159,17 @@ class Keeper(KeepAliveCase):
         self.assertEqual(saved, {"worker": worker, "reviewer": reviewer, "checker": None,
                                  "every": 30.0, "timeout": 900})
         kept = self.ceo("keep")
-        agent = self.home / "Library" / "LaunchAgents" / "ceo.repo.plist"
+        agent = self.agent
         self.assertEqual((kept.returncode, kept.stdout), (0, f"ceo: wrote {agent}; load it with: "
                          f"launchctl bootstrap gui/{os.getuid()} {agent}\n"))
-        self.assertEqual(self.files_at_home(), ["Library/LaunchAgents/ceo.repo.plist"])
+        self.assertEqual(self.files_at_home(), [str(agent.relative_to(self.home))])
         if shutil.which("plutil"):
             lint = subprocess.run(["plutil", "-lint", str(agent)], capture_output=True, text=True)
             self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
         plist = plistlib.loads(agent.read_bytes())
         log = str(self.repo / ".ceo" / "tick.log")
         self.assertEqual(plist, {
-            "Label": "ceo.repo", "KeepAlive": True, "RunAtLoad": True,
+            "Label": f"ceo.{self.name}", "KeepAlive": True, "RunAtLoad": True,
             "ProgramArguments": [sys.executable, str(CEO), "tick", f"--worker={worker}",
                                  f"--reviewer={reviewer}", "--every=30.0", "--timeout=900"],
             "WorkingDirectory": str(self.repo), "StandardOutPath": log, "StandardErrorPath": log,
@@ -183,7 +187,7 @@ class Keeper(KeepAliveCase):
         self.assertEqual(json.loads((self.repo / ".ceo" / "tick.json").read_text()), saved)
         removed = self.ceo("keep", "--remove")
         self.assertEqual((removed.returncode, removed.stdout), (0, f"ceo: removed {agent}; while it is "
-                         f"loaded, stop it with: launchctl bootout gui/{os.getuid()}/ceo.repo\n"))
+                         f"loaded, stop it with: launchctl bootout gui/{os.getuid()}/ceo.{self.name}\n"))
         self.assertEqual(self.files_at_home(), [])
 
     def test_on_linux_the_keeper_is_a_systemd_user_unit_quoted_as_systemd_reads_it(self):
@@ -193,9 +197,9 @@ class Keeper(KeepAliveCase):
                  "runpy.run_path(sys.argv[0], run_name='__main__')")
         kept = subprocess.run([sys.executable, "-c", linux, str(CEO)], cwd=self.repo, env=self.env,
                               capture_output=True, text=True, timeout=60)
-        unit = self.home / ".config" / "systemd" / "user" / "ceo-repo.service"
+        unit = self.unit
         self.assertEqual((kept.returncode, kept.stdout), (0, f"ceo: wrote {unit}; load it with: systemctl "
-                         "--user daemon-reload && systemctl --user enable --now ceo-repo.service && "
+                         f"--user daemon-reload && systemctl --user enable --now {unit.name} && "
                          "loginctl enable-linger\n"))
         log = self.repo / ".ceo" / "tick.log"
         self.assertEqual(unit.read_text().splitlines(), [
@@ -235,7 +239,7 @@ class Keeper(KeepAliveCase):
                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "FAKE_CLAUDE_KEPT": str(self.kept)}
         if sys.platform == "darwin":
             self.assertEqual(self.ceo("keep", env=env).returncode, 0)
-            agent = self.home / "Library" / "LaunchAgents" / "ceo.repo.plist"
+            agent = self.agent
             plist = plistlib.loads(agent.read_bytes())
             self.assertEqual(plist["EnvironmentVariables"], carried)
             # What launchd would start, started here by hand: its probe gets what the hand start's got.
@@ -247,7 +251,7 @@ class Keeper(KeepAliveCase):
                  "runpy.run_path(sys.argv[0], run_name='__main__')")
         subprocess.run([sys.executable, "-c", linux, str(CEO)], cwd=self.repo, env=env, check=True,
                        capture_output=True, timeout=60)
-        unit = (self.home / ".config" / "systemd" / "user" / "ceo-repo.service").read_text().splitlines()
+        unit = self.unit.read_text().splitlines()
         self.assertEqual([line for line in unit if line.startswith("Environment=")],
                          [f'Environment="{name}={value}"' for name, value in carried.items()])
 

@@ -1,5 +1,6 @@
 from ceo_init import *  # Orders and plans as the kernel reads them: parsed, snapshotted, in families; which may start.
 SECTIONS = ("Goal", "Done when", "Not asked")
+UNREAD = "its blob cannot be read"
 FILED = re.compile(r"orders/[0-9]+-[a-z0-9-]+\.md")  # an order; any other file in orders/ never starts
 PICKS_LEFT = "mocks and spins left the kernel: the owner's picks run on a pick-sheet page outside it"
 
@@ -36,7 +37,6 @@ def parse_order(text):
         raise Refused("the '## Worker' section must hold one line, a name under [workers] or a command")
     worker = worker[0] if worker else ""
     return title, blocks[0], worker
-
 def parse_plan(text, afters=None):
     """Read landing order and dependencies; omitted concurrency means one order at a time. Given afters, each filed
     plan's numbers and what they wait for, an after may name another plan's order, and no cycle may cross plans."""
@@ -62,8 +62,8 @@ def parse_plan(text, afters=None):
     if not title or not orders:
         raise Refused("a plan needs a '# Title' line and at least one order")
     pending = {one["number"]: set(one["after"]) for one in orders}
-    outside = set().union(*pending.values()) - pending.keys()  # a plan naming only its own lines is read alone
-    graph = {**pending, **{n: afters[n] | pending.get(n, set()) for n in afters}} if afters and outside else pending
+    outside = set().union(*pending.values()) - pending.keys()
+    graph = {**pending, **{n: afters[n] | pending.get(n, set()) for n in afters}} if afters else pending
     if afters is not None and (missing := outside - graph.keys()):
         raise Refused(f"after {min(missing)} names an order no filed plan lists")
     reach = {number: graph[number] for number in pending}  # an own order, on through what any plan says it waits for
@@ -77,60 +77,65 @@ def parse_plan(text, afters=None):
             raise Refused("after must name earlier lines of the plan")
         earlier.add(one["number"])
     return dict(title=title, limit=limit or 1, orders=orders)
-
-def source_orders(repo, source, cache=None):
-    """Read top-level order blobs in two git processes; reuse immutable bytes within one pass."""
-    key = (repo, source)
+def source_orders(repo, source, cache=None, folder="orders"):
+    """Read a folder's top-level blobs in two git processes, whatever their count; reuse immutable bytes within one pass.
+    When that read fails, each blob is read alone, and one that cannot be is None."""
+    key = (repo, source, folder)
     if cache is not None and key in cache:
         return cache[key]
-    tree = git("ls-tree", "-z", source, "--", "orders/", cwd=repo).stdout
+    tree = os.fsdecode(git("ls-tree", "-z", source, "--", f"{folder}/", cwd=repo, text=False).stdout)
     files, blobs = {}, []
     for entry in filter(None, tree.split("\0")):
         meta, path = entry.split("\t", 1)
         mode, kind, oid = meta.split()
-        if kind == "blob" and mode in ("100644", "100755") and Path(path).parent == Path("orders"):
+        # A plan's symlink or submodule stays filed, as `git cat-file blob` reads it: the link's text, or none.
+        if (kind == "blob" and mode in ("100644", "100755") or folder == "plans" and mode in ("120000", "160000")) and Path(path).parent == Path(folder):
             files[path] = b""
-            if path.endswith(".md"):
+            if path.endswith(".md") and kind == "blob":
                 blobs.append((path, oid))
     if blobs:
         found = subprocess.run(["git", "cat-file", "--batch"], cwd=repo, capture_output=True,
                                input="".join(oid + "\n" for _, oid in blobs).encode())
-        if found.returncode:
-            raise Refused("the source order blobs could not be read")
-        data = io.BytesIO(found.stdout)
-        for path, _ in blobs:
-            size = int(data.readline().split()[2])
-            files[path] = data.read(size)
-            data.read(1)  # batch framing is byte-sized, even for Unicode or embedded newlines
+        data = io.BytesIO(b"" if found.returncode else found.stdout)
+        for path, oid in blobs:
+            if len(head := data.readline().split()) == 3:
+                files[path] = data.read(int(head[2]))
+                data.read(1)  # batch framing is byte-sized, even for Unicode or embedded newlines
+            else:  # the batch failed, or says this one is missing
+                alone = git("cat-file", "blob", oid, cwd=repo, text=False)
+                files[path] = None if alone.returncode else alone.stdout
     if cache is not None:
         cache[key] = files
     return files
-
-def order_snapshot(repo, source=None, cache=None):
+def order_snapshot(repo, source=None, cache=None, disk=True, read=None):
     """Round facts from the selected order tree and retained local execution records."""
-    ceo, orders = repo / ".ceo", {}
+    ceo, orders, read = repo / ".ceo", {}, read or read_json
     files = (source_orders(repo, source, cache) if source else
              {str(p.relative_to(repo)) for p in (repo / "orders").glob("*") if p.is_file()})
     for path in sorted(filter(FILED.fullmatch, files)):
         file, slug = repo / path, slugify(Path(path).stem)
-        text = (files[path] if source else file.read_bytes()).decode("utf-8", errors="replace")
+        raw = files[path] if source else file.read_bytes()
+        text = (raw or b"").decode("utf-8", errors="replace")
         header = text.split("\n## ", 1)[0]
         replaces = re.search(r"^REPLACES: (orders/[^\s]+\.md)\s*$", header, re.M)
         revises = re.search(r"^Revises: (orders/[^\s]+\.md)\s*$", header, re.M)
         round_ = re.search(r"^ROUND: ([0-9]+)\s*$", header, re.M)
-        result = read_json(ceo / "runs" / slug / "result.json") or read_json(ceo / "swept" / slug)
-        review = read_json(ceo / "runs" / slug / "review.json")
+        # Read the result first: a sweep saves its receipt before removing the result.
+        result = read(ceo / "runs" / slug / "result.json")
+        swept = read(ceo / "swept" / slug)  # a legacy tombstone ends the order; a full retained result may still land
+        result = result or swept
+        review = read(ceo / "runs" / slug / "review.json")
         picked = bool(result.get("mocks") and result.get("picked"))  # a mock the owner picked, from before mocks left
         orders[path] = dict(replaces=replaces[1] if replaces else "", round=int(round_[1]) if round_ else 1,
-                            revises=revises[1] if revises else "", text=text,
-                            cut=str(Path(path).with_suffix(".cut")) in files or file.with_suffix(".cut").exists(),
+                            revises=revises[1] if revises else "", text=text, unread=raw is None,
+                            cut=bool(result.get("closed") or swept == {"merged": None})
+                            or str(Path(path).with_suffix(".cut")) in files or disk and file.with_suffix(".cut").exists(),
                             merged=result.get("merged"), state=result.get("state", ""), picked=picked,
                             reviewed=bool(result.get("head") and not any(result.get(k) for k in ("merged", "attention", "cleared"))
                                           and review.get("verdict") == "survives"
                                           and review.get("commit") == result["head"]),
                             complete=(ceo / "landed-by-hand" / slug).exists() or picked)
     return orders
-
 def order_families(orders):
     """Connected components by number or REPLACES, with one latest round per component."""
     groups, numbers = {}, {}
@@ -160,7 +165,6 @@ def order_families(orders):
                       finished=bool(complete or orders[latest]["cut"] and not pending))
         families.update(dict.fromkeys(members, family))
     return families
-
 def shared_numbers(orders):
     """STATUS.md lines: each first round a namesake holds back in one family, never run, cut or merged itself;
     a family has one first round of its own, so a second, however its later rounds link, is another order."""
@@ -174,69 +178,71 @@ def shared_numbers(orders):
         yield (f"- `{path}` is filed and cannot start: it shares number {Path(path).name.split('-', 1)[0]} with "
                + ", ".join(f"`{p}`" for p in firsts if p != path) + ", so they are read as one order"
                + ("" if family["finished"] else f" whose latest is `{family['latest']}`") + ": renumber it")
-
 def order_active(repo, slug, source=None, for_merge=False, cache=None):
     path = f"orders/{slug}.md"
     if source and not order_active(repo, slug, for_merge=for_merge):
         return False  # a run's pinned source may predate a later round's landing or cut
     orders = order_snapshot(repo, source, cache)
-    family = order_families(orders).get(path)
+    return round_active(orders, order_families(orders), path, for_merge)
+
+def round_active(orders, families, path, for_merge=False):
+    """order_active's verdict from one snapshot and its families, for a caller asking of many orders at once."""
+    family = families.get(path)
     if family is None:
         return True
-    if family["finished"] or orders[path]["cut"]:
-        return False
+    if family["finished"] or orders[path]["cut"] or any(orders[p]["unread"] for p in family["members"]):
+        return False  # a round whose blob cannot be read may say anything of its family
     if for_merge and orders[family["latest"]]["cut"] and orders[path].get("reviewed"):
         return True
     return family["latest"] == path
-
 def added(repo, ref, folder, cache=None):
-    """{path: committer time of ref's newest commit that added it} of each file under folder, a move included."""
+    """{path: committer time of ref's newest first-parent commit adding it} under folder, a move too; a merge adds what its first parent lacks."""
     cache, key, at = {} if cache is None else cache, ("added", ref, folder), 0
     if key not in cache:
         cache[key] = {}
-        for line in git("log", "--no-renames", "--diff-filter=A", "--format=time %ct", "--name-only", ref, "--",
-                        f"{folder}/", cwd=repo).stdout.splitlines():
+        for line in git("log", "-z", "--no-show-signature", "--first-parent", "--diff-merges=first-parent", "--root", "--no-follow", "--no-renames", "--ignore-submodules=none", "--diff-filter=A",
+                        "--format=time %ct", "--name-only", ref, "--", f"{folder}/", cwd=repo, text=False).stdout.decode(errors="surrogateescape").replace("\0\n", "\0").split("\0"):
             if line.startswith("time "):
                 at = int(line[5:])
             elif line:
                 cache[key].setdefault(line, at)
     return cache[key]
-
-def plan_snapshot(repo, source=None, cache=None):
+def plan_snapshot(repo, source=None, cache=None, disk=True, home=None, read=None):
     """Read once at the boundary; the decision below does no I/O and owns no process state. Given source,
     origin's main as the tick fetched it, the plans and their orders are as they stand in its tree, else in the
-    folder. An order is filed when the commit that last added it to orders/ was made, else as its file was written."""
-    ceo = repo / ".ceo"
-    texts = {path: blob(repo, source, path) if source else (repo / path).read_text(encoding="utf-8", errors="replace")
-             for path in sorted(listed(repo, source, "plans").splitlines() if source else
-                                (f"plans/{p.name}" for p in (repo / "plans").glob("*.md") if p.is_file()))
-             if re.fullmatch(r"plans/[^/]+\.md", path)}
-    rounds = order_snapshot(repo, source, cache)
+    folder. An order is filed when the commit that last added it was made, else as its file was written. home: the folder's main, if read; read: once()."""
+    ceo, read = repo / ".ceo", read or once()
+    files = source_orders(repo, source, cache, "plans") if source else {f"plans/{p.name}": None for p in (repo / "plans").glob("*.md") if p.is_file()}
+    unread = {path for path in files if source and files[path] is None}  # a plan stays filed, its orders unknown
+    texts = {path: io.StringIO((files[path] or b"").decode("utf-8", errors="surrogateescape"), newline=None).read() if source else (repo / path).read_text(encoding="utf-8", errors="replace")
+             for path in sorted(files) if re.fullmatch(r"plans/[^/]+\.md", path)}
+    rounds = order_snapshot(repo, source, cache, disk, read)
     families, filed = order_families(rounds), added(repo, source or "HEAD", "orders", cache)
-    active = {(kind, slug) for kind, slug, _ in at_work(repo)}
-    orders = {}
+    active, orders = {(kind, slug) for kind, slug, _ in at_work(repo, read)}, {}
+    mains = [rev(repo, "refs/heads/main"), source or rev(repo, "refs/remotes/origin/main")] if home is None else [home, source]  # home: both read once
     for path, row in rounds.items():
-        text = row["text"]
-        slug = slugify(Path(path).stem)
+        text, slug = row["text"], slugify(Path(path).stem)
         folder, invalid, capped = ceo / "runs" / slug, "", ""
         try:
             parse_order(text)
         except Refused as why:
             invalid = str(why)
+        if lost := [p for p in sorted(families[path]["members"]) if rounds[p]["unread"]]:  # its rounds cannot be told
+            invalid = UNREAD if path in lost else f"its order family's `{lost[0]}`: {UNREAD}"
         with contextlib.suppress(Refused):  # a round_cap that cannot be read refuses at the start, which says so
             capped = round_reason(repo, text) if families[path]["latest"] == path else ""
         phase = ("in review" if ("review", slug) in active or row["state"] == "done"
-                 and not (folder / "review.json").exists() and not families[path]["finished"] else
+                 and not read.there(folder / "review.json") and not families[path]["finished"] else
                  "running" if ("run", slug) in active or held(ceo / "plan-starts" / slug) else "")
-        # The door merges into origin's main, which the tick fetches; nobody pulls the folder's main at night.
+        # The door merges into origin's main, the source read; nobody pulls the folder's main at night.
         orders[path] = dict(row, valid=not invalid, invalid=invalid, capped=capped, phase=phase,
                             merged=bool(row["merged"] and any(git("merge-base", "--is-ancestor", row["merged"], ref,
                                                                  cwd=repo).returncode == 0
-                                                             for ref in ("refs/heads/main", "refs/remotes/origin/main"))),
-                            started=run_recorded(repo, slug), waiting=(ceo / "waiting" / f"{slug}.json").exists(),
+                                                             for ref in filter(None, mains))),
+                            started=run_recorded(repo, slug, read), waiting=read.there(ceo / "waiting" / f"{slug}.json"),
                             filed=filed.get(path) or (0 if source else (repo / path).stat().st_mtime))
     # A plan that cannot be read still holds the orders it lists, and what they wait for: none of them starts alone.
-    listing = re.compile(r"^- (orders/([0-9]+)-[a-z0-9-]+\.md)(?: after ([0-9]{3}(?:, *[0-9]{3})*))?", re.M)
+    listing = re.compile(r"^- (orders/([0-9]+)-[a-z0-9-]+\.md)(?!\S)(?: after ([0-9]{3}(?:, *[0-9]{3})*))?", re.M)
     lines = listing.findall("\n".join(texts.values()))
     members, plans = sorted({path for path, _, _ in lines}), {}
     afters = {n: set(re.findall("[0-9]{3}", " ".join(a for _, m, a in lines if m == n))) for _, n, _ in lines}
@@ -244,10 +250,12 @@ def plan_snapshot(repo, source=None, cache=None):
         try:
             plans[path] = parse_plan(text, afters)
         except Refused as why:
-            plans[path] = dict(title=Path(path).stem, orders=[], limit=1, error=str(why),
+            plans[path] = dict(title=Path(path).stem, orders=[], limit=1, error=UNREAD if path in unread else str(why),
                                listed=[one[0] for one in listing.findall(text)])
-    return dict(plans=plans, orders=orders, members=members)
-
+    for path in orders if unread else ():
+        if not families[path]["members"] & set(members):
+            orders[path].update(valid=False, invalid=orders[path]["invalid"] or f"`{min(unread)}` may list it, and {UNREAD}")
+    return dict(plans=plans, orders=orders, members=members, rounds=rounds)
 def decide_plans(snapshot):
     """Select starts in landing order and show states from a restartable, file-derived snapshot; alone, the latest
     round of each filed family no plan lists, oldest filed first; capped, rounds over round_cap, which hold no slot
@@ -314,7 +322,6 @@ def decide_plans(snapshot):
               if orders[path].get("capped") and path not in invalid]
     return dict(start=starts, alone=[path for path in alone if path not in capped + invalid], capped=capped,
                 invalid=invalid, states=states, targets=targets, members=sorted(members))
-
 def plan_lines(snapshot, decision, tried=None):
     """STATUS.md's ## Plans: each plan, each of its orders with its state, and why one eligible did not start (tried)."""
     for name, plan in snapshot["plans"].items():
@@ -322,21 +329,19 @@ def plan_lines(snapshot, decision, tried=None):
         for one in plan["orders"]:
             state, why = decision["states"][name, one["path"]], (tried or {}).get(decision["targets"][name, one["path"]])
             yield f"  - `{one['path']}` — {one['sentence']} — {state}" + (f", not started: {why}" if why else "")
-
 def order_bytes(repo, order, source=None, cache=None):
     if not source:
         return order.read_bytes()
     if cache is not None:
         files = source_orders(repo, source, cache)
-        if (path := order.relative_to(repo).as_posix()) not in files:
-            raise Refused(f"there is no order file at {source}:{path}")
-        return files[path]
+        if (raw := files.get(path := order.relative_to(repo).as_posix())) is None:
+            raise Refused(f"there is no order file to read at {source}:{path}")
+        return raw
     found = subprocess.run(["git", "show", f"{source}:{order.relative_to(repo).as_posix()}"],
                            cwd=repo, capture_output=True)
     if found.returncode:
         raise Refused(f"there is no order file at {source}:{order.relative_to(repo)}")
     return found.stdout
-
 def prepare(order_arg, source=None):
     """Check everything that can be checked before anything exists on disk."""
     order = Path(order_arg).absolute() if source else Path(order_arg).resolve()
@@ -357,7 +362,6 @@ def prepare(order_arg, source=None):
         raise Refused("no slug can be made from the order file name")
     return (order, raw, title, done_when, repo, slug, repo / ".ceo" / "wt" / slug,
             repo / ".ceo" / "runs" / slug)
-
 def round_reason(repo, text):
     """Why the round named in the order's header cannot start, or an empty string."""
     found = re.search(r"^ROUND:[ \t]*(\d+)[ \t]*\r?$", text.split("\n## ", 1)[0], re.M)
@@ -365,7 +369,6 @@ def round_reason(repo, text):
     if type(cap) is not int or cap < 1:
         raise Refused("round_cap in ceo.toml must be a positive integer")
     return f"`ROUND: {found[1]}` exceeds `round_cap` {cap}" if found and int(found[1]) > cap else ""
-
 def ran_before(repo, slug):
     """Why a run of slug cannot begin, a worktree, record or branch of a run before it being there, or an empty
     string: none is, or its worker met an api error and it runs again in its worktree."""
@@ -377,12 +380,12 @@ def ran_before(repo, slug):
             return f"this order has run before: {path.relative_to(repo)} exists"
     return f"this order has run before: its branch order/{slug} exists" if rev(repo, f"refs/heads/order/{slug}") else ""
 
-def at_work(repo):
+def at_work(repo, read=read_json):
     """(kind, slug, lock) of each run and review at work: its record is still to make, and
     a process holds its lock or, of a run, a process group it started lives."""
     ceo = repo / ".ceo"
     for kind, record in RECORD.items():
         for lock in sorted((ceo / "locks").glob(f"*.{kind}")):
-            if to_make(ceo / "runs" / lock.stem / record) and (
-                    held(lock) or kind == "run" and groups_alive(read_json(lock.with_suffix(".json")))):
+            if to_make(ceo / "runs" / lock.stem / record, read) and (
+                    held(lock) or kind == "run" and groups_alive(read(lock.with_suffix(".json")))):
                 yield kind, lock.stem, lock

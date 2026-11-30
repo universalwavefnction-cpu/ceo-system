@@ -176,6 +176,36 @@ class Join(DoorCase):
 
 
 class JoinRounds(DoorCase):
+    def test_a_capped_join_asks_its_ceo_once_and_can_be_cut(self):
+        order = "orders/901-work.md"
+        self.commit_order("901-work.md", "ROUND: 3\n" + order_text("test -f built"))
+        row = ceo.order_snapshot(self.repo)[order]
+        found = dict(order=order, head=self.git("rev-parse", "HEAD"), conflicts=["shared.txt"])
+        files, _, joined = ceo.joining(self.repo, found, row)("HEAD")
+        (self.repo / joined).write_text(files[joined])
+        self.commit_all("File the conflict join at the round cap")
+        slug, reason = joined[7:-3], "`ROUND: 4` exceeds `round_cap` 3"
+        waiting = self.repo / ".ceo/waiting" / f"{slug}.json"
+        self.tick("--worker", self.model("build"))
+        asked = ceo.read_json(waiting)
+        self.assertEqual(asked.get("order"), joined, "the capped join never reached the CEO")
+        self.assertIn(reason, asked["question"])
+        self.assertEqual(ceo.waiting_rows(self.repo), [])
+        self.assertEqual(ceo.waiting_rows(self.repo, True), [waiting])
+        self.assertIn(f"`{joined}`", (self.repo / "STATUS.md").read_text().split(ceo.THEIRS, 1)[1])
+        self.tick("--worker", self.model("build"))
+        self.assertEqual(ceo.read_json(waiting), asked)
+        notices = [one for one in ceo.events(self.repo)[0]
+                   if one.get("slug") == slug and one.get("event") == "waiting"]
+        self.assertEqual(len(notices), 1)
+        self.assertFalse(self.run_dir(slug).exists())
+        self.assertEqual(self.git("branch", "--list", "order/*"), "")
+        answer = self.ceo("answer", slug, "cut")
+        self.assertEqual(answer.returncode, 0, answer.stderr)
+        self.tick("--worker", self.model("build"))
+        self.assertTrue((self.repo / joined).with_suffix(".cut").exists())
+        self.assertFalse(waiting.exists())
+
     def test_joins_of_an_unnumbered_order_advance_from_one_until_the_cap(self):
         order = "orders/901-work.md"
         (self.repo / order).write_text(order_text("test -f built", goal="Example:\n```text\nROUND: 99\n```"))

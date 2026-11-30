@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import signal
 import subprocess
 import sys
 import unittest
@@ -10,7 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import ceo
-from test_ceo import kernel_patch, order_text
+from test_ceo import alive, kernel_patch, order_text
 from test_tick import TickCase
 
 
@@ -141,7 +142,7 @@ class Memory(TickCase):
     def test_the_tick_child_uses_its_inherited_share_without_deciding_again(self):
         # Execute a real child through start()'s Popen call and pass_fds, replacing only its program.
         code = """
-import sys
+import os, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import ceo
@@ -151,7 +152,8 @@ with kernel_patch('settings', side_effect=AssertionError('read settings twice'))
      kernel_patch('free_ram', side_effect=AssertionError('read RAM twice')), \
      kernel_patch('pressure', side_effect=AssertionError('read pressure twice')), \
      mock.patch.object(ceo.os, 'sysconf', side_effect=AssertionError('read capacity twice')):
-    assert ceo.draw(Path.cwd(), 'run', '001-one') is None
+    share = ceo.draw(Path.cwd(), 'run', '001-one')
+    assert share is not None and os.path.samefile(share, next((ceo.home() / 'memory').iterdir()))
 print('inherited', flush=True)
 sys.stdin.read()
 """
@@ -242,6 +244,70 @@ sys.stdin.read()
         self.assertIn("ceo: started the run", self.start(planned=True))
         self.assertEqual(len(self.spawned[-1][1]["pass_fds"]), 2)
         self.assertEqual(self.shares(), [1])
+
+
+class WorkerReservation(TickCase):
+    def check_controller_crash(self, ticked):
+        home = Path(self.env["CEO_HOME"])
+        home.mkdir()
+        (home / "machine.toml").write_text("memory_budget_gb = 1\n")
+        first, second = "001-held", "002-next"
+        for slug in (first, second):
+            self.commit_order(slug + ".md")
+        marker = self.tmp / "worker"
+        began = self.tmp / f"worker-{first}"
+        model = self.model("wait", str(marker), str(self.release))
+        lock = self.repo / ".ceo/locks" / f"{first}.run"
+        if ticked:
+            (self.repo / ".ceo").mkdir()
+            args = SimpleNamespace(worker=model, reviewer=None, timeout=180)
+            children = {}
+            with mock.patch.dict(os.environ, self.env), kernel_patch("healthy", return_value=True):
+                ceo.start(self.repo, "run", self.repo / "orders" / f"{first}.md", args,
+                          children, set(), first)
+            proc = children["run", first]
+        else:
+            proc = self.ceo_bg("run", f"orders/{first}.md", "--worker", model, "--timeout", "180")
+        def shares():
+            return sum(int(p.read_text()) for p in (home / "memory").iterdir() if ceo.held(p))
+        def attempt():
+            return self.ceo("run", f"orders/{second}.md", "--worker", self.model("build"))
+        try:
+            self.wait_for(lambda: began.exists() and began.read_text().strip(), "the worker starts")
+            worker = int(began.read_text())
+            self.assertTrue(alive(worker) and ceo.held(lock))
+            self.assertEqual(shares(), 1)
+            refused = attempt()
+            self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+            self.assertIn("memory budget is spent", refused.stderr)
+            command = subprocess.check_output(["ps", "-p", str(proc.pid), "-o", "command="], text=True)
+            self.assertIn("ceo.py", command)
+            self.assertIn(first, command)
+            proc.send_signal(signal.SIGKILL)
+            proc.communicate(timeout=30)
+            self.assertEqual(proc.returncode, -signal.SIGKILL)
+            self.assertTrue(alive(worker))
+            self.assertEqual(shares(), 1, "the surviving worker lost its memory reservation")
+            refused = attempt()
+            self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+            self.assertIn("memory budget is spent", refused.stderr)
+            self.assertFalse((self.repo / ".ceo/wt" / second).exists())
+            self.release.touch()
+            self.wait_for(lambda: not alive(worker) and not ceo.held(lock), "the worker finishes")
+            self.assertEqual(shares(), 0)
+            finished = attempt()
+            self.assertEqual(finished.returncode, 0, finished.stdout + finished.stderr)
+            self.assertEqual(self.read(second)["state"], "done")
+        finally:
+            self.release.touch()
+            proc.communicate(timeout=120)
+            self.wait_for(lambda: not ceo.held(lock), "the worker releases its lock before cleanup", 120)
+
+    def test_direct_run_keeps_its_share_until_the_surviving_worker_exits(self):
+        self.check_controller_crash(False)
+
+    def test_tick_started_run_keeps_its_share_until_the_surviving_worker_exits(self):
+        self.check_controller_crash(True)
 
 
 class Pressure(unittest.TestCase):

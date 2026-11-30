@@ -2,7 +2,7 @@
 desk's rulebook (app/ui/model.js) run by Node, and draws the model it returns. On one board folder holding every case of
 the rules, its title, its rows, its quiet and resting lines and its foot are what the model says; a rulebook beside it,
 `.model.mjs` as tools/menubar.sh installs it, is the one it runs; a rulebook that fails still prints a plain title. Each
-test reads the clock when it builds its folder, never at import. The rings are stood in for, so Pillow need not be here."""
+test reads the clock when it builds its folder, never at import. The chips are stood in for, so Pillow need not be here."""
 import contextlib
 import importlib.util
 import io
@@ -79,10 +79,10 @@ def board(folder):
 
 
 def drawn(plugin, home):
-    """What plugin's main prints with home as the CEO home, each ring stood in for by its arguments."""
+    """What plugin's main prints with home as the CEO home, each chip stood in for by its look."""
     out = io.StringIO()
     with mock.patch.dict(os.environ, CEO_HOME=str(home), OS_APPEARANCE="Light"), \
-            mock.patch.object(plugin, "ring", lambda size, built, proven, tok, grey=False: f"{size}:{built}:{proven}:{grey}"), \
+            mock.patch.object(plugin, "chip", lambda look, tok: f"chip:{look}"), \
             contextlib.redirect_stdout(out):
         plugin.main()
     return out.getvalue().splitlines()
@@ -109,18 +109,23 @@ class MenuBar(unittest.TestCase):
         fleet = m["fleet"]
         self.assertEqual((fleet["percent"], fleet["proven"], fleet["asks"]),
                          (26, dict(passed=3, stages=6, percent=50), 4))  # kernel, closed, halted, only cut and spent
-        self.assertEqual(lines[0], "26% · 4 | image=16:26:50:False")
-        self.assertTrue(lines[2].startswith(f"{fleet['plans']} plans · 26% landed · "), lines[2])
+        self.assertEqual(lines[0], "26% · 4 need you | image=chip:stopped")
+        self.assertTrue(lines[2].startswith("26% of the plan · +0 on top | "), lines[2])
         rows = [re.sub(r"\033\[[0-9;]*m", "", line.partition(" | ")[0]) for line in lines if " | image=" in line][1:]
+        apart, day = (next(one["standing"]["why"] for one in m["ceos"] if one["name"] == name) for name in ("Named apart", "closed"))
+        halted = next(one["standing"]["why"] for one in m["ceos"] if one["name"] == "halted")
         self.assertEqual([" ".join(row.split()) for row in rows], [
-            "only cut –", "kernel 2 15%", "spent login spent 50%", "Named apart no answer 1 50%",
-            "closed stopped 100%", "halted stopped 1 50%"])  # the desk's order and the desk's words
-        self.assertEqual(len({len(row) for row in rows}), 1, rows)  # the shares stand in one column
-        apart = next(line for line in lines if line.startswith("Named apart"))  # not reached: its ring greyed
-        self.assertIn(" 50% | image=18:50:0:True color=", apart)
-        said = [line.partition(" | ")[0] for line in lines]
+            "– only cut 1m +0 not checked", "15% kernel 1m +0 2 need you · not checked", "50% spent 1m +0 login spent · back 5pm",
+            f"50% Named apart 3h +0 1 needs you · no answer · {apart}", f"100% closed 1m +0 stopped · {day}",
+            f"50% halted 1m +0 1 needs you · stopped · {halted}"])  # the desk's order and the desk's words
+        self.assertEqual({row.index("+0") for row in rows}, {rows[0].index("+0")}, rows)  # the columns stand under each other
+        self.assertEqual([lines.index(line) for line in lines if line.startswith("Not double-checked |")], [3])  # nothing above it, not even a line
+        apart = next(line for line in lines if " Named apart " in line)  # not reached: its row greyed, in its hollow chip
+        self.assertIn(" | image=chip:lost color=", apart)
+        said = [re.sub(r"\033\[[0-9;]*m", "", line.partition(" | ")[0]) for line in lines]
         self.assertEqual(said[said.index("Open the desk…") - 3:said.index("Open the desk…") - 1],
-                         ["empty · no signed plan", "Resting: bare"])
+                         [f"empty · no signed plan · 1m · 0 orders · stopped · {halted}", "Resting: bare"])
+        self.assertRegex(said[-1], r"^Read \d\d:\d\d · not checked · ")
         self.assertTrue(said[-1].endswith(" · 6 of 7 reached · unreadable: all, binary, notes, zz-kernel"), said[-1])
         self.assertEqual([one["name"] for one in m["unreadable"]], ["all", "binary", "notes", "zz-kernel"])
 
@@ -136,7 +141,7 @@ class MenuBar(unittest.TestCase):
         self.assertEqual(copy.rulebook(), beside / ".model.mjs")
         self.assertEqual(menubar.rulebook(), MODEL)
         said = [line.partition(" | ")[0] for line in drawn(copy, self.home)]
-        self.assertIn("bare · no signed plan", said)  # under the changed rule nothing rests
+        self.assertTrue([line for line in said if line.startswith("bare · no signed plan · ")], said)  # under the changed rule nothing rests
         self.assertFalse([line for line in said if line.startswith("Resting:")], said)
 
     def test_a_rulebook_that_fails_prints_a_plain_title(self):

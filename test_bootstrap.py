@@ -2,6 +2,7 @@
 first tick, in a HOME of the test's own. Replaced: ssh, which runs the command here; GitHub, by a gh
 keeping repositories bare in the test's folder; the model, by a claude that answers or refuses; and the
 agent's loaders (launchctl, systemctl, loginctl), which only note their calls."""
+import json
 import os
 import subprocess
 import tempfile
@@ -182,6 +183,9 @@ class Bootstrap(unittest.TestCase):
                          f"{HOST} {self.home}/.local/bin/claude auth login (its worker said: {REFUSED}.), "
                          "then run this again.\n")
         self.assertEqual((self.loaded(), self.main()), ([], ["A scratch project with one order, 001-hello"]))
+        probed = json.loads((self.project / ".ceo" / "login.json").read_text())
+        (self.project / ".ceo" / "answered.json").write_text(json.dumps(dict.fromkeys(probed, time.time())))
+        self.assertEqual(self.bootstrap().stderr, stopped.stderr, "a real answer from before stood in for the login")
         (self.state / "claude-refused").unlink()  # logged in anew: no failure the kernel trusts is in the way
         # A day later, so the first pass sweeps, which changes STATUS.md before its slow probe ends.
         old = time.time() - 2 * 86400

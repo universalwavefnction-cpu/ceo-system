@@ -51,6 +51,7 @@ def keep(args):
     the one command loading it; --remove deletes it. The kernel never loads one itself."""
     repo = toplevel()
     name, saved = slugify(repo.name), read_json(repo / ".ceo" / "tick.json")
+    name = name[:200] + "-" + hashlib.sha256(os.fsencode(repo)).hexdigest()[:12]  # room for write_whole's temp name
     try:
         conf = settings(repo)
     except Refused:

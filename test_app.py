@@ -93,6 +93,8 @@ class Model(TickCase):
         (ceo / "runs" / "008-broken").mkdir(parents=True)
         (ceo / "runs" / "008-broken" / "result.json").write_text('{"order": "orders/008-broken.md", "state": "do')
         (self.repo / "orders" / "007-cut.cut").write_text("cut\n")
+        self.git("add", "orders/007-cut.cut")  # the card reads main: a cut counts once committed
+        self.git("commit", "-qm", "cut order 007")
         out = self.tmp / "board" / "shop.json"
         out.parent.mkdir()
         done = self.ceo("board", "--name", "shop", "--host", "lab", "--out", str(out))
@@ -118,7 +120,7 @@ class Model(TickCase):
         # The quiet CEO has no working lamp, whatever its file says.
         self.assertEqual((got["ceos"][1]["online"], got["ceos"][1]["working"]), (False, False))
         # Only what the desk, the plan sheet and the menu bar draw: the old room's rules are gone.
-        self.assertEqual(set(got), {"dir", "error", "feed", "ceos", "unreadable", "fleet"})
+        self.assertEqual(set(got), {"dir", "error", "feed", "ceos", "unreadable", "drawers", "fleet", "jobs"})
         self.assertFalse({"counts", "plans"} & set(got["ceos"][0]), sorted(got["ceos"][0]))
         self.assertFalse({"dial", "last", "flight"} & set(got["ceos"][0]["desk"]), sorted(got["ceos"][0]["desk"]))
         self.assertEqual(set(got["ceos"][0]["orders"][0]),
@@ -230,8 +232,11 @@ class Model(TickCase):
                                     closed=(True, "Stopped", None)))
         # Of the five not resting, the four reached; their three plans pooled, 6 of 36 landed and 2 of 9 stages proven (22,
         # rounded down), and every question but the closed one's.
+        self.assertEqual(got["fleet"].pop("oldest"), max(one["age"] for one in got["ceos"] if one["reached"] and not one["resting"]))
         self.assertEqual(got["fleet"], dict(plans=3, landed=6, all=36, percent=16, proven=dict(passed=2, stages=9, percent=22),
-                                            work=0, asks=5, reached=4, of=5,
+                                            work=0, asks=5, top=0, reached=4, of=5, look="stopped", left=["far"],
+                                            unvouched=[dict(name=name, look=look) for name, look in (
+                                                ("halted", "stopped"), ("long", "stopped"), ("shop", "unchecked"))],
                                             finish=dict(at=None, ceo=None, day="", slips="", undated=3, done=False)))
 
     def test_the_estimate_is_the_orders_left_over_the_last_7_days_landed_and_none_under_2(self):
@@ -293,6 +298,10 @@ class Model(TickCase):
         worker = dict(role="worker", slug="004-queued", started=ago(12))
         # Each file is written just now, so its own age proves nothing. (last_tick, awake, the board's time, online):
         cases = [(ago(1), False, ago(0), True), (ago(1), gone, ago(0), True), (ago(15), False, ago(0), True),
+                 (ago(0), False, ago(0), True), (ago(-1), False, ago(0), True), (ago(-15), False, ago(0), True),
+                 (ago(-16), False, ago(0), False), (ago(-1440), False, ago(0), False),
+                 (ago(-1440), gone, ago(0), False), (ago(-1440), True, ago(0), True),
+                 (ago(-1440), True, ago(16), False),
                  (ago(16), False, ago(0), False), (ago(20), False, ago(0), False), (ago(20), True, ago(0), True),
                  (ago(28), True, ago(0), True), (gone, True, ago(0), True), ("soon", True, ago(0), True),
                  (ago(40), True, ago(15), True), (ago(40), True, ago(16), False), (ago(40), True, ago(20), False),

@@ -50,9 +50,9 @@ class Return(TickCase):
         ceo.wait_on(self.repo, "032-asked", {"order": "orders/032-asked.md", "title": "Asked", "bug": 7,
                                              "question": ceo.CANNOT, "choices": [{"pick": 1, "text": "drop"},
                                                                                  {"pick": 2, "text": "add detail"}]})
-        for n in range(33, 57):  # as many rows as wait in the kernel today, and more events than fit
+        for n in range(33, 57):  # as many rows as wait in the kernel today, and more events than fit: its CEOs' questions
             ceo.wait_on(self.repo, f"{n:03}-stopped", {"order": f"orders/{n:03}-stopped.md", "title": f"Stopped {n}",
-                                                       "question": "How should this stop proceed?", "decision": f"d{n}",
+                                                       "question": "Which way should this stop go?", "decision": f"d{n}",
                                                        "choices": ceo.DECIDE_CHOICES})
             ceo.event(self.repo, "waiting", f"{n:03}-stopped", f"Stopped {n}: how should this stop proceed?")
         ceo.event(self.repo, "waiting", "032-asked", "Asked: cannot reproduce: drop, or add detail.")
@@ -60,9 +60,10 @@ class Return(TickCase):
         screen = self.screen()
         self.assertLessEqual(len(screen), 40)
         self.assertEqual(screen[0], "# repo: needs you")
-        self.assertIn("- `orders/032-asked.md` Asked: Cannot reproduce: drop, or add detail? `python3 ceo.py answer "
-                      "032-asked <n> [--comment \"<detail>\"]` (1. drop; 2. add detail)", screen)
-        self.assertIn("- and 17 more", screen)
+        self.assertIn("- `orders/033-stopped.md` Stopped 33: Which way should this stop go? `python3 ceo.py answer "
+                      "033-stopped <choice> [--comment \"<text>\"]` (answer; cut)", screen)
+        self.assertNotIn("032-asked <n>", "\n".join(screen), "a bug's question is its CEO's, not the owner's")
+        self.assertIn("- and 16 more", screen)
         self.assertTrue(any(line.endswith("waiting 032-asked: Asked: cannot reproduce: drop, or add detail.")
                             for line in screen), screen)
         for path in (self.repo / ".ceo" / "waiting").glob("*.json"):

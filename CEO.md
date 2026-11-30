@@ -27,6 +27,7 @@ You build nothing and judge nothing yourself: every change is an order a worker 
 - Under a signed intent, never let the queue sit empty: when fewer orders run than STATUS.md's Free: line allows, file the next order now; when the plan is spent, draft the next wave and say so in one line.
 - Each intent the owner signs lives on main as `intents/<name>.md`, in its own lines, open until `intents/<name>.closed` lies beside it. An open intent with nothing run for 30 minutes wakes you to file its next order, then rings the owner.
 - Draw each intent's map once, in its own file, under `## Map`: a `### <title>` line per stage, in order, every stage up front; under a stage, `- plans/<file>.md` for each plan it takes, written yet or not, and `- <name>` for each department whose proof is not a merged order, each line with an optional ` — <sentence>`; under a plan not yet filed, one `  - <sentence>` line indented by two spaces per order it will need, which the status file lists as `not filed`. The status file marks each stage done, running or ahead; never mark one by hand.
+- File each plan in the commit that adds its `- plans/<file>.md` line under a stage of the intent it serves; never edit an intent's signed lines above `## Map`, since a changed outcome is a new intent for the owner to sign.
 - Under a signed intent, file the next stage's plan while the current one runs: its first orders name with `after` the orders of the current stage they wait for, so each starts by itself once those merge.
 
 ## The files

@@ -99,6 +99,13 @@ class Across(Quiet, TickCase):
         self.assertEqual(self.started(), [])  # 001 waits for 002 in one plan, though the other lists it free
         for name in ("one", "two"):
             self.assertIn(f"- `plans/{name}.md` {name}: the plan's after lines make a cycle", self.status())
+    def test_a_cycle_between_two_plans_sharing_all_orders_refuses_both(self):
+        self.file(**{path: order_text("test -f built") for path in (ONE, TWO)},
+                  **{"plans/one.md": plan("Stage one", ONE, f"{TWO} after 001"),
+                     "plans/two.md": plan("Stage two", TWO, f"{ONE} after 002")})
+        self.assertEqual(self.started(), [])
+        for name in ("one", "two"):
+            self.assertIn(f"- `plans/{name}.md` {name}: the plan's after lines make a cycle", self.status())
     def test_a_third_plan_listing_an_order_on_a_cycle_free_is_refused_and_never_starts_it(self):
         four = "orders/004-free.md"
         self.file(**{path: order_text("test -f built") for path in (ONE, TWO, THREE, four)},

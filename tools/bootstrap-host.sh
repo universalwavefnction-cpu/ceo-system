@@ -110,7 +110,7 @@ ORDER
     unload=$(python3 "$kernel/ceo.py" keep --remove | sed -n 's/.*stop it with: //p')
     sh -c "$unload" >/dev/null 2>&1 || true
     mkdir -p .ceo
-    rm -f .ceo/login.json  # the probes the kernel trusts ten minutes: a login just made is probed afresh
+    rm -f .ceo/login.json .ceo/answered.json  # trusted ten minutes: a login just made is probed afresh
     log=$project/.ceo/tick.log before=$(grep '^Health: ' STATUS.md 2>/dev/null || true)
     python3 "$kernel/ceo.py" tick --every 60 >>"$log" 2>&1 &
     tick=$! waited=0

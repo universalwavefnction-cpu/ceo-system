@@ -28,8 +28,8 @@ pass, clocks stalls), two unstarted passes make a Needs attention line, a bell. 
 else the folder; `STATUS.md` names the source. Work uses separate sessions and `.ceo/tick.log`; floors gate each start; a second
 tick refuses. `STATUS.md` records each pass: `Last tick: <time>`, `Health:` (login, retries today), `Free:` (disk, RAM), and `##
 Running now` (agents). `ceo.py keep` writes an unloaded tick agent with the last start's flags:
-`~/Library/LaunchAgents/ceo.<repo>.plist` or `systemd --user`'s `ceo-<repo>.service`; it prints the load command; `--remove`
-deletes it. After `stall_minutes` (45) idle, a latest round stalls unless at work,
+`~/Library/LaunchAgents/ceo.<repo>-<path-hash>.plist` or `systemd --user`'s `ceo-<repo>-<path-hash>.service`, keyed by the full
+path. It prints the load command; `--remove` deletes it. After `stall_minutes` (45) idle, a latest round stalls unless at work,
 waiting/finished: `.ceo/stalls/<slug>.json`, a `stalled` event and Needs attention line; `moving` clears it on progress (healed
 floors/API retries count). Merged, hand-landed or picked families finish; a latest cut finishes unless an earlier uncut review can
 merge. One CEO decides at a time; stdout becomes `DECISION.json` and `decisions.md` on main. Models start clean: claude(-auto) uses
@@ -37,7 +37,8 @@ merge. One CEO decides at a time; stdout becomes `DECISION.json` and `decisions.
 unless `keep_env` names them; agents inherit `PATH`, `CEO_HOME` and `keep`'s environment. API errors mean `retry` next pass, thrice
 daily, then `blocked`: the CLI's last result says `terminal_reason` `api_error`, or any exit in the first minute
 without an answer: a worker's commit or change (uncommitted work is `failed`, a stated limit), a reviewer's `REVIEW.json`. Login
-probes take one turn, trusted ten minutes: worker each pass, others before starting; failure holds only its program's starts.
+probes take one turn in one empty temp folder, trusted ten minutes: worker each pass, others before starting. A run's or review's
+answer as fresh stands in for its command's, except in a pass starting no agent. Only a probe clears a failure of its program.
 Before `run`/`review`, `ceo.toml` floors require `disk_floor_gb` (20 GB, repo volume), `ram_floor_gb` (4 GB), and `quota_floor_pct`
 (5% vendor quota, printed by `quota_cmd.<vendor>`; `claude` unless `vendor.<program>` says otherwise). Refusal creates nothing,
 prints floor and numbers, exits 2; next pass retries. `ceo.py sweep [--dry-run]` (lists on dry run) removes all unchanged for two
@@ -60,6 +61,7 @@ bars, waste and thumbs-down notes, grouped with three changes by `routines/week.
 `.ceo/events.jsonl`: work, login, stall, recovery, plus `cut` on `.cut`; `status`: rows/unreadable count; `--json`: rows
 (state/sentence), live agents without model names. `run`/`tick` register in
 `$CEO_HOME/projects.txt`; trailing CR in projects joins the next repo, and shell ears miss both.
+`ceo.py board`'s `jobs`: each host's `$CEO_HOME/jobs.json` and `tools/beat.py` heartbeats, judged when read (format: `jobs.py`).
 ## Another project
 `ceo.py init [<path>]` (default here; refuses existing `VISION.md`) commits `VISION.md`, `orders/README.md`, `ceo.toml` and `.ceo/`
 in `.gitignore`, registers the repo, prints next steps and warns of another agent system in `CLAUDE.md` or `AGENTS.md`.
@@ -67,18 +69,17 @@ in `.gitignore`, registers the repo, prints next steps and warns of another agen
 Malformed orders create nothing (one sentence, exit 2); valid ones get `.ceo/wt/<slug>`, branch `order/<slug>`, from last-seen
 `origin/main` (else `HEAD`); done-when must fail before the worker (the default, or `--worker`) reads the order on stdin, logging
 to `.ceo/runs/<slug>/worker.log`; 1800 s/phase or SIGTERM stops group/descendants (detached ones may survive). Failed checks
-(recovery too) rerun once below CPU-count one-minute load or after `recheck_wait` (300 s); `done_when_runs` keeps exits and
-last 40 output lines in the result or interrupted record; `result.json` says `done` (0; branch pushed, PR opened as
-`pr`), `failed` (1; both checks failed), or `blocked`/`retry` (2); interrupted run/review leave no result (exit 2, or 143 at once)
-for recovery: passing work becomes `done` (`recovered: true`), else all changes, untracked too, become `wip: cut off <time>` on
+(recovery too) rerun once below CPU-count one-minute load or after `recheck_wait` (300 s); `done_when_runs` keeps exits and last 40
+output lines in the result or interrupted record; `result.json` says `done` (0; branch pushed, PR opened as `pr`), `failed` (1;
+both checks failed), or `blocked`/`retry` (2); interrupted run/review leave no result (exit 2, or 143 at once) for recovery:
+passing work becomes `done` (`recovered: true`), else all changes, untracked too, become `wip: cut off <time>` on
 `order/<slug>-cut-<n>` (two if HEAD and branch diverge), before removal; the record goes to `.ceo/interrupted/<slug>-<time>/`, and
-the next run tells its worker, recording `resumed_from` as the newest kept branch. Limit: a cut during recovery's worktree
-removal can resume without a file kept on an older cut branch. An order with `## Mocks` or `## Spins` is refused: the owner's
-picks run on a pick-sheet page outside the kernel.
-`## Worker` (`orders/README.md`) overrides `--worker`, under its vendor's floors. In `ceo.toml`, `reviewers.<worker name>`
-overrides `--reviewer`, falling back to `reviewers.<vendor>`, then the worker. Same-vendor pairs are refused before starting (exit
-2) unless `same_vendor_review = true`. `result.json`/`started` name the `worker`. `ceo.toml`'s `worker` replaces
-`claude(-auto) -p`; Codex, Gemini, vendors: HARNESSES.md.
+the next run tells its worker, recording `resumed_from` as the newest kept branch. Limit: a cut during recovery's worktree removal
+can resume without a file kept on an older cut branch. An order with `## Mocks` or `## Spins` is refused: the owner's picks run on
+a pick-sheet page outside the kernel. `## Worker` (`orders/README.md`) overrides `--worker`, under its vendor's floors. In
+`ceo.toml`, `reviewers.<worker name>` overrides `--reviewer`, falling back to `reviewers.<vendor>`, then the worker. Same-vendor
+pairs are refused before starting (exit 2) unless `same_vendor_review = true`. `result.json`/`started` name the `worker`.
+`ceo.toml`'s `worker` replaces `claude(-auto) -p`; Codex, Gemini, vendors: HARNESSES.md.
 ## Review and door (usage-limit blocks retry after login recovery; other API blocks retry next day)
     python3 ceo.py review <order.md> [--reviewer "<cmd>"] [--timeout <s>]    python3 ceo.py door [--timeout <s>]
 A first run adding over 300 lines is refused unread (`adds <n> lines: split it`); tests, a `Cargo.lock`, Markdown, records and the

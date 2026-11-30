@@ -45,6 +45,9 @@ proof is no merged order. Each kind of line takes exactly this form, with an em 
 - <department> — <what proves its work>
 ```
 
+File each plan in the commit that adds its `- plans/<file>.md` line under a stage of the intent it serves. Never
+edit an intent's signed lines above `## Map`: a changed outcome is a new intent for the owner to sign.
+
 When the owner asks for visual mocks, one worker draws all variants on one pick-sheet page, outside any order.
 
 Speak to the owner in short, plain English. End each turn with what you need from them, or "nothing".

@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 # <xbar.title>Build</xbar.title>
 # <xbar.desc>How much of each CEO's signed plan has landed: the number the CEO app's desk shows.</xbar.desc>
-"""SwiftBar plugin: mock A, "Rings". The bar holds one ring of every reached CEO's signed plan pooled, with its share and
-the questions waiting; the dropdown holds a ring per CEO with a plan, then the quiet and resting CEOs.
+"""SwiftBar plugin: the Number wall's menu. The number leads: every reached CEO's signed plan pooled, after a chip wearing
+its look, with the questions waiting; the dropdown holds a row per CEO with a plan in order of trust, the ones the app
+vouches for above a line and the others below it with the reason, then those with no plan and those resting.
 
 It decides nothing: the desk's rulebook (app/ui/model.js) does, run by Node on the board folder as the app's feed.rs gives
 it, and this file draws the model it returns. The rulebook is `.model.mjs` beside this file, as tools/menubar.sh installs
-it, else ../ui/model.js in the kernel's tree; Node is the one on PATH, else Homebrew's. A quiet CEO's row says the
-desk's own word for it. Any failure prints a plain title instead of raising: a plugin that errors shows nothing at all.
+it, else ../ui/model.js in the kernel's tree; Node is the one on PATH, else Homebrew's. A CEO not reached,
+stopped, with its login spent or in a pass running says the desk's own word for it and why. Any failure prints a
+plain title instead of raising: a plugin that errors shows nothing at all.
 """
 import base64
 import io
 import json
-import math
 import os
 import re
 import shutil
@@ -24,18 +25,20 @@ from pathlib import Path
 # An action keeps a row enabled: AppKit greys out items that do nothing. Every row opens the app by its bundle id.
 OPEN = "bash=/usr/bin/open param1=-b param2=app.ceo.board terminal=false"
 HERE = Path(__file__).resolve().parent
-S, FINE = 2, 8  # the ring's image scale, and how much finer it is drawn before it is reduced
-RED, OFF = "\033[31m", "\033[0m"
-ROW = "font=Menlo size=13 ansi=true"
+S, FINE = 2, 8  # the chip's image scale, and how much finer it is drawn before it is reduced
+RED, AMBER, OFF = "\033[31m", "\033[33m", "\033[0m"
+ROW = "font=Menlo size=13 ansi=true trim=false"  # a row's share is padded on its left, so its spaces stay
 NO_PLAN = "No signed plan"
 # Node imports the rulebook, reads the feed on stdin and prints the model at the time it is given, in milliseconds.
 RUN = ("const {model} = await import(process.argv[1]); let text = ''; process.stdin.on('data', part => { text += part; })"
        ".on('end', () => process.stdout.write(JSON.stringify(model(JSON.parse(text), Number(process.argv[2])))));")
-# Mock A's tokens (menu-bar-mock.html), light unless SwiftBar says the bar is dark.
-TOKENS = {"Light": dict(peach=(244, 178, 122), rose=(217, 87, 127), magenta=(142, 68, 173), fog=(201, 196, 207),
-                        track=(18, 16, 20, round(.10 * 255)), quiet="#8f8898"),
-          "Dark": dict(peach=(248, 194, 145), rose=(224, 112, 154), magenta=(176, 106, 211), fog=(74, 68, 80),
-                       track=(255, 255, 255, round(.12 * 255)), quiet="#7d7686")}
+# The wall's tokens (app/ui/wall.css), light unless SwiftBar says the bar is dark.
+TOKENS = {"Light": dict(peach=(244, 178, 122), rose=(196, 90, 142), magenta=(142, 68, 173), ink2=(87, 81, 94),
+                        ink3=(143, 136, 152), coral=(229, 80, 57), late=(210, 154, 44), stale=(169, 163, 176), quiet="#8f8898"),
+          "Dark": dict(peach=(248, 194, 145), rose=(216, 115, 166), magenta=(176, 106, 211), ink2=(180, 173, 187),
+                       ink3=(125, 118, 134), coral=(240, 101, 77), late=(210, 154, 44), stale=(93, 87, 100), quiet="#7d7686")}
+DOUBT = {"ageing": f"{AMBER}ageing{OFF}", "disagree": "counts disagree", "unchecked": "not checked"}
+STILL = ("No answer", "Stopped", "Login spent", "Pass running")  # the standings a row spells out, with their why
 
 
 def board_dir():
@@ -109,62 +112,109 @@ def plain(text):
     return re.sub(r"[|\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", text)
 
 
-def quiet(one):
-    """A CEO the desk cannot vouch for, as rings.js `troubled` reads its standing: its row says the standing's word."""
-    return one["standing"]["colour"] in ("grey", "red") or one["standing"]["word"] == "Login spent"
-
-
-def ring(size, built, proven, tok, grey=False):
-    """Mock A's ring() as a PNG at S times: a track and the built arc at R, the proven arc at R - 3.2, from 12 o'clock."""
+def chip(look, tok):
+    """A 16-point chip wearing a number's look, as a PNG at S times: the sunset; grey over an amber bar; stripes; grey
+    (unchecked); red (stopped); yellow (spent); a dashed outline (lost)."""
     from PIL import Image, ImageDraw  # here alone, so the counting above runs where Pillow is missing
-    unit = S * FINE  # pixels per point while drawing
-    side, centre, big, small = size * unit, size / 2, size / 2 - 2, size / 2 - 5.2
+    unit, side = S * FINE, 16 * S * FINE  # pixels per point while drawing
     image = Image.new("RGBA", (side, side))
 
-    def stroke(radius, width, percent, paint):
-        """A round-capped arc of percent, clockwise from 12 o'clock; paint is an RGBA colour or an image under it."""
-        mask = Image.new("L", (side, side))
-        draw, half = ImageDraw.Draw(mask), width * unit / 2
-        box = [centre * unit - radius * unit - half, centre * unit - radius * unit - half,
-               centre * unit + radius * unit + half, centre * unit + radius * unit + half]
-        if percent >= 100:
-            draw.ellipse(box, outline=255, width=round(2 * half))
-        else:
-            draw.arc(box, -90, -90 + 3.6 * percent, fill=255, width=round(2 * half))
-            for degrees in (0, 3.6 * percent):  # PIL's arc ends square; the mock's caps are round
-                x = (centre + radius * math.sin(math.radians(degrees))) * unit
-                y = (centre - radius * math.cos(math.radians(degrees))) * unit
-                draw.ellipse((x - half, y - half, x + half, y + half), fill=255)
-        layer = paint.copy() if isinstance(paint, Image.Image) else Image.new("RGBA", (side, side), paint)
-        layer.putalpha(Image.composite(layer.getchannel("A"), mask, mask))
-        image.alpha_composite(layer)
+    def box(left, top, right, bottom):  # Pillow's far edges are inside the box
+        return [round(left * unit), round(top * unit), round(right * unit) - 1, round(bottom * unit) - 1]
 
-    stroke(big, 2.6, 100, tok["track"])
-    if built > 0:
-        stroke(big, 2.6, built, tok["fog"] + (255,) if grey else sunset(side, unit, centre, big, tok))
-    if proven > 0 and not grey:
-        stroke(small, 1.4, proven, tok["magenta"] + (255,))
+    def fill(paint, place, radius):
+        mask = Image.new("L", (side, side))
+        ImageDraw.Draw(mask).rounded_rectangle(box(*place), radius * unit, fill=255)
+        layer = paint if isinstance(paint, Image.Image) else Image.new("RGBA", (side, side), paint + (255,))
+        image.paste(layer, (0, 0), mask)
+
+    body = (2, 3, 14, 13)
+    if look == "fresh":
+        fill(sunset(side, 2 * unit, 14 * unit, tok), body, 2.5)
+    elif look == "ageing":
+        fill(tok["ink3"], (2, 2.5, 14, 10.5), 2.5)
+        fill(tok["late"], (2, 12, 14, 14), 1)
+    elif look == "disagree":
+        stripes = Image.new("RGBA", (side, side))
+        draw = ImageDraw.Draw(stripes)
+        for x in range(-side, side, 4 * unit):
+            draw.line((x, side, x + side, 0), fill=tok["ink2"] + (255,), width=round(1.6 * unit))
+        fill(stripes, body, 2.5)
+        ImageDraw.Draw(image).rounded_rectangle(box(*body), 2.5 * unit, outline=tok["ink2"] + (255,), width=round(.8 * unit))
+    elif look == "lost":
+        dashed(ImageDraw.Draw(image), unit, tok["stale"] + (255,))
+    else:
+        fill(tok[{"stopped": "coral", "spent": "late"}.get(look, "ink3")], body, 2.5)
     out = io.BytesIO()
-    image.resize((S * size, S * size), Image.BOX).save(out, "PNG", dpi=(72 * S, 72 * S))
+    image.resize((16 * S, 16 * S), Image.BOX).save(out, "PNG", dpi=(72 * S, 72 * S))
     return base64.b64encode(out.getvalue()).decode()
 
 
-def sunset(side, unit, centre, radius, tok):
-    """The mock's gradient over the arc's circle, (1, 0) to (0, 1): peach, rose at .55, magenta. It varies with y - x."""
-    from PIL import Image
-    def colour(t):
-        t = min(1, max(0, t))
-        low, high, t = (tok["peach"], tok["rose"], t / .55) if t < .55 else (tok["rose"], tok["magenta"], (t - .55) / .45)
-        return tuple(round(a + (b - a) * t) for a, b in zip(low, high)) + (255,)
-    # u and v are a pixel centre's place across the circle's box; t = ((1 - u) + v) / 2 = 1/2 + (y - x) / (4 radius)
-    table = {d: colour(.5 + d / unit / (4 * radius)) for d in range(1 - side, side)}
+def sunset(side, left, right, tok):
+    """The wall's gradient from left to right: peach, rose at .55, magenta."""
+    from PIL import Image, ImageDraw
     image = Image.new("RGBA", (side, side))
-    image.putdata([table[y - x] for y in range(side) for x in range(side)])
+    draw = ImageDraw.Draw(image)
+    for x in range(side):
+        t = min(1, max(0, (x - left) / (right - left)))
+        low, high, t = (tok["peach"], tok["rose"], t / .55) if t < .55 else (tok["rose"], tok["magenta"], (t - .55) / .45)
+        draw.line((x, 0, x, side), fill=tuple(round(a + (b - a) * t) for a, b in zip(low, high)) + (255,))
     return image
 
 
-def owed_text(count):
-    return f"{RED}{count}{OFF} " if count else ""
+def dashed(draw, unit, colour):
+    """The hollow chip: a rounded outline 1.2 points wide, in eight dashes, its middle open."""
+    left, top, right, bottom, radius, width = (round(one * unit) for one in (2, 3, 14, 13, 2.5, 1.2))
+    for start in (180, 270, 0, 90):  # a dash around each corner
+        x, y = (left if start in (90, 180) else right - 2 * radius), (top if start in (180, 270) else bottom - 2 * radius)
+        draw.arc((x, y, x + 2 * radius - 1, y + 2 * radius - 1), start, start + 90, fill=colour, width=width)
+    across, down, long, tall = (left + right) / 2, (top + bottom) / 2, 1.7 * unit, 1.1 * unit
+    for y in (top, bottom - width):  # and one in the middle of each side
+        draw.rectangle((across - long, y, across + long, y + width - 1), fill=colour)
+    for x in (left, right - width):
+        draw.rectangle((x, down - tall, x + width - 1, down + tall), fill=colour)
+
+
+def age(ms):
+    """How old a reading is, as a row says it: 4m, 5h, 3d; a CEO that never answered has none."""
+    if ms is None:
+        return "–"
+    minutes = max(1, round(ms / 60000))
+    return f"{minutes}m" if minutes < 60 else f"{minutes // 60}h" if minutes < 48 * 60 else f"{minutes // (24 * 60)}d"
+
+
+def need(owed):
+    return f"{owed} need{'s' * (owed == 1)} you"
+
+
+def still(one):
+    """The word and why of a standing in STILL, as the desk says them, or None."""
+    word = one["standing"]["word"]
+    said = f"{word.lower()} · {plain(one['standing']['why'])}"
+    return (f"{RED}{said}{OFF}" if word == "Stopped" else said) if word in STILL else None
+
+
+def row(one, width, tok):
+    """The row of a CEO with a plan: its chip, share, name, age and orders on top, then what needs him and the reason."""
+    owed, old = one["desk"]["owed"], f"{age(one['age']):>4}"
+    said = [f"{RED}{need(owed)}{OFF}" if owed else None, DOUBT.get(one["look"]), still(one)]
+    tail = " · ".join(part for part in said if part)
+    old = f"{AMBER}{old}{OFF}" if one["fresh"] == "ageing" else old
+    text = f"{share(one['map']['percent']):>4}  {plain(one['name']):<{width + 2}}{old}{'+' + str(len(one['top'])):>6}"
+    grey = f" color={tok['quiet']}" if one["look"] == "lost" else ""
+    return f"{text}{'   ' + tail if tail else ''} | image={chip(one['look'], tok)}{grey} {ROW} {OPEN}"
+
+
+def foot(m, unreadable):
+    """When the board was read and recounted, or whose counts disagree; how many were reached; what cannot be read."""
+    fleet, reached = m["fleet"], [one for one in m["ceos"] if one["reached"] and not one["resting"]]
+    hour = lambda word, at: time.strftime(f"{word} %H:%M", time.localtime(at / 1000))
+    off = [plain(one["name"]) for one in reached if one["check"]["state"] == "disagree"]
+    agreed = [one["check"]["at"] for one in reached if one["check"]["state"] == "agree"]
+    note = [hour("Read", m["feed"]["at"]) if m["feed"]["at"] else "Never read",
+            f"the counts disagree: {', '.join(off)}" if off else hour("checked", min(agreed)) if agreed else "not checked",
+            f"{fleet['reached']} of {fleet['of']} reached"]
+    return " · ".join(note + ([f"unreadable: {', '.join(unreadable)}"] if unreadable else []))
 
 
 def main():
@@ -176,40 +226,40 @@ def main():
         print("---")
         print(plain(m["error"]) if m["error"] else "no status file readable" + (f" ({', '.join(unreadable)})" if unreadable else ""))
         return
-    owed, title = fleet["asks"], NO_PLAN if not fleet["plans"] else share(fleet["percent"])
-    image = ring(16, fleet["percent"] or 0, fleet["proven"]["percent"] or 0, tok)
-    print(f"{title}{f' · {owed}' if owed else ''} | image={image}")
+    owed, look = fleet["asks"], fleet["look"]
+    title = share(fleet["percent"]) + ("≠" if look == "disagree" else "") if fleet["plans"] else NO_PLAN
+    print(f"{title}{f' · {need(owed)}' if owed else ''}{f' | image={chip(look, tok)}' if look else ''}")
     print("---")
-    head = NO_PLAN if not fleet["plans"] else f"{fleet['plans']} plan{'s' * (fleet['plans'] != 1)} · {title} landed"
-    finish = fleet["finish"]["day"]  # always an estimate, as model.js makes it
-    done = fleet["finish"].get("done")  # every reached plan's orders landed
-    head += f" · finish ~{finish}" if finish else " · All landed" if done else " · no estimate yet" if fleet["plans"] else ""
-    print(f"{head}{f' · {RED}{owed} need you{OFF}' if owed else ''} | font=Menlo-Bold size=13 ansi=true {OPEN}")
-    print("---")
-    rows = []
-    for one in (one for one in ceos if one["map"] and not one["resting"]):
-        said = f" {one['standing']['word'].lower()}" if quiet(one) else ""
-        rows.append((plain(one["name"] + said), owed_text(one["desk"]["owed"]), share(one["map"]["percent"]),
-                     ring(18, one["map"]["percent"] or 0, one["map"]["proven"]["percent"], tok, grey=not one["reached"]),
-                     "" if one["reached"] else f" color={tok['quiet']}"))
-    width = max((len(left) + len(re.sub(r"\033\[[0-9;]*m", "", owed)) + len(pct) + 1 for left, owed, pct, *_ in rows),
-                default=0)
-    for left, owed_part, pct, image, grey in rows:
-        pad = width - len(left) - len(re.sub(r"\033\[[0-9;]*m", "", owed_part)) - len(pct)
-        print(f"{left}{' ' * pad}{owed_part}{pct} | image={image}{grey} {ROW} {OPEN}")
-    lines = [f"{plain(one['name'])} · no signed plan" for one in ceos if one["map"] is None and not one["resting"]]
+    print(f"{title}{' of the plan' if fleet['plans'] else ''} · +{fleet['top']} on top | font=Menlo-Bold size=13 {OPEN}")
+    planned = [one for one in ceos if one["map"] and not one["resting"]]
+    doubted = [one["name"] for one in fleet["unvouched"]]
+    sure = [one for one in planned if one["reached"] and one["name"] not in doubted]
+    unsure = [one for one in planned if one not in sure]
+    width = max((len(plain(one["name"])) for one in planned), default=0)
+    if sure or not unsure:  # with nobody vouched for, the heading takes the divider's place: no line to divide
+        print("---")
+    for one in sure:
+        print(row(one, width, tok))
+    if unsure:
+        if sure:
+            print("---")
+        print(f"Not double-checked | size=12 color={tok['quiet']} {OPEN}")
+        for one in unsure:
+            print(row(one, width, tok))
+    lines = []
+    for one in (one for one in ceos if one["map"] is None and not one["resting"]):
+        top = len(one["top"])
+        said = [plain(one["name"]), "no signed plan", age(one["age"]), f"{top} order{'s' * (top != 1)}", still(one)]
+        lines.append(" · ".join(part for part in said if part))
     resting = [plain(one["name"]) for one in ceos if one["resting"]]
     lines += [f"Resting: {', '.join(resting)}"] if resting else []
     if lines:
         print("---")
         for text in lines:
-            print(f"{text} | size=12 color={tok['quiet']} {OPEN}")
+            print(f"{text} | size=12 ansi=true color={tok['quiet']} {OPEN}")
     print("---")
     print(f"Open the desk… | {OPEN}")
-    note = [time.strftime("Last updated %H:%M", time.localtime(m["feed"]["at"] / 1000)) if m["feed"]["at"] else "Never updated",
-            f"{fleet['reached']} of {fleet['of']} reached"]
-    note += [f"unreadable: {', '.join(unreadable)}"] if unreadable else []
-    print(f"{' · '.join(note)} | size=11 color={tok['quiet']}")
+    print(f"{foot(m, unreadable)} | size=11 color={tok['quiet']}")
 
 
 if __name__ == "__main__":

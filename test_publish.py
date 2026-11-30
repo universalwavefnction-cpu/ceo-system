@@ -200,7 +200,7 @@ class Allowlist(unittest.TestCase):
             self.assertTrue((ROOT / path).is_file(), path)
             self.assertFalse(path.split("/")[0] in ("bugs", "plans", "results"), path)
             self.assertTrue(not path.startswith("orders/") or path == "orders/README.md", path)
-            self.assertFalse(path.startswith("routines/night-") or path.endswith(".png"), path)
+            self.assertFalse(path.startswith("routines/night-") or path.endswith(".png") and Path(path).parent != Path("docs"), path)
             self.assertNotIn(path, ("IDEAS.md", "VISION.md", "GUIDE.md", "decisions.md"))
 
     def test_every_top_level_test_is_listed_or_named_private(self):

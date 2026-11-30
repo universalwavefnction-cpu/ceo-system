@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -127,10 +128,11 @@ class BugCase(DoorCase):
         return subprocess.run(["bash", f"bugs/{n}/repro.sh"], cwd=copy, env=self.env).returncode
 
     def asked(self, slug="001-bug-1-reproduce"):
-        """Tick with a worker that cannot reproduce the bug until the owner is asked about it."""
-        self.tick_while(lambda: self.row(slug).get("state") == "waiting", "the owner was asked",
-                        "--worker", self.model("bug", "cannot"), *self.work)
-        return self.row(slug)
+        """Tick with a worker that cannot reproduce the bug until its CEO is asked about it: its waiting row."""
+        waiting = self.repo / ".ceo" / "waiting" / f"{slug}.json"
+        self.tick_while(waiting.exists, "its CEO was asked", "--worker", self.model("bug", "cannot"), *self.work)
+        self.assertNotEqual(self.row(slug).get("state"), "waiting", "a bug's question waits for the owner")
+        return json.loads(waiting.read_text())
 
 
 class Door(BugCase):
@@ -239,7 +241,7 @@ class Door(BugCase):
         self.assertEqual(len(heads), 4)
         self.assertIn("bug 1 is open", self.bug(words).stdout, "the words closed the bug")
 
-    def test_a_bug_that_cannot_be_reproduced_waits_for_the_owners_word_and_gets_no_fix(self):
+    def test_a_bug_that_cannot_be_reproduced_waits_for_its_ceos_word_and_gets_no_fix(self):
         self.bug(REPORT)
         row = self.asked()
         self.assertEqual((row["question"], row["choices"]), ("Cannot reproduce: drop, or add detail?", [
@@ -247,7 +249,7 @@ class Door(BugCase):
         self.assertEqual(row["detail"], "tried: Tried carts of one item and of two: both right")
         self.assertEqual(self.read("001-bug-1-reproduce")["state"], "failed")
         status = (self.repo / "STATUS.md").read_text().splitlines()
-        self.assertEqual(status[status.index("## Waiting for your word") + 1:][:3], [
+        self.assertEqual(status[status.index("## For the CEO to answer") + 1:][:3], [
             "- `orders/001-bug-1-reproduce.md` Bug 1: a script that fails on main for the reported reason: "
             "Cannot reproduce: drop, or add detail? `python3 ceo.py answer 001-bug-1-reproduce <n> "
             '[--comment "<detail>"]`', "  - 1. drop", "  - 2. add detail"])
@@ -259,11 +261,11 @@ class Door(BugCase):
         self.assertEqual([one for one in self.files() if one.startswith("orders/")], ["orders/001-bug-1-reproduce.md"])
         self.assertEqual(self.ceo("answer", "001-bug-1-reproduce", "1").returncode, 0)
         self.tick()
-        self.assertRegex(self.shown("bugs/1.md"), r"\n## Closed\n\n\S+ \S+: dropped on the owner's word\.\n$")
+        self.assertRegex(self.shown("bugs/1.md"), r"\n## Closed\n\n\S+ \S+: dropped on its CEO's word\.\n$")
         row = self.row("001-bug-1-reproduce")
-        self.assertEqual((row["state"], row["detail"]), ("finished", "dropped on your word"))
+        self.assertEqual((row["state"], row["detail"]), ("finished", "dropped on its CEO's word"))
         self.assertFalse((self.repo / ".ceo" / "waiting" / "001-bug-1-reproduce.json").exists())
-        self.assertEqual(self.subjects()[0], "Bug 1: closed, dropped on the owner's word")
+        self.assertEqual(self.subjects()[0], "Bug 1: closed, dropped on its CEO's word")
         self.assertIn("ceo: bug 2 is filed", self.bug(REPORT).stdout)  # dropped, it is closed
 
     def test_a_reproduce_order_cut_by_the_owner_asks_nothing_though_it_failed_and_closes_its_bug(self):
@@ -308,7 +310,7 @@ class Door(BugCase):
         self.assertEqual(sent.returncode, 0, sent.stderr)
         self.tick()
         report = self.shown("bugs/1.md")
-        self.assertIn(", from the owner, as detail\n\n    Only with two items or more.\n\nAttached, what was "
+        self.assertIn(", from its CEO, as detail\n\n    Only with two items or more.\n\nAttached, what was "
                       "tried before, cannot-reproduce.md:\n\n    Tried carts of one item and of two: both "
                       "right.\n", report)
         self.assertNotIn("## Closed", report)
@@ -318,6 +320,96 @@ class Door(BugCase):
         # The new attempt, filed, runs, reproduces it, and the fix follows as before.
         self.tick_while(lambda: "orders/003-bug-1-fix.md" in self.files(), "the fix was filed",
                         "--worker", self.model("bug"), *self.work, timeout=300)
+
+
+class Closed(TickCase):
+    def test_legacy_swept_reproductions_do_not_stall_or_dispatch(self):
+        import board
+        import ceo
+        import ceo_decisions
+        import ceo_status
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        dropped, failed, merged = "001-bug-1-reproduce", "002-control", "003-merged"
+        for slug in (dropped, failed, merged):
+            self.commit_order(f"{slug}.md")
+        state = self.repo / ".ceo"
+        (state / "swept").mkdir(parents=True)
+        # Before closure reasons were retained, these were the complete sweep records.
+        ceo.write_json(state / "swept" / dropped, {"merged": None})
+        ceo.write_json(state / "swept" / merged, {"merged": self.git("rev-parse", "HEAD")})
+        result = self.run_dir(failed) / "result.json"
+        result.parent.mkdir(parents=True)
+        ceo.write_json(result, dict(order=f"orders/{failed}.md", state="failed", reason="Could not reproduce"))
+        self.assertNotIn("started the run", self.tick("--worker", self.model("build")))
+        (state / "ready").mkdir(exist_ok=True)
+        for slug in (dropped, failed, merged):
+            ceo.write_json(state / "ready" / f"{slug}.json", {"since": ceo.now(), "reason": ""})
+        with patch.object(ceo_status.time, "time", return_value=time.time() + 46 * 60):
+            ceo.watch_stalls(self.repo)
+        with (self.repo / "ceo.toml").open("a") as conf:
+            conf.write('ceo = "true"\n')
+        started, popen = [], subprocess.Popen
+
+        def observe(command, *args, **kwargs):
+            if command[:3] == [sys.executable, str(ceo.KERNEL), "decide"]:
+                started.append(ceo.read_json(state / "decisions" / command[3] / "stall.json")["slug"])
+                return SimpleNamespace(poll=lambda: 0)
+            return popen(command, *args, **kwargs)
+
+        with patch.object(ceo_decisions.subprocess, "Popen", side_effect=observe):
+            ceo_decisions.dispatch(self.repo, 30, {})
+        self.assertEqual(started, [failed], "a swept order dispatched its CEO again")
+        self.assertEqual([p.stem for p in (state / "stalls").glob("*.json")], [failed])
+        self.assertNotIn(f"`{dropped}` held since ", (self.repo / "STATUS.md").read_text())
+        self.assertEqual([row["number"] for row in board.status_file(self.repo, "scratch")["on_top"]], ["002"])
+        for source in (None, "HEAD"):
+            orders = ceo.order_snapshot(self.repo, source)
+            families = ceo.order_families(orders)
+            self.assertTrue(families[f"orders/{dropped}.md"]["finished"])
+            self.assertFalse(families[f"orders/{dropped}.md"]["complete"])
+            self.assertTrue(families[f"orders/{merged}.md"]["complete"])
+            self.assertFalse(orders[f"orders/{merged}.md"]["cut"])
+            self.assertFalse(families[f"orders/{failed}.md"]["finished"])
+
+    def test_a_closed_reproduction_stays_finished_before_and_after_cleanup(self):
+        import board
+        import ceo
+
+        slug = "001-bug-1-reproduce"
+        self.commit_order(f"{slug}.md")
+        result = self.run_dir(slug) / "result.json"
+        result.parent.mkdir(parents=True)
+        ceo.write_json(result, dict(order=f"orders/{slug}.md", state="failed", reason="Could not reproduce"))
+        at = time.time() + 46 * 60
+        ready = {slug: at - 46 * 60}
+        ceo.record_stalls(self.repo, ceo.stall_snapshot(self.repo, ready), at)
+        stall = self.repo / ".ceo/stalls" / f"{slug}.json"
+        self.assertTrue(stall.exists(), "an ordinary failure must still stall")
+        self.assertEqual([row["number"] for row in board.status_file(self.repo, "scratch")["on_top"]], ["001"])
+        closed = "dropped on its CEO's word"
+        ceo.note(self.repo, slug, closed=closed)
+        for cleaned in (False, True):
+            with self.subTest(cleaned=cleaned):
+                if cleaned:
+                    old = time.time() - 3 * 86400
+                    for path in (result, result.parent):
+                        os.utime(path, (old, old))
+                    done = self.ceo("sweep")
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertFalse(result.exists(), done.stdout)
+                snapshot = ceo.stall_snapshot(self.repo, ready)
+                self.assertFalse(ceo.stalled(snapshot[slug], at), "a closed reproduction became held again")
+                ceo.record_stalls(self.repo, snapshot, at)
+                self.assertFalse(stall.exists())
+                self.assertNotIn(f"`{slug}` held since ", (self.repo / "STATUS.md").read_text())
+                self.assertEqual(board.status_file(self.repo, "scratch")["on_top"], [])
+                self.assertFalse(ceo.order_active(self.repo, slug))
+                stored = self.repo / ".ceo/swept" / slug if cleaned else result
+                self.assertEqual(ceo.read_json(stored)["closed"], closed)
+                if not cleaned:
+                    self.assertEqual(ceo.read_json(result)["state"], "failed")
 
 
 class Rounds(TickCase):
