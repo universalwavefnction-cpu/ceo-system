@@ -12,9 +12,12 @@ failed when the kernel replayed it on that head:
 
 Do this, in order:
 1. Run `git merge --no-edit <head>`. It is that run's branch head in this repository.
-2. Fix every finding above, so that its command exits 0 from the root of a clean checkout, and keep the outcome of
-   `<order>` whole: skip, remove or weaken no test, and change nothing only to make a command pass.
-3. Commit with explicit paths, and end with `git status --porcelain` printing nothing.
+2. Fix every finding above at the rule it breaks, not only in the case its command tries, so that its command exits 0
+   from the root of a clean checkout, and keep the outcome of `<order>` whole: skip, remove or weaken no test, and
+   change nothing only to make a command pass.
+3. For each finding, write a second test of the same family as its command, another case that its rule covers: add it
+   to the project's tests and make it pass.
+4. Commit with explicit paths, and end with `git status --porcelain` printing nothing.
 
 The work itself is `<order>`'s, which that run followed: read it for what the work is. Reviewer: the review before
 this one read the work at <head> as `<order>` asks; check that each finding above is fixed and that what this round

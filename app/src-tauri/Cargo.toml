@@ -1,6 +1,6 @@
 [package]
 name = "ceo-app"
-version = "0.1.0"
+version = "0.1.1"
 description = "Which CEOs are online, which are working, and each order's build, read from the board's status files"
 license = "MIT"
 edition = "2021"

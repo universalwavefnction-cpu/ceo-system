@@ -84,7 +84,7 @@ pairs are refused before starting (exit 2) unless `same_vendor_review = true`. `
     python3 ceo.py review <order.md> [--reviewer "<cmd>"] [--timeout <s>]    python3 ceo.py door [--timeout <s>]
 A first run adding over 300 lines is refused unread (`adds <n> lines: split it`); tests, a `Cargo.lock`, Markdown, records and the
 machine-made data `ceo.toml` names, `[review]` `uncounted = ["data/lists/*.json"]` (`*` in one folder, `**` across), do not count.
-Fresh reviewer (default worker): order/finished commit in its own clone; `REVIEW.json`: summary, findings (claim, shell command
+Fresh reviewer (default worker): order/finished commit in own clone; `REVIEW.json`: summary, findings (claim, rule, shell command
 nonzero while true), counted only on clean-clone failure within Goal/Done when; other faults are summary ideas. `review.json`:
 `survives` if none counts, else `fails`; `blocked` if no readable answer or replay times out. `posted`: PR verdict: approve,
 request changes or comment. One door/repo merges oldest `survives` first, serially; `fails` and `blocked` never merge. Server PR:

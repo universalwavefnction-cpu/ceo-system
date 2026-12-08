@@ -339,7 +339,7 @@ def fixing(repo, found, review, row):
         counting = [one for one in review.get("findings", ()) if one.get("counts")]
         fills = {"title": re.sub(r": round [0-9]+, its review's findings fixed$", "", title), "number": number,
                  "round": str(next_), "order": order, "head": found["head"], "door": review.get("door", ""),
-                 "findings": "\n".join(f"- {' '.join(one['claim'].split())}: `{one['command']}`" for one in counting),
+                 "findings": "\n".join(map(fix_item, counting)),
                  "worker": f"\n## Worker\n{worker}\n" if worker else "", "block": block.rstrip("\n"),
                  "checks": "\n".join(f"bash -c {shlex.quote(one['command'])} || {{ echo \"finding {i} of the review still "
                                      "holds\"; exit 1; }" for i, one in enumerate(counting, 1))}  # as replayed: set -e keeps its force

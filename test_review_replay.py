@@ -43,11 +43,11 @@ class Replay(unittest.TestCase):
         return subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True,
                               check=True, timeout=30).stdout.strip()
 
-    def judge(self, *commands, timeout=15):
+    def judge(self, *commands, timeout=15, **more):
         copy = self.root / 'copy with "quotes"'
         copy.mkdir()
         (copy / "REVIEW.json").write_text(json.dumps(dict(summary="Checked", findings=[
-            dict(claim="Check replay", command=command) for command in commands])))
+            dict(claim="Check replay", command=command, **more) for command in commands])))
         record = dict(commit=self.head, verdict="blocked", findings=[], survivors=[])
         with tempfile.TemporaryFile() as log, tempfile.TemporaryFile() as lock:
             why = review.judge(record, self.repo, copy, log, lock.fileno(), timeout)
@@ -57,6 +57,14 @@ class Replay(unittest.TestCase):
         self.assertFalse(copy.with_name(copy.name + ".replay").exists())
         self.assertEqual(record["survivors"], [])
         return why, record, output
+
+    def test_a_findings_rule_reaches_its_fix_round_and_a_finding_without_one_still_counts(self):
+        stated = "\n  The rule it breaks:\n  Every file must be there."
+        for rule, lines in (("Every  file\nmust be there.", stated), ("  ", ""), (7, ""), (None, "")):
+            with self.subTest(rule=rule):
+                why, record, _ = self.judge("false", rule=rule)
+                self.assertEqual((why, record["findings"][0]["counts"]), ("", True))
+                self.assertEqual(review.fix_item(record["findings"][0]), "- Check replay: `false`" + lines)
 
     def test_outside_files_links_and_inherited_environment_are_unavailable(self):
         startup = self.home / "startup"

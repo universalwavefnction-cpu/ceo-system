@@ -14,7 +14,7 @@ goes into the summary as an idea, never into findings.
 Run the tests the work touches and its done-when; the door runs the whole suite once, on the joined commit.
 Check the work against the order, then write your answer as one JSON object to the file {answer} here:
 {{"summary": "what you checked and what you found",
- "findings": [{{"claim": "one sentence", "command": "one shell command"}}]}}
+ "findings": [{{"claim": "one sentence", "command": "one shell command", "rule": "one sentence: what must hold in every such case"}}]}}
 Each finding is a claim plus one shell command that exits non-zero while the claim is true.
 The kernel replays every command with bash from the root of a fresh clean checkout of commit {commit}
 in another directory, where nothing you made here exists: each command must stand on its own, and no
@@ -206,6 +206,7 @@ def judge(review, repo, copy, log, lock, timeout):
         unstarted = code in (126, 127)  # the shell could not run it: no command to judge, so no finding counts
         review["findings"].append({"claim": finding["claim"], "command": finding["command"],
                                    "exit": code, "counts": code not in (0, None) and not unstarted})
+        if isinstance(rule := finding.get("rule"), str): review["findings"][-1]["rule"] = rule  # none stated still counts
         if unstarted:
             return f"{NO_REPLAY}a replayed command exited {code}, which the shell gives a command it could not start"
     counts = any(finding["counts"] for finding in review["findings"])
@@ -213,6 +214,10 @@ def judge(review, repo, copy, log, lock, timeout):
         return f"a replayed command ran past the {timeout}s wall clock and no finding counts"
     review["verdict"] = "fails" if counts else "survives"
     return ""
+def fix_item(one):
+    """A counting finding as its fix round lists it, then on lines of its own the rule it breaks, where one is stated."""
+    claim, rule = (" ".join(one.get(key, "").split()) for key in ("claim", "rule"))
+    return f"- {claim}: `{one['command']}`" + f"\n  The rule it breaks:\n  {rule}" * bool(rule)
 def redacted(text):
     """Keep current kernel credentials and recognizable GitHub/bot tokens out of published evidence."""
     for name in KERNEL_CREDENTIALS:
