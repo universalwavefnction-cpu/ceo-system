@@ -245,6 +245,28 @@ sys.stdin.read()
         self.assertEqual(len(self.spawned[-1][1]["pass_fds"]), 2)
         self.assertEqual(self.shares(), [1])
 
+    def test_a_share_freed_after_a_review_was_refused_goes_to_that_review_not_a_new_build(self):
+        self.commit_order("002-next.md")
+        run_dir = self.repo / ".ceo" / "runs" / "001-one"
+        run_dir.mkdir(parents=True)
+        ceo.write_json(run_dir / "result.json", {"state": "done", "order": "orders/001-one.md"})
+        self.budget(0)
+
+        def tick():
+            with contextlib.redirect_stdout(io.StringIO()):
+                ceo.tick_pass(self.repo, self.args, {})
+            return [(cmd[2], Path(cmd[3]).stem) for cmd, _ in self.spawned]
+
+        with kernel_patch("night_due") as night:
+            with kernel_patch("seed_lessons", side_effect=lambda *_: self.budget(1)):  # between reviews and builds
+                self.assertEqual(tick(), [])
+            night.assert_not_called()
+            reason = ceo.read_json(self.repo / ".ceo" / "ready" / "002-next.json")["reason"]
+            self.assertTrue(ceo.FLOOR.match(reason), reason)  # it waits for room: no CEO is sent
+            self.assertTrue(reason.endswith("that review goes before a new build"), reason)
+            self.assertEqual(tick(), [("review", "001-one")])
+            night.assert_called_once()
+
 
 class WorkerReservation(TickCase):
     def check_controller_crash(self, ticked):

@@ -2,8 +2,8 @@
 # <xbar.title>Build</xbar.title>
 # <xbar.desc>How much of each CEO's signed plan has landed: the number the CEO app's desk shows.</xbar.desc>
 """SwiftBar plugin: the Number wall's menu. The number leads: every reached CEO's signed plan pooled, after a chip wearing
-its look, with the questions waiting; the dropdown holds a row per CEO with a plan in order of trust, the ones the app
-vouches for above a line and the others below it with the reason, then those with no plan and those resting.
+its look, with the questions waiting; the dropdown is one picture, the wall small (panel.py draws it): the pooled number,
+a tile per CEO with a plan in order of trust, a pill per CEO with none and one for those resting, and the foot.
 
 It decides nothing: the desk's rulebook (app/ui/model.js) does, run by Node on the board folder as the app's feed.rs gives
 it, and this file draws the model it returns. The rulebook is `.model.mjs` beside this file, as tools/menubar.sh installs
@@ -12,6 +12,7 @@ stopped, with its login spent or in a pass running says the desk's own word for 
 plain title instead of raising: a plugin that errors shows nothing at all.
 """
 import base64
+import importlib.util
 import io
 import json
 import os
@@ -21,23 +22,26 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+sys.dont_write_bytecode = True  # SwiftBar would run a stray __pycache__ in its folder as a plugin
 
 # An action keeps a row enabled: AppKit greys out items that do nothing. Every row opens the app by its bundle id.
 OPEN = "bash=/usr/bin/open param1=-b param2=app.ceo.board terminal=false"
 HERE = Path(__file__).resolve().parent
 S, FINE = 2, 8  # the chip's image scale, and how much finer it is drawn before it is reduced
-RED, AMBER, OFF = "\033[31m", "\033[33m", "\033[0m"
-ROW = "font=Menlo size=13 ansi=true trim=false"  # a row's share is padded on its left, so its spaces stay
 NO_PLAN = "No signed plan"
 # Node imports the rulebook, reads the feed on stdin and prints the model at the time it is given, in milliseconds.
 RUN = ("const {model} = await import(process.argv[1]); let text = ''; process.stdin.on('data', part => { text += part; })"
        ".on('end', () => process.stdout.write(JSON.stringify(model(JSON.parse(text), Number(process.argv[2])))));")
-# The wall's tokens (app/ui/wall.css), light unless SwiftBar says the bar is dark.
-TOKENS = {"Light": dict(peach=(244, 178, 122), rose=(196, 90, 142), magenta=(142, 68, 173), ink2=(87, 81, 94),
-                        ink3=(143, 136, 152), coral=(229, 80, 57), late=(210, 154, 44), stale=(169, 163, 176), quiet="#8f8898"),
-          "Dark": dict(peach=(248, 194, 145), rose=(216, 115, 166), magenta=(176, 106, 211), ink2=(180, 173, 187),
-                       ink3=(125, 118, 134), coral=(240, 101, 77), late=(210, 154, 44), stale=(93, 87, 100), quiet="#7d7686")}
-DOUBT = {"ageing": f"{AMBER}ageing{OFF}", "disagree": "counts disagree", "unchecked": "not checked"}
+# The wall's tokens (app/ui/wall.css), light unless SwiftBar says the bar is dark; line2 over the ground; shadows as CSS's.
+TOKENS = {"Light": dict(bg=(245, 244, 247), surface=(255, 255, 255), ink=(18, 16, 20), ink2=(87, 81, 94), ink3=(143, 136, 152),
+                        line2=(213, 212, 215), peach=(244, 178, 122), rose=(196, 90, 142), magenta=(142, 68, 173),
+                        coral=(229, 80, 57), late=(210, 154, 44), live=(52, 163, 90), stale=(169, 163, 176),
+                        shadow=((0, 1, 1, 0, (18, 16, 20, .04)), (0, 6, 18, -8, (18, 16, 20, .18)))),
+          "Dark": dict(bg=(14, 12, 17), surface=(25, 22, 29), ink=(244, 241, 246), ink2=(180, 173, 187), ink3=(125, 118, 134),
+                       line2=(45, 44, 48), peach=(248, 194, 145), rose=(216, 115, 166), magenta=(176, 106, 211),
+                       coral=(240, 101, 77), late=(210, 154, 44), live=(52, 163, 90), stale=(93, 87, 100),
+                       shadow=((0, 12, 32, -14, (0, 0, 0, .6)),), lit=(34, 31, 38))}  # lit: inset .04 white
+DOUBT = {"ageing": "ageing", "disagree": "counts disagree", "unchecked": "not checked"}
 STILL = ("No answer", "Stopped", "Login spent", "Pass running")  # the standings a row spells out, with their why
 
 
@@ -83,6 +87,15 @@ def rulebook():
     """The rulebook beside this file, as tools/menubar.sh installs it, else the kernel tree's own."""
     beside = HERE / ".model.mjs"
     return beside if beside.is_file() else HERE.parent / "ui" / "model.js"
+
+
+def picture(said, tok):
+    """The panel as `.panel.py` beside this file (tools/menubar.sh), else the tree's panel.py, draws it: PNG, height."""
+    path = HERE / ".panel.py" if (HERE / ".panel.py").is_file() else HERE / "panel.py"
+    spec = importlib.util.spec_from_file_location("panel", path)
+    drawing = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(drawing)
+    return drawing.draw(said, tok)
 
 
 def node():
@@ -190,19 +203,41 @@ def need(owed):
 def still(one):
     """The word and why of a standing in STILL, as the desk says them, or None."""
     word = one["standing"]["word"]
-    said = f"{word.lower()} · {plain(one['standing']['why'])}"
-    return (f"{RED}{said}{OFF}" if word == "Stopped" else said) if word in STILL else None
+    return f"{word.lower()} · {plain(one['standing']['why'])}" if word in STILL else None
 
 
-def row(one, width, tok):
-    """The row of a CEO with a plan: its chip, share, name, age and orders on top, then what needs him and the reason."""
-    owed, old = one["desk"]["owed"], f"{age(one['age']):>4}"
-    said = [f"{RED}{need(owed)}{OFF}" if owed else None, DOUBT.get(one["look"]), still(one)]
-    tail = " · ".join(part for part in said if part)
-    old = f"{AMBER}{old}{OFF}" if one["fresh"] == "ageing" else old
-    text = f"{share(one['map']['percent']):>4}  {plain(one['name']):<{width + 2}}{old}{'+' + str(len(one['top'])):>6}"
-    grey = f" color={tok['quiet']}" if one["look"] == "lost" else ""
-    return f"{text}{'   ' + tail if tail else ''} | image={chip(one['look'], tok)}{grey} {ROW} {OPEN}"
+def tile(one):
+    """A CEO with a plan: its share in its look, name, asks, orders on top and age, then its doubt and standing with why."""
+    return dict(name=plain(one["name"]), share=share(one["map"]["percent"]), look=one["look"], asks=one["desk"]["owed"],
+                top=len(one["top"]), age=age(one["age"]), ageing=one["fresh"] == "ageing",
+                stopped=one["standing"]["word"] == "Stopped", tail=" · ".join(filter(None, (DOUBT.get(one["look"]), still(one)))))
+
+
+def pill(one):
+    """A CEO with no plan: its name and standing, its age after "no answer", and its orders on top."""
+    word, top = one["standing"]["word"], len(one["top"])
+    said = {"Stopped": "stopped", "No answer": f"no answer {age(one['age'])}", "Login spent": "login spent",
+            "Pass running": "pass running"}.get(word, "no plan")
+    orders = f" · {top} order{'s' * (top != 1)}" if top else ""
+    return dict(text=f"{plain(one['name'])} · {said}{orders}", red=word == "Stopped")
+
+
+def panel(m, unreadable):
+    """What the dropdown's panel says: the head, a tile per plan (the vouched first), the pills, and the foot with its dot."""
+    ceos, fleet = m["ceos"], m["fleet"]
+    planned = [one for one in ceos if one["map"] and not one["resting"]]
+    doubted = [one["name"] for one in fleet["unvouched"]]
+    sure = [one for one in planned if one["reached"] and one["name"] not in doubted]
+    bare = sorted((one for one in ceos if one["map"] is None and not one["resting"]),
+                  key=lambda one: one["standing"]["word"] not in STILL)
+    resting = [plain(one["name"]) for one in ceos if one["resting"]]
+    plans = fleet["plans"]  # the sentence beside the number, as the desk's
+    said = (["of the plan has landed", f"+{fleet['top']} on top · {plans} plan{'s' * (plans != 1)}"] if plans else
+            ["No signed plan is reached, so no number." if fleet["left"] else "No signed plan, so no number."])
+    return dict(head=dict(share=share(fleet["percent"]), look=fleet["look"], said=said, asks=fleet["asks"]),
+                tiles=[tile(one) for one in sure + [one for one in planned if one not in sure]],
+                pills=[pill(one) for one in bare] + ([dict(text=f"resting: {', '.join(resting)}", red=False)] if resting else []),
+                foot=dict(text=foot(m, unreadable), live=fleet["reached"] == fleet["of"] and not m["feed"]["stale"]))
 
 
 def foot(m, unreadable):
@@ -228,38 +263,10 @@ def main():
         return
     owed, look = fleet["asks"], fleet["look"]
     title = share(fleet["percent"]) + ("≠" if look == "disagree" else "") if fleet["plans"] else NO_PLAN
+    image, height = picture(panel(m, unreadable), tok)  # drawn first: a failure prints only its own lines
     print(f"{title}{f' · {need(owed)}' if owed else ''}{f' | image={chip(look, tok)}' if look else ''}")
     print("---")
-    print(f"{title}{' of the plan' if fleet['plans'] else ''} · +{fleet['top']} on top | font=Menlo-Bold size=13 {OPEN}")
-    planned = [one for one in ceos if one["map"] and not one["resting"]]
-    doubted = [one["name"] for one in fleet["unvouched"]]
-    sure = [one for one in planned if one["reached"] and one["name"] not in doubted]
-    unsure = [one for one in planned if one not in sure]
-    width = max((len(plain(one["name"])) for one in planned), default=0)
-    if sure or not unsure:  # with nobody vouched for, the heading takes the divider's place: no line to divide
-        print("---")
-    for one in sure:
-        print(row(one, width, tok))
-    if unsure:
-        if sure:
-            print("---")
-        print(f"Not double-checked | size=12 color={tok['quiet']} {OPEN}")
-        for one in unsure:
-            print(row(one, width, tok))
-    lines = []
-    for one in (one for one in ceos if one["map"] is None and not one["resting"]):
-        top = len(one["top"])
-        said = [plain(one["name"]), "no signed plan", age(one["age"]), f"{top} order{'s' * (top != 1)}", still(one)]
-        lines.append(" · ".join(part for part in said if part))
-    resting = [plain(one["name"]) for one in ceos if one["resting"]]
-    lines += [f"Resting: {', '.join(resting)}"] if resting else []
-    if lines:
-        print("---")
-        for text in lines:
-            print(f"{text} | size=12 ansi=true color={tok['quiet']} {OPEN}")
-    print("---")
-    print(f"Open the desk… | {OPEN}")
-    print(f"{foot(m, unreadable)} | size=11 color={tok['quiet']}")
+    print(f" | image={image} width=468 height={height} {OPEN}")
 
 
 if __name__ == "__main__":

@@ -144,10 +144,11 @@ class Model(unittest.TestCase):
             for one in files:
                 (home / "board" / f"{one['ceo']}.json").write_text(json.dumps(one))
             with mock.patch.object(menubar.time, "time", return_value=AT.timestamp()):
-                lines = [line.partition(" | ")[0] for line in drawn(menubar, home)]
-        for name, spoken in (("planned", True), ("bare", True), ("fresh", False)):
+                lines = drawn(menubar, home)
+        # A tile says the standing with its why; a pill, with no room for it, says the word alone.
+        for name, said in (("planned", f"pass running · {since}"), ("bare", "bare · pass running"), ("fresh", None)):
             [line] = [line for line in lines if re.search(rf"\b{name}\b", line)]
-            self.assertEqual(f"pass running · {since}" in line, spoken, line)
+            self.assertEqual(said in line if said else "pass running" not in line, True, line)
 
 
 if __name__ == "__main__":

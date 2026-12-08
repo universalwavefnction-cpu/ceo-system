@@ -157,7 +157,7 @@ class Model(TickCase):
         queued = next(order for order in mine["orders"] if order["number"] == "004")
         self.assertEqual(queued["status"], "Unknown")
 
-    def test_each_ceos_map_is_the_percentage_of_its_open_intents_orders_landed_and_every_order_by_stage(self):
+    def test_each_ceos_map_is_the_percentage_of_its_live_intents_orders_landed_and_every_order_by_stage(self):
         shop = self.shop()
         found = read(shop)
         (shop.parent / "older.json").write_text(json.dumps({k: v for k, v in dict(found, ceo="older").items()
@@ -167,14 +167,16 @@ class Model(TickCase):
         opened = [one for one in found["maps"] if one["open"]]
         self.assertEqual([one["intent"] for one in found["maps"]], ["intents/more.md", "intents/shop.md", "intents/old.md"])
         orders = [row for one in opened for stage in one["stages"] for row in stage["orders"]]
-        need = [row for row in orders if row["state"] != "cut"]
+        need = [row for row in opened[1]["stages"][0]["orders"] + opened[1]["stages"][1]["orders"] if row["state"] != "cut"]
         landed = sum(row["state"] == "landed" for row in need)
-        # 2 of 12, 16 and not 17: the merged order and the picked one (the kernel lands both), with the cut one out, the
-        # stalled, failed and unmerged ones not landed, and the five needs of plans not yet filed counted, over both
-        # open intents; the closed intent, which names the wave too, counts none.
-        self.assertEqual((len(orders), len(need), landed), (13, 12, 2))
+        # 2 of 9, 22 and not 23: the merged order and the picked one (the kernel lands both), with the cut one out, the
+        # stalled, failed and unmerged ones not landed, and the two needs of its plan not yet filed counted, of the live
+        # intent alone, which holds the running stage; the next open intent's three and the closed intent, which names the
+        # wave too, count none.
+        self.assertEqual((len(orders), len(need), landed), (13, 9, 2))
         mine = got["shop"]
-        self.assertEqual((mine["percent"], mine["landed"], mine["all"]), (16, 2, 12))
+        self.assertEqual((mine["percent"], mine["landed"], mine["all"], mine["live"]), (22, 2, 9, "intents/shop.md"))
+        self.assertEqual(([one["live"] for one in mine["intents"]], mine["finished"], mine["unsized"]), ([False, True], [], 0))
         self.assertEqual([(one["title"], [(stage["title"], stage["state"], len(stage["orders"]))
                                          for stage in one["stages"]]) for one in mine["intents"]],
                          [("More", [("Next", "ahead", 3)]),
@@ -205,13 +207,15 @@ class Model(TickCase):
         shop = self.shop()
         found = read(shop)
         self.assertEqual([one["words"] for one in found["maps"]], ["", "", ""])  # its intents hold no words above their map
-        found["maps"][1]["words"] = ("Signed today.\n\nOutcome: the shop\n  takes payments.\r\nWhy: asked twice.\n"
+        found["maps"][1]["words"] = ("Signed today.\n\nProblem: sales are lost.\nReframing: maybe the shop\n  cannot be paid."
+                                     "\nOutcome: the shop\n  takes payments.\r\nWhy: asked twice.\n"
                                      "Cut: nothing.\n\nHis picks: blue.")
         shop.write_text(json.dumps(found))
         [mine] = self.seen(shop.parent, datetime.now(timezone.utc))["ceos"]
         got = {one["path"]: one["words"] for one in mine["map"]["intents"]}
         self.assertEqual(got, {"intents/more.md": [], "intents/shop.md": [
-            dict(key="", text="Signed today."), dict(key="Outcome", text="the shop takes payments."),
+            dict(key="", text="Signed today."), dict(key="Problem", text="sales are lost."),
+            dict(key="Reframing", text="maybe the shop cannot be paid."), dict(key="Outcome", text="the shop takes payments."),
             dict(key="Why", text="asked twice."), dict(key="Cut", text="nothing."), dict(key="", text="His picks: blue.")]})
 
     def test_a_long_stop_with_no_map_rests_and_the_desks_head_pools_the_reached_plans_of_the_rest(self):
@@ -230,50 +234,52 @@ class Model(TickCase):
         self.assertEqual(mine, dict(shop=(False, "A check failed", none), far=(False, "No answer", none), bare=(False, "A check failed", None),
                                     halted=(False, "Stopped", dict(passed=2, stages=3, percent=66)), long=(False, "Stopped", none),
                                     closed=(True, "Stopped", None)))
-        # Of the five not resting, the four reached; their three plans pooled, 6 of 36 landed and 2 of 9 stages proven (22,
-        # rounded down), and every question but the closed one's.
+        # Of the five not resting, the four reached; their three live intents pooled, 6 of 27 landed (22, rounded down), and
+        # their three plans' 2 of 9 stages proven (22), and every question but the closed one's.
         self.assertEqual(got["fleet"].pop("oldest"), max(one["age"] for one in got["ceos"] if one["reached"] and not one["resting"]))
-        self.assertEqual(got["fleet"], dict(plans=3, landed=6, all=36, percent=16, proven=dict(passed=2, stages=9, percent=22),
+        self.assertEqual(got["fleet"], dict(plans=3, landed=6, all=27, percent=22, proven=dict(passed=2, stages=9, percent=22),
                                             work=0, asks=5, top=0, reached=4, of=5, look="stopped", left=["far"],
                                             unvouched=[dict(name=name, look=look) for name, look in (
-                                                ("halted", "stopped"), ("long", "stopped"), ("shop", "unchecked"))],
-                                            finish=dict(at=None, ceo=None, day="", slips="", undated=3, done=False)))
+                                                ("halted", "stopped"), ("long", "stopped"), ("shop", "unchecked"))]))
 
-    def test_the_estimate_is_the_orders_left_over_the_last_7_days_landed_and_none_under_2(self):
+    def test_the_estimate_is_the_live_intents_orders_left_over_this_machines_week_and_none_under_2(self):
         shop = self.shop()
         found, at = read(shop), datetime.now(timezone.utc)
         now, day = int(at.timestamp() * 1000), 86_400_000
         ago = lambda days: (at - timedelta(days=days)).isoformat()
         landed = [row for one in found["maps"] if one["open"] for stage in one["stages"] for row in stage["orders"] if row["state"] == "landed"]
-        self.assertEqual(len(landed), 2)  # of 12 needed, so 10 left: 3 in Next, 5 in The wave, 2 in The window
+        self.assertEqual(len(landed), 2)  # of the live intent's 9 needed, so 7 left: 5 in The wave (current), 2 in The window
 
-        def estimate(*days):
+        def estimate(merged, *days):
             for row, one in zip(landed, days):
                 row["merged_at"] = one if one is None else ago(one)
+            found["pace"] = dict(host="kernel-build", merged_7d=merged)
             shop.write_text(json.dumps(found))
             [mine] = self.seen(shop.parent, at)["ceos"]
-            return mine["map"]["estimate"], [stage["due"] for one in mine["map"]["intents"] for stage in one["stages"]]
-        got, dues = estimate(1, 2)  # a pace of 2: ⌈7·10/2⌉ = 35 days, slip ⌈7·10/(0.65·2)⌉ = 54; stages at 3, 8 and 10 left
-        self.assertEqual((got["state"], got["at"], got["slip"], got["left"], got["pace"]), ("dated", now + 35 * day, now + 54 * day, 10, 2))
-        self.assertEqual(got["how"], "An estimate: 10 orders left ÷ 0.3 landed a day over the last 7 days.")
-        self.assertEqual(len(dues), 3)
-        self.assertTrue(got["says"].startswith("done by ~") and all(due.startswith("~") for due in dues), (got, dues))
-        self.assertEqual(dues[-1], got["says"][len("done by "):])
-        got, _ = estimate(6.9, 6.9)  # still inside the 7 days, both counted
+            return mine["map"]["estimate"], [stage.get("due") for one in mine["map"]["intents"] for stage in one["stages"]]
+        got, dues = estimate(2, 1, 2)  # 2 merged here: from ⌈7·7/2⌉ = 25 days to ⌈7·7/(0.65·2)⌉ = 38; The wave, 5 left: 18 to 27
+        self.assertEqual((got["state"], got["from"], got["to"], got["left"], got["perDay"]), ("dated", now + 25 * day, now + 38 * day, 7, 2 / 7))
+        self.assertEqual((got["stage"]["title"], got["stage"]["left"], got["stage"]["from"], got["stage"]["to"]),
+                         ("The wave", 5, now + 18 * day, now + 27 * day))
+        self.assertEqual(got["how"], "An estimate: 7 orders left in this intent ÷ 0.3 merged a day on kernel-build over the last 7 days.")
+        self.assertEqual(dues, [None, None, None])  # no stage carries a date of its own
+        self.assertEqual(got["says"], f"done {got['days']}")
+        self.assertFalse({"at", "slip", "slips", "finish", "pace"} & set(got), sorted(got))
+        got, _ = estimate(2, None, None)  # landed by hand, no merge time: the board's pace alone dates it
         self.assertEqual(got["state"], "dated")
-        for days in ((1, 8), (1, None), (1, -1)):  # one older than 7 days, landed by hand, or merged after now: a pace of 1
-            got, dues = estimate(*days)
-            self.assertEqual((got["state"], got["at"], got["says"], got["why"], dues), ("none", None, "No estimate yet",
-                             "fewer than 2 orders landed in the last 7 days", ["", "", ""]), days)
+        for days in ((6.9, 6.9), (1, 8), (1, None), (1, -1)):  # the rows' own merge times never make a pace: 1 merged here
+            got, dues = estimate(1, *days)
+            self.assertEqual((got["state"], got["from"], got["to"], got["says"], got["why"], got["stage"]["from"], dues),
+                             ("none", None, None, "No estimate yet", "fewer than 2 orders merged on kernel-build in the last 7 days",
+                              None, [None, None, None]), days)
         for one in found["maps"]:  # every order landed: nothing left to date
             for stage in one["stages"]:
                 for row in stage["orders"]:
                     row["state"] = "landed" if row["state"] != "cut" else "cut"
         landed = landed[:2]
-        got, _ = estimate(1, 2)
+        got, _ = estimate(2, 1, 2)
         self.assertEqual((got["state"], got["says"]), ("landed", "All landed"))
-        finish = self.seen(shop.parent, at)["fleet"]["finish"]  # the head says so too, never "No estimate yet"
-        self.assertEqual((finish["day"], finish["undated"], finish["done"]), ("", 0, True))
+        self.assertNotIn("finish", self.seen(shop.parent, at)["fleet"])  # the head draws no finish
 
     def test_a_map_field_that_is_no_text_is_empty_and_never_aborts_the_whole_page(self):
         shop = self.shop()
@@ -289,7 +295,7 @@ class Model(TickCase):
         self.assertEqual(shown["title"], "intents/shop.md")  # the intent's own path stands in for a title that is no text
         self.assertEqual(shown["stages"][0]["orders"][0], dict(number="7", title="7", state=order["state"], plan="",
                                                                    merged_at=None))
-        self.assertEqual((mine["percent"], mine["all"]), (16, 12))
+        self.assertEqual((mine["percent"], mine["all"]), (22, 9))
 
     def test_a_tick_alive_in_a_long_pass_is_online_by_a_fresh_boolean_awake_and_never_by_a_files_age(self):
         found, gone = read(self.shop()), object()

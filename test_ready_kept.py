@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import ceo
+import ceo_status
 from test_ceo import kernel_patch, order_text
 from test_tick import TickCase
 
@@ -68,6 +69,26 @@ class Kept(TickCase):
         self.assertFalse(record.exists())  # a capped round is not eligible
         self.assertNotIn(f"- `{slug}` is eligible and not started", (self.repo / "STATUS.md").read_text())
         self.assertFalse(self.run_dir(slug).exists())
+
+    def test_a_released_stall_takes_its_eligibility_alarm_with_its_record_even_after_an_interrupted_pass(self):
+        slug, reason = "001-refused", "a floor in ceo.toml is not a number"
+        alarm = f"- `{slug}` is eligible and not started: {reason}."
+        self.commit_order(f"{slug}.md")
+        (self.repo / ".ceo" / "ready").mkdir(parents=True)
+        ceo.write_json(self.repo / ".ceo" / "ready" / f"{slug}.json", {"since": "2000-01-01T00:00:00+00:00", "reason": reason})
+        record, screen = self.repo / ".ceo" / "stalls" / f"{slug}.json", self.repo / "STATUS.md"
+        lines = lambda: screen.read_text().splitlines()
+        ceo_status.watch_stalls(self.repo)
+        self.assertTrue(record.is_file())
+        self.assertIn(alarm, lines())
+        (self.repo / "orders" / f"{slug}.cut").touch()  # settled: its stop is released
+        with patch.object(ceo_status, "stamp", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            ceo_status.watch_stalls(self.repo)  # it dies before STATUS.md changes: the record is its row's only memory
+        self.assertTrue(record.is_file())
+        ceo_status.watch_stalls(self.repo)
+        self.assertFalse(record.exists())
+        self.assertNotIn(alarm, lines())  # the pass that deletes the record clears its alarm with its held row
+        self.assertNotIn(f"`{slug}` held since", screen.read_text())
 
 
 if __name__ == "__main__":

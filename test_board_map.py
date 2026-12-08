@@ -15,7 +15,8 @@ Outcome: the shop takes payments. The map below is drawn once; the kernel moves 
 
 ### Foundations
 - plans/one.md — The cart and the payment.
-  - A plan filed lists its real orders, never this line
+  - The cart
+  - the 002-pay
 
 
 ### Checkout
@@ -41,14 +42,15 @@ def files(repo):
     return {path: path.read_bytes() for path in repo.rglob("*") if path.is_file()}
 def blank(plan, title, stands, needs=0):
     return dict(plan=plan, title=title, orders=needs, landed=0, cut=0, building=0, merged_at=None, stands=stands)
-def row(slug, state, plan, title=None, merged_at=None):
-    return dict(number=slug[:3], title=title or f"The {slug}", state=state, plan=plan, merged_at=merged_at)
+def row(slug, state, plan, title=None, merged_at=None):  # every landed row here landed by its merge on main
+    return dict(number=slug[:3], title=title or f"The {slug}", state=state, plan=plan, merged_at=merged_at,
+                **({"how": "merged"} if state == "landed" else {}))
 def unfiled(plan, *needs):
     return [dict(number=None, title=need, state="not filed", plan=plan, merged_at=None) for need in needs]
 def stage(title, plans=(), departments=(), state="ahead", done_at=None, orders=()):
     """A stage as the status file says it, each of its department lines not yet run: no row of proof names one."""
     return dict(title=title, plans=list(plans), departments=list(departments), state=state, done_at=done_at,
-                orders=list(orders), proof=[dict(line=one, row=None, state="not yet run") for one in departments],
+                orders=list(orders), sized=bool(orders), proof=[dict(line=one, row=None, state="not yet run") for one in departments],
                 proven="not yet run" if departments else "none")
 class Board:
     def board(self):
@@ -105,11 +107,13 @@ class Map(DoorCase, Board):
                   row("004-receipt", "queued", "plans/two.md", "The receipt")]
         found = self.board()
         self.assertEqual(found["maps"], [
-            dict(intent="intents/build.md", title="Ship the shop", open=True, words=BUILD.split("\n\n")[1], stages=[
+            dict(intent="intents/build.md", title="Ship the shop", open=True, words=BUILD.split("\n\n")[1],
+                 scope=dict(signed=6, added=0, cut=0), stages=[
                 stage("Foundations", [one], state="done", done_at=max(cart, pay), orders=first),
                 stage("Checkout", [two], ["design studio"], "running", orders=second), *later]),
-            dict(intent="intents/plain.md", title="A plain intent", open=True, words="Outcome: x.", stages=[]),
-            dict(intent="intents/old.md", title="The old intent", open=False, words="",
+            dict(intent="intents/plain.md", title="A plain intent", open=True, words="Outcome: x.", stages=[],
+                 scope=dict(signed=0, added=0, cut=0)),
+            dict(intent="intents/old.md", title="The old intent", open=False, closed="by hand", words="",
                  stages=[stage("Long done", [one], state="done", done_at=max(cart, pay), orders=first)])])
         # The stage that finished stays on the map, though its plan has left the wave.
         self.assertEqual([plan["plan"] for plan in found["wave"]["plans"]], ["plans/two.md"])
@@ -126,7 +130,7 @@ class Map(DoorCase, Board):
         self.git("commit", "-qm", "an intent origin's main does not hold")
         found = self.board()
         two.update(landed=2, merged_at=receipt)
-        second[1].update(state="landed", merged_at=receipt)  # each row carries its merge's time
+        second[1].update(state="landed", how="merged", merged_at=receipt)  # each row carries its merge's time
         self.assertEqual(found["maps"][0]["stages"][1],
                          stage("Checkout", [two], ["design studio"], "done", receipt, second))
         self.assertEqual([one["intent"] for one in found["maps"]],
@@ -166,7 +170,7 @@ class Edges(TickCase, Board):
     def test_a_cut_plan_settles_a_broken_one_runs_and_a_stage_with_a_plan_unfiled_is_ahead(self):
         self.commit("start")
         self.assertEqual(self.board()["maps"], [], "a project with no intent has a map")
-        edge = ("Outcome: no title line.\n\n## Map\n### All cut\n- plans/cut.md\n  - Filed, so not a need\n"
+        edge = ("Outcome: no title line.\n\n## Map\n### All cut\n- plans/cut.md\n  - Gone\n"
                 "### Broken\n- plans/broken.md\n  - Filed, though it lists nothing\n### Stuck\n- plans/stuck.md\n"
                 "### Half\n- plans/cut.md\n- plans/next.md — Drafted.\n  - The first need\n  - The second need\n"
                 "- plans/none.md\n- writers\n  - A department needs no order\n\n## Mapping\n### No\n  - Nor a map\n")
@@ -187,12 +191,13 @@ class Edges(TickCase, Board):
         self.commit("an intent off main", **{"intents/side.md": "# Off main\n\n## Map\n### Never\n"})
         cut = dict(plan="plans/cut.md", title="Cut through", orders=1, landed=0, cut=1, building=0, merged_at=None,
                    stands="filed")
-        broken = blank("plans/broken.md", "broken", "filed")  # a plan that cannot be read lists no order
+        broken = blank("plans/broken.md", "broken", "filed", 1)  # a plan that cannot be read lists no order
         stuck = dict(blank("plans/stuck.md", "Stuck", "filed"), orders=1)
         gone = [row("001-gone", "cut", "plans/cut.md", "Gone")]
         self.assertEqual(self.board()["maps"], [dict(intent="intents/edge.md", title="edge", open=True,
-                                                         words="Outcome: no title line.", stages=[
-            stage("All cut", [cut], state="done", orders=gone), stage("Broken", [broken], state="running"),
+                                                         words="Outcome: no title line.", scope=dict(signed=4, added=0, cut=0), stages=[
+            stage("All cut", [cut], state="done", orders=gone),
+            stage("Broken", [broken], state="running", orders=unfiled("plans/broken.md", "Filed, though it lists nothing")),
             stage("Stuck", [stuck], state="running", orders=[row("002-stuck", "held", "plans/stuck.md", "Stuck")]),
             stage("Half", [cut, blank("plans/next.md", "Drafted.", "drafted", 2), blank("plans/none.md", "", "planned")],
                   ["writers"], orders=gone + unfiled("plans/next.md", "The first need", "The second need"))])])

@@ -16,6 +16,7 @@ def main(argv=None):
         cmd.add_argument("order")
         cmd.add_argument(flag)
         cmd.add_argument("--source", help=argparse.SUPPRESS)  # the tick's immutable order and run base
+        if name == "run": cmd.add_argument("--carries", help=argparse.SUPPRESS)  # the run whose CEO's yes it starts on
     sub.add_parser("door", parents=[clock])
     sub.add_parser("decide", parents=[clock]).add_argument("key")
     sub.add_parser("sweep").add_argument("--dry-run", action="store_true")

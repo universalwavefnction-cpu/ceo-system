@@ -66,8 +66,11 @@ class NightTiming:
         lock = self.repo / ".ceo" / "locks" / "night.lock"
         record = self.repo / ".ceo" / "night" / date / "result.json"
         self.wait_for(lambda: left.exists() and read_json(record).get("ended") and not held(lock),
-                      "the night ended, its model's process alive", timeout=600)
-        os.kill(int(left.read_text()), 0)  # alive, and holding nothing of the night's
+                      "the night ended, whatever its model left", timeout=600)
+        if sys.platform == "linux":
+            self.assertTrue(gone(int(left.read_text())))  # ended with the model that left it (bug 177)
+        else:
+            os.kill(int(left.read_text()), 0)  # alive, and holding nothing of the night's
         copy = self.repo / ".ceo" / "night" / "2026-01-01" / "repo"  # as a night killed at once leaves it
         copy.mkdir(parents=True)
         (copy / "app.py").write_text(APP)
@@ -101,3 +104,9 @@ class NightTiming:
         record = self.clocked_night(self.night_at(-12), 40, {slow["command"]: 4})
         self.assertEqual(([one["claim"] for one in record["findings"]], record["unproven"]),
                          ([slow["claim"], "Small thing 1 is off.", "Small thing 2 is off."], []))
+
+
+def load_tests(loader, tests, pattern):
+    """Loaded alone, this file runs its tests as test_night collects them, in Edges: never an empty run."""
+    from test_night import Edges
+    return loader.suiteClass(Edges(name) for name in loader.getTestCaseNames(NightTiming))

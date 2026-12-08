@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""One plain line to the owner's phone when a question waits, a plan closes or a bell rings (standard library only).
+"""One plain line to the owner's phone when a question waits, a plan closes, a bell rings or a login stays down
+(standard library only).
 
 Run: python3 ears/telegram-line.py (--once | --every <seconds>) [--morning HH:MM] [--evening HH:MM] [--now <ISO time>]
 Reads $CEO_HOME/board/*.json (CEO_HOME defaults to ~/.ceo), the status files `ceo.py board` writes, and skips any
@@ -10,7 +11,10 @@ An event is a waiting row not answered and not seen waiting before; then a plan 
 order landed or cut; then a bell whose key it has not seen. A project's first sight is silent. A local day
 holds at most 4 event lines and 2 digests (--morning, default 09:00; --evening, 21:00); an event past the 4 is
 counted into the next digest. A bell of kind `week` is sent as its `message`, whole, before any other line of its
-pass, outside the 4 and in no digest. --now fixes the time of every pass (local when it names no offset), for tests.
+pass, outside the 4 and in no digest. A program of a board's `outage` whose failed login checks span 30 minutes is
+told once, with its answer's first sentence, and once more when `outage` no longer holds it: after the week's report
+and before the other lines, at first sight too, outside the 4 and in no digest. --now fixes the time of every pass
+(local when it names no offset), for tests.
 A drawer is a folder of $CEO_HOME/modules/ not named with a dot; it asks for one ring by appending a line
 {"key": ..., "line": ...} (at most 160 characters) to its rings.jsonl. A ring is sent once per drawer and key, after the
 pass's other lines, as `<title> · <line>`, only from 09:00 up to 20:00, and counts toward the 4. A drawer's first sight
@@ -38,6 +42,7 @@ from pathlib import Path
 
 EVENTS, LINE, KEPT, WEEK = 4, 300, 500, 3500  # event lines a local day, the most characters of one, bell keys
 # remembered, and the most characters of the week's report
+DOWN = 1800  # the seconds a login's failed checks span before it is told
 NEWS = ("asked", "open", "bells")  # what a project's memory keeps: waiting slugs, open plans, bell keys
 RING, HOURS = 160, (clock(9), clock(20))  # the most characters of a ring's line; rings go from the first up to the second
 
@@ -135,6 +140,8 @@ class Project:
         self.plans, bells = shape(board["wave"], "every", "plan"), shape(board, "bells", "key")
         self.weeks = [one for one in bells if one.get("kind") == "week" and isinstance(one.get("message"), str)]
         self.bells = [one for one in bells if one not in self.weeks]  # the week's report is no bell of the digest
+        down = board.get("outage")  # an older kernel writes none, which says nothing either way
+        self.down = down if isinstance(down, dict) else None
         self.titles = {row["slug"]: str(row.get("sentence") or "").removesuffix(".") for row in rows}
         self.titles.update({one["latest"]: one["title"] for one in shape(board["wave"], "orders", "latest")
                             if one.get("title")})
@@ -153,6 +160,19 @@ class Project:
         tail = f" · {self.standing}"
         return cut(head + cut(body, min(size, LINE - len(head) - len(tail))) + tail, LINE)
 
+    def logins(self, state):
+        """The events of the logins, as rank -1: a program down for 30 minutes, and a told one that answers again."""
+        if self.down is None:
+            return []
+        told, found = state.setdefault("login", []), []
+        for program, one in self.down.items():
+            span = number(one, "last") - number(one, "since") if isinstance(one, dict) else 0
+            if program not in told and span >= DOWN:
+                found.append((-1, "login", program, cut(f"{self.name} · login of {program} has failed for "
+                                                        f"{span // 60} minutes: {one.get('why')}", LINE)))
+        return found + [(-1, "login", program, f"{self.name} · login of {program} answers again")
+                        for program in told if program not in self.down]
+
     def news(self, state):
         """Prune what state has seen that no longer holds; return the events of the board it has not seen as
         (rank, field, value, text): a question, then a closed plan, then a bell."""
@@ -162,7 +182,8 @@ class Project:
         state["bells"] = [key for n, key in enumerate(state["bells"]) if key in here or n >= len(state["bells"]) - KEPT]
         state["open"] = [path for path in state["open"] if path in plans and number(plans[path], "orders")]
         state["open"] += [plan["plan"] for plan in self.live if plan["plan"] not in state["open"]]
-        found = [(-1, "bells", one["key"], one["message"][:WEEK]) for one in self.weeks if one["key"] not in state["bells"]]
+        found = [(-2, "bells", one["key"], one["message"][:WEEK]) for one in self.weeks if one["key"] not in state["bells"]]
+        found += self.logins(state)
         found += [(0, "asked", row["slug"], self.fit(f"{self.name} · “{self.title(row['slug'])}” asks you: ",
                                                     row.get("question"), 120))
                  for row in self.asking if row["slug"] not in state["asked"]]
@@ -279,7 +300,7 @@ class Ear:
         for name, project in projects.items():
             state = memory["projects"].get(name)
             if not (isinstance(state, dict) and all(isinstance(state.get(key), list) for key in NEWS)):
-                # the first sight of a project: all of it is recorded, none told but the week's report
+                # the first sight of a project: all of it is recorded, none told but the week's report and a login down
                 memory["projects"][name] = state = dict(asked=[row["slug"] for row in project.asking],
                                                         bells=[bell["key"] for bell in project.bells],
                                                         open=[plan["plan"] for plan in project.live])
@@ -288,12 +309,13 @@ class Ear:
         todo += self.drawers(memory, now)
         self.save(memory)
         for rank, field, value, text, state in sorted(todo, key=lambda one: one[0]):  # the rank, a stable sort
-            if rank < 0 or day["sent"] < EVENTS:  # the week's report, then the day's lines
+            if rank < 0 or day["sent"] < EVENTS:  # the week's report and the logins, then the day's lines
                 self.send(text)
                 day["sent"] += rank >= 0
             else:
                 memory["held"] += 1
-            state[field] = [one for one in state[field] if one != value] if field == "open" else state[field] + [value]
+            gone = field == "open" or field == "login" and value in state[field]  # closed, or answering again
+            state[field] = [one for one in state[field] if one != value] if gone else state[field] + [value]
             self.save(memory)
         due = [name for name, at in self.args.digests if name not in day["digests"] and at <= now.time()]
         if due:  # one digest, though both of today's times have passed

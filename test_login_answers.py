@@ -23,6 +23,9 @@ from ceo_agents import login_recovered
 from test_keep_alive import API_ERROR, HEALTH, LIMIT, PROBE, KeepAliveCase
 from test_tick import TickCase
 
+# For a wait on an agent the tick started: only a guard against a hang, the 600 s TickCase.ceo() gives one ceo.py call.
+HANG = 600
+
 # A claude that keeps the folder of each call and what lay in it. A mark beside what it keeps, named for the
 # part it plays (probe, wt, review), makes that part, its work done, wait while "hold" lies there or end
 # with the api error while "down" does.
@@ -77,7 +80,7 @@ class LoginAnswers(KeepAliveCase):
             path.unlink()
         self.wait_for(lambda: not any(held(lock) for kind in ("run", "review")
                                       for lock in (self.repo / ".ceo" / "locks").glob(f"*.{kind}")),
-                      "every agent ended", timeout=60)
+                      "every agent ended", timeout=HANG)
 
     def probes(self):
         return [call for call in self.given() if call["stdin"].encode() == PROBE]
@@ -95,11 +98,11 @@ class LoginAnswers(KeepAliveCase):
                 (self.repo / ".ceo" / name).write_text(json.dumps(aged))
 
     def wait_run(self, slug, check):
-        self.wait_for(lambda: self.ended(slug, "run", check), f"the run of {slug} ended", timeout=180)
+        self.wait_for(lambda: self.ended(slug, "run", check), f"the run of {slug} ended", timeout=HANG)
         return self.read(slug)
 
     def wait_review(self, slug, check):
-        self.wait_for(lambda: self.ended(slug, "review", check), f"the review of {slug} ended", timeout=180)
+        self.wait_for(lambda: self.ended(slug, "review", check), f"the review of {slug} ended", timeout=HANG)
         return self.read(slug, "review.json")
 
     def built(self, slug, *work):
@@ -207,7 +210,7 @@ class LoginAnswers(KeepAliveCase):
         self.mark("wt", "hold")
         self.file("093-slow", "test -f 093-slow.txt")
         self.tick(*WORK)
-        self.wait_for(lambda: len(self.given()) == 2, "its worker started", timeout=60)
+        self.wait_for(lambda: len(self.given()) == 2, "its worker started", timeout=HANG)
         self.mark("probe", "down")  # the login dies while that worker still works
         self.age("login.json")
         self.assertIn(f"Login spent, so nothing new starts with {WORKER}: {LIMIT}.", self.tick(*WORK))

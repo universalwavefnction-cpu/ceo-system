@@ -209,9 +209,9 @@ class Plain(unittest.TestCase):
                     if not key.startswith("TELEGRAM_") and not key.lower().endswith("_proxy")}
         self.env.update(CEO_HOME=str(self.home), TELEGRAM_BOT_TOKEN=TOKEN, TELEGRAM_OWNER_ID=str(OWNER),
                         TELEGRAM_API=self.api.url, NO_PROXY="*")
-    def write(self, name, rows=(), every=(), bells=(), orders=()):
+    def write(self, name, rows=(), every=(), bells=(), orders=(), **more):
         board = dict(ceo=name, status=dict(rows=list(rows)), wave=dict(plans=[], orders=list(orders), every=list(every)),
-                     bells=list(bells))
+                     bells=list(bells), **more)
         (self.home / "board" / f"{name}.json").write_text(json.dumps(board))
     def ear(self, at=NOON, *more):
         return subprocess.run([sys.executable, "-B", str(EAR), "--once", "--now", at, *more], env=self.env,
@@ -293,6 +293,27 @@ class Plain(unittest.TestCase):
         self.home.joinpath("telegram-line.json").unlink()  # a line that first sees a project holding the report tells it
         self.assertEqual(self.told(DAY + "T09:10:00"), [report])
         self.assertEqual(self.told(DAY + "T09:20:00"), [])
+    def test_a_login_down_30_minutes_is_told_once_and_once_when_it_answers_outside_the_days_four_lines(self):
+        def down(span):
+            return dict(outage={"claude-auto": dict(since=1000, last=1000 + span, why="Payment is past due.")})
+        self.write("alpha", **down(1799))
+        self.assertEqual(self.told(DAY + "T08:00:00"), [])
+        bells = [dict(key=f"k{n}", line=f"bell {n}", time="2026-11-10T07:00:00+00:00") for n in range(4)]
+        self.write("alpha", bells=bells, **down(1799))
+        self.assertEqual(len(self.told(DAY + "T08:10:00")), 4, "the day's four lines are not spent")
+        line = "alpha · login of claude-auto has failed for 30 minutes: Payment is past due."
+        self.write("alpha", **down(1800))
+        self.assertEqual(self.told(DAY + "T08:20:00"), [line])
+        self.write("alpha", **down(2400))
+        self.assertEqual(self.told(DAY + "T08:30:00"), [], "told twice")
+        self.write("alpha")  # a board of an older kernel says nothing of logins, so none answers by it
+        self.assertEqual(self.told(DAY + "T08:40:00"), [])
+        self.write("alpha", outage={})
+        self.assertEqual(self.told(DAY + "T08:50:00"), ["alpha · login of claude-auto answers again"])
+        self.assertEqual(self.told(DAY + "T08:55:00"), [])
+        self.home.joinpath("telegram-line.json").unlink()  # a login down at first sight is told
+        self.write("alpha", **down(1800))
+        self.assertEqual(self.told(DAY + "T08:56:00"), [line])
     def test_a_digest_names_each_project_with_something_open_and_its_bells(self):
         bell = dict(key="k1", line="`001-a` is stuck", time="2026-11-10T11:00:00+00:00")
         self.write("alpha", every=[plan("a", "Alpha work", 4, landed=1, building=2)], bells=[bell, dict(bell, key="k2")])

@@ -1,6 +1,7 @@
 """`ceo.py score`: one week of each repository, measured the same way every time from its HEAD and its .ceo folder.
 A day is the UTC day of a commit's committer date. A merge is a first-parent commit of HEAD whose subject ends in
-` (#<pull request>)`, the door's name for it; the title before that links it to its order. Nothing is fetched.
+` (#<pull request>)`, the door's name for it; the title before that links it to its order, as does each rider's line
+of a merge train, which is one merge. Nothing is fetched.
 With --passes, one repository's first-review pass rate instead, read from its HEAD alone; the tick records last
 week's on main once a week, where main keeps results/."""
 import contextlib
@@ -31,13 +32,22 @@ def utc(stamp):
         when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
         return when.astimezone(timezone.utc) if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
+def titles(subject, body):
+    """The titles a first-parent commit merged: its subject's, `<title> (#<n>)`, and, of a merge train's message, whose
+    every line is one, each rider's below; none when its subject is not so."""
+    pieces = [re.fullmatch(r"(.*) \(#\d+\)", line) for line in (subject, *filter(None, body.split("\n")))]
+    return [piece[1] for piece in (pieces if all(pieces) else pieces[:1]) if piece]  # other bodies name none
+
 def measure(repo, start, end):
     """Each row's samples in repo over start..end: a count, idle days, a list; None for a .ceo that repo lacks."""
     day = lambda at: datetime.fromtimestamp(int(at), timezone.utc).date()
     week = lambda at: start <= day(at) <= end
-    log = [row.split(" ", 2) for row in read(repo, "log", "--first-parent", "--format=%H %ct %s", "HEAD").splitlines()]
-    merges = [(commit, int(at), title[1]) for commit, at, subject in log
-              if (title := re.fullmatch(r"(.*) \(#\d+\)", subject)) and week(at)]
+    log = []  # HEAD's first-parent commits, newest first: each one, its committer time and the titles it merged
+    for row in filter(None, read(repo, "log", "--first-parent", "-z", "--format=%H %ct %s%n%b", "HEAD").split("\0")):
+        head, _, body = row.partition("\n")
+        commit, at, subject = head.split(" ", 2)
+        log.append((commit, at, titles(subject, body)))
+    merges = [(commit, int(at), found) for commit, at, found in log if found and week(at)]
     changed = sum(int(n) for commit, _, _ in merges  # a binary file's "-" counts 0
                   for row in read(repo, "diff", "--numstat", f"{commit}^1", commit).splitlines()
                   for n in row.split("\t")[:2] if n.isdigit())
@@ -63,7 +73,7 @@ def measure(repo, start, end):
         title = next((line[2:].strip() for line in text.splitlines() if line.startswith("# ")), None)
         orders.setdefault(title, []).append((one, text.split("\n## ", 1)[0]))
     first, sent = [], []
-    for _, at, title in merges:
+    for at, title in ((at, title) for _, at, found in merges for title in found):
         if len(orders.get(title, ())) != 1:
             continue  # no order, or more than one, bears this title
         one, head = orders[title][0]
@@ -93,7 +103,8 @@ def measure(repo, start, end):
 def passes(repo, ref, start, end):
     """The first-review pass rate over start..end, read from ref's history and tree alone, as its lines. A family, the
     order files of one number, is merged on the UTC day of the oldest first-parent merge of one of its files, a subject
-    `<title> (#<n>)` that one order file is titled; it passed with no `orders/<n>-round-<k>.md`, a join being no round.
+    `<title> (#<n>)` that one order file is titled, or such a line of a merge train's message, whose every line is one;
+    it passed with no `orders/<n>-round-<k>.md`, a join being no round.
     Not merged, a family with a .cut counts as cut on the day the oldest commit added it; any other counts nowhere."""
     files = source_orders(repo, ref)
     if lost := [path for path, data in files.items() if data is None]:
@@ -106,10 +117,13 @@ def passes(repo, ref, start, end):
         title = next((line[2:].strip() for line in text.splitlines() if line.startswith("# ")), None)
         titled.setdefault(title, []).append(path)
     merged = {}
-    for row in reversed(read(repo, "log", "--first-parent", "--format=%ct %s", ref).splitlines()):  # oldest first
-        at, _, subject = row.partition(" ")
-        if (title := re.fullmatch(r"(.*) \(#\d+\)", subject)) and len(found := titled.get(title[1], ())) == 1:
-            merged.setdefault(number(found[0]), day(at))
+    log = read(repo, "log", "--first-parent", "-z", "--format=%ct %s%n%b", ref)
+    for row in reversed(log.split("\0")):  # oldest first
+        head, _, body = row.partition("\n")
+        at, _, subject = head.partition(" ")
+        for title in titles(subject, body):
+            if len(found := titled.get(title, ())) == 1:
+                merged.setdefault(number(found[0]), day(at))
     cut = {}  # each family with a .cut at ref: the committer time of the oldest commit, a merge too, adding one
     for block in read(repo, "log", ref, "--full-history", "-m", "--no-renames", "--diff-filter=A", "--name-only",
                       "--format=%x01%ct", "--", "orders").split("\x01")[1:]:

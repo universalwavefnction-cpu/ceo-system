@@ -181,6 +181,17 @@ class Chute(unittest.TestCase):
         self.chute(shop, kernel)
         self.assertEqual(self.bugs(kernel), ["bugs/1.md", "bugs/2.md"])
         self.assertIn(f"Fingerprint: {fingerprint('kernel lesson: door')}\n", self.git(kernel, "show", "main:bugs/2.md"))
+        # A bug its CEO dropped stays dropped: a later lesson files nothing and waits in the inbox.
+        with (kernel / "bugs" / "2.md").open("a") as dropped:
+            dropped.write("\n## Closed\n\n2026-11-08 12:00: dropped on its CEO's word.\n")
+        self.git(kernel, "commit", "-qam", "Bug 2: closed")
+        head = self.git(kernel, "rev-parse", "main")
+        self.finished(blog, "008-feed", codex_log("Lesson: the door restarts yet again."))
+        said = self.chute(blog, kernel)
+        self.assertIn("their bug was dropped, so none is filed", said)
+        self.assertEqual(self.git(kernel, "rev-parse", "main"), head)
+        self.assertEqual(self.rows()[-1]["lesson"], "the door restarts yet again.")
+        self.assertIn("008-feed", self.read(blog))
 
     def test_the_chute_files_nothing_into_a_folder_that_is_no_projects_own_checkout(self):
         shop, blog, kernel = self.repository("shop"), self.repository("blog"), self.kernel()

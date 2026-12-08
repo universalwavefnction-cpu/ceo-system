@@ -20,7 +20,7 @@ COMMIT, JOB, NOTE, PROMPT, PHASE, LESSON, OLDER, DRY, STATE = (
 # What the code holds with a retired word and never writes into STATUS.md or a question, each with its why.
 KEPT = {("ceo_agents.py", "door: its done-when"): PHASE, ("ceo_agents.py", "door: ./gate.sh"): PHASE,
         ("ceo_agents.py", "door: push"): PHASE, ("ceo_agents.py", "night: tests"): PHASE,
-        ("ceo_door.py", "the door of this repository is at work already"): JOB,
+        ("ceo_train.py", "the door of this repository is at work already"): JOB,
         ("ceo_door.py", "{}: its join round {}"): COMMIT, ("ceo_door.py", "{}: its fix round {}"): COMMIT,
         ("ceo_door.py", "the fix round of {}"): JOB, ("ceo_dream.py", "dream: snapshot"): COMMIT,
         ("ceo_findings.py", "the night of {}"): JOB, ("ceo_findings.py", "the night"): COMMIT,

@@ -2,6 +2,7 @@
 import argparse
 import ast
 import contextlib
+import ctypes
 import difflib
 import fcntl
 import functools
@@ -16,6 +17,7 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -24,6 +26,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tools import ledger
+HOST = socket.gethostname().split(".")[0]  # this machine's name, on each event line
 
 KERNEL = Path(__file__).resolve().with_name("ceo.py")  # what every tick and child runs
 GRACE = 5  # seconds a stopped process gets to exit cleanly before it is killed
@@ -103,10 +106,25 @@ def process_table():
     rows = [row.split() for row in out.splitlines() if row.strip()]
     # A zombie has already exited and only waits to be collected, so it counts as gone.
     return [tuple(map(int, row[:3])) for row in rows if not row[3].startswith("Z")]
-def tree(group, known):
-    """Every live process in known, in group, or below one of them, including ones that left."""
+def own_children():
+    """This process's children, zombies too, as Linux lists them; OSError elsewhere."""
+    return set(map(int, Path(f"/proc/self/task/{os.getpid()}/children").read_text().split()))
+def subreaper(on):
+    """Linux: have what is orphaned below this process become its child, not init's, however it detached. True once set;
+    never turned on where there is a child already, whose orphans could not be told from a job's, nor on macOS."""
+    with contextlib.suppress(OSError):
+        return not (on and own_children()) and not ctypes.CDLL(None).prctl(36, on, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+    return False
+def reap(procs):
+    """Collect the dead among the adopted, never procs: a zombie still looks alive to whoever awaits its end."""
+    for pid in own_children() - {proc.pid for proc in procs}:
+        os.waitpid(pid, os.WNOHANG)
+def tree(group, known, orphans=False):
+    """Every live process in known, in group, or below one of them, including ones that left; with orphans, also the
+    adopted: children outside this process's own group, where the ps that lists them is."""
     rows = process_table()
-    found = {pid for pid, _, pgid in rows if pid in known or pgid == group}
+    found = {pid for pid, ppid, pgid in rows if pid in known or pgid == group
+             or orphans and ppid == os.getpid() and pgid != os.getpgrp()}
     while children := {pid for pid, ppid, _ in rows if ppid in found} - found:
         found |= children
     return found
@@ -114,93 +132,81 @@ def signal_all(pids, group, sig):
     for kill, target in [(os.kill, pid) for pid in pids] + [(os.killpg, group)]:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             kill(target, sig)
-
-def stop(proc):
+def stop(proc, orphans=False):
     """Stop proc and everything it started. Return the ids of those still seen alive after."""
     group = proc.pid  # proc leads a session of its own, so its group id is its pid
     # Snapshot first: once a parent dies its children are re-parented and the tree is lost.
     # A reaped proc's pid is free for reuse, so it is only known while proc still runs.
-    victims = tree(group, {proc.pid} if proc.poll() is None else set())
+    victims = tree(group, {proc.pid} if proc.poll() is None else set(), orphans)
     if not victims:
         return []  # nothing to stop, and the group id may already belong to another process
     signal_all(victims, group, signal.SIGTERM)
     deadline = time.monotonic() + GRACE
-    while time.monotonic() < deadline:
-        # Keep looking: a process started while the tree is being stopped is stopped too.
-        found = tree(group, victims)
-        if not found:
-            break
+    # Keep looking: a process started while the tree is being stopped is stopped too.
+    while time.monotonic() < deadline and (found := tree(group, victims, orphans)):
         victims |= found
         time.sleep(0.1)
     # Freeze before the kill, so nothing can start a process between the last look and the kill.
     frozen = set()
-    while fresh := tree(group, victims) - frozen:
+    while fresh := tree(group, victims, orphans) - frozen:
         signal_all(fresh, group, signal.SIGSTOP)
         frozen |= fresh
     signal_all(frozen, group, signal.SIGKILL)
     proc.wait()
     # Look once more: whatever is still seen alive now is reported, not hidden.
     deadline = time.monotonic() + GRACE
-    while (left := tree(group, victims | frozen)) and time.monotonic() < deadline:
+    while (left := tree(group, victims | frozen, orphans)) and time.monotonic() < deadline:
         signal_all(left, group, signal.SIGKILL)
         time.sleep(0.1)
     return sorted(left)
 
-def run_bounded(cmd, cwd, log, timeout, survivors, stdin=None, keep=(), started=None, env=None,
-                errors=subprocess.STDOUT):
+def run_bounded(cmd, cwd, log, timeout, survivors, stdin=None, **more):  # more: run_all's keep, started, env, errors
     """Run cmd under its clock; return exit code or None, report its group to started and leftover PIDs to survivors."""
-    # A session of its own lets the whole group be stopped without touching ceo.py itself.
-    with subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
-                          stdout=log, stderr=errors, start_new_session=True,
-                          pass_fds=keep, env=env) as proc:
-        try:
-            if started:
-                started(proc.pid)
-            proc.communicate(input=stdin, timeout=timeout)
-            return proc.returncode
-        except subprocess.TimeoutExpired:
-            return None
-        finally:
-            # A signal to ceo.py must not cut a stop short; it is handled once the stop is done.
-            signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
-            survivors.extend(stop(proc))
-            signal.pthread_sigmask(signal.SIG_UNBLOCK, HELD)
-
-def run_all(jobs, timeout, survivors, keep=(), started=None, env=None):
+    return run_all([(cmd, cwd, log, stdin or b"")], timeout, survivors, **more)[0]
+def run_all(jobs, timeout, survivors, keep=(), started=None, env=None, errors=subprocess.STDOUT):
     """Run (cmd, cwd, log, stdin) entries concurrently under one clock; None marks each timed-out exit."""
-    procs = []
+    procs, orphans = [], subreaper(True)
     try:
         for cmd, cwd, log, stdin in jobs:
             with tempfile.TemporaryFile() as given:  # not a pipe: writing it waits for no reader
                 given.write(stdin)
-                given.seek(0)
-                procs.append(subprocess.Popen(cmd, cwd=cwd, stdin=given, stdout=log,
-                                              stderr=subprocess.STDOUT, start_new_session=True,
-                                              pass_fds=keep, env=env))
+                given.seek(0)  # below, a session of its own: its group is stopped without touching ceo.py itself
+                procs.append(subprocess.Popen(cmd, cwd=cwd, stdin=given, stdout=log, stderr=errors,
+                                              start_new_session=True, pass_fds=keep, env=env))
             if started:
                 started(procs[-1].pid)
         deadline = time.monotonic() + timeout
         while any(proc.poll() is None for proc in procs) and time.monotonic() < deadline:
+            if orphans: reap(procs)
             time.sleep(0.1)
         return [proc.poll() for proc in procs]
     finally:
+        # A signal to ceo.py must not cut a stop short; it is handled once the stop is done.
         signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
         for proc in procs:
-            survivors.extend(stop(proc))
+            survivors.extend(stop(proc, orphans))
+        if orphans:
+            reap(procs)
+            subreaper(False)  # between jobs nothing is adopted
         signal.pthread_sigmask(signal.SIG_UNBLOCK, HELD)
 def mark(log, message):
     log.write(f"\n== ceo {now()}: {message}\n".encode())
     log.flush()
 
-def api_error(log, since, began, code, answered):
-    """Explain the last CLI result's api_error, or any exit within a minute without an answer; otherwise ""."""
-    log.seek(since)
-    ledger.book(log, raw := log.read())  # what it spent, read where every agent's end passes
-    end = {}  # the CLI writes a result line for each turn of its session: the last says how it ended
+def last_result(raw):
+    """The last result line of a CLI's stream-json, or {}: it writes one for each turn, so the last says how it ended."""
+    end = {}
     for line in re.findall(rb'^\{.*"type": ?"result".*$', raw, re.M):
         with contextlib.suppress(ValueError):
             found = json.loads(line)
             end = found if found.get("type") == "result" else end
+    return end
+
+def api_error(log, since, began, code, answered):
+    """Explain the last CLI result's api_error, or any exit within a minute without an answer; otherwise ""."""
+    log.seek(since)
+    ledger.book(log, raw := log.read())  # what it spent, read where every agent's end passes
+    end = last_result(raw)
     if end.get("terminal_reason") == "api_error":
         return " ".join(str(end.get("result") or "api_error").split())
     return (f"it exited {code} in its first minute without an answer"
@@ -253,6 +259,20 @@ def read_json(path, *none):
             return data
     return none[0] if none else {}
 read_json.there = Path.exists
+def read_answer(path):
+    """The object in a file a model wrote, or {}: only a regular file at path itself, never through a link, never
+    waiting on a FIFO, and nothing raised for any bytes the model left there, nested past the parser's depth too."""
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:  # checked before open() wraps it: open() refuses a directory and would leave the descriptor open
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                return {}
+            with open(descriptor, "rb", closefd=False) as file:
+                if isinstance(data := json.loads(file.read().decode("utf-8")), dict):
+                    return data
+        finally:
+            os.close(descriptor)
+    return {}
 def once():
     """A read_json that looks at each path once: all that share it take one version of a record, there or not."""
     kept = functools.cache(lambda path: (path.exists(), read_json(path, None)))
@@ -273,7 +293,7 @@ def run_recorded(repo, slug, read=read_json):
 def event(repo, kind, slug, sentence, at=None):
     """Append one surface event to .ceo/events.jsonl, timestamped to the microsecond."""
     line = json.dumps({"time": at or datetime.now(timezone.utc).isoformat(timespec="microseconds"),
-                       "event": kind, "slug": slug, "sentence": " ".join(sentence.split())},
+                       "event": kind, "slug": slug, "sentence": " ".join(sentence.split()), "host": HOST},
                       ensure_ascii=False)  # one line, whatever a reason quoted from git held
     try:
         with open(repo / ".ceo" / "events.jsonl", "a", encoding="utf-8") as events:
@@ -289,10 +309,22 @@ def events(repo, name="events.jsonl"):
         with contextlib.suppress(ValueError, RecursionError):  # a line cut short, even inside a character, or nested too deep
             if isinstance(one := json.loads(line.decode("utf-8")), dict): found.append(one)
     return found, len(lines) - len(found)
+def edit_record(path, edit):
+    """Save edit(record) to the run's or night's record, read and written under .ceo/shared.lock; None saves nothing.
+    edit runs no process and takes no lock: flock is per open file, so a second take by this process would wait forever."""
+    with open(path.parents[2] / "shared.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if (record := edit(read_json(path))) is not None:
+            write_json(path, record)
 def note(repo, slug, **fields):
     """Add fields to the run's result.json."""
-    path = repo / ".ceo" / "runs" / slug / "result.json"
-    write_json(path, {**read_json(path), **fields})
+    edit_record(repo / ".ceo" / "runs" / slug / "result.json", lambda record: {**record, **fields})
+def one_turn(work):  # work(repo, ...) in .ceo/asks.lock's turn: a CEO's ask checked and saved, or the owner's answer to it and its joiners
+    def turn(repo, *args, **kwargs):
+        (repo / ".ceo").mkdir(exist_ok=True)
+        with open(repo / ".ceo" / "asks.lock", "a") as lock:  # flock is per open file: a turn taken inside a turn waits forever
+            return fcntl.flock(lock, fcntl.LOCK_EX) or work(repo, *args, **kwargs)
+    return turn
 
 def claim(path):
     """Hold path's lock or return None; inherited descriptors retain it until the last holder exits, including crashes."""
@@ -453,7 +485,7 @@ def code(text):
     ticks = "`" * (max(map(len, re.findall("`+", text)), default=0) + 1)
     return f"{ticks} {text} {ticks}" if "`" in text else f"`{text}`"
 def unlock(path):
-    """Remove a copy the night made, read-only or not; links in it are not followed."""
-    if path.exists():
-        subprocess.run(["chmod", "-R", "u+w", str(path)], capture_output=True)
+    """Remove a copy the night or a check made, read-only, unreadable or not; links in it are not followed."""
+    if path.exists():  # X: search on every folder, which a folder's mode 0400 withholds, so chmod and rmtree reach inside
+        subprocess.run(["chmod", "-R", "u+rwX", str(path)], capture_output=True)
         shutil.rmtree(path, ignore_errors=True)

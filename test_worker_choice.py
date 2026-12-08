@@ -133,19 +133,21 @@ class WorkerChoice(TickCase):
         self.assertIn("marker: opus ran as the reviewer", self.log(slug, "review.log"))
 
     def test_a_worker_and_reviewer_of_one_vendor_are_refused_before_anything_starts(self):
-        self.named("043-alone", "plain")  # claude's, mapped to no reviewer: it would review itself
+        self.named("043-alone", "plain")  # claude's, mapped to no reviewer: Sol reviews it, and Sol is missing
         self.named("044-twins", "astra")  # anthropic's, mapped below to opus, anthropic's too
         self.conf(anthropic="opus")
-        for name, vendor in (("043-alone", "claude"), ("044-twins", "anthropic")):
+        alone = (f"no reviewer is named for `plain` and Sol, the reviewer of every build, is missing: "
+                 f"{self.env['CEO_HOME']}/bin/sol is no program")
+        refused = {"043-alone": alone, "044-twins": SAME.format("anthropic")}
+        for name in refused:
             with self.subTest(name):
                 run = self.ceo("run", f"orders/{name}.md", "--worker", self.cmd("codex"))
-                self.assertEqual((run.returncode, run.stderr),
-                                 (2, f"ceo: refused: {SAME.format(vendor)}.\n"))
+                self.assertEqual((run.returncode, run.stderr), (2, f"ceo: refused: {refused[name]}.\n"))
                 self.assertFalse((self.repo / ".ceo").exists(), "something was created")
                 self.assertEqual(self.git("branch", "--list", "order/*"), "")
         said = self.tick("--worker", self.cmd("codex"))  # both are filed: the tick tries each and says why not
-        for name, vendor in (("043-alone", "claude"), ("044-twins", "anthropic")):
-            self.assertIn(f"ceo: not started: the run of orders/{name}.md: {SAME.format(vendor)}.", said)
+        for name in refused:
+            self.assertIn(f"ceo: not started: the run of orders/{name}.md: {refused[name]}.", said)
             self.assertFalse(self.run_dir(name).exists(), f"{name} ran")
         # On the owner's word in ceo.toml, a vendor may review its own work.
         self.conf("same_vendor_review = true", anthropic="opus")

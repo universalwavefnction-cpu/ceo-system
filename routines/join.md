@@ -16,8 +16,9 @@ Do this, in order:
 3. Commit the merge with explicit paths. Change nothing else unless this order's done-when fails; if it fails, fix
    only what it names.
 
-The work itself is `<order>`'s, which that run followed: read it for what the work is. Reviewer: check the work as
-`<order>` asks, on this round's head, and that the join keeps main's behaviour in <files>.
+The work itself is `<order>`'s, which that run followed: read it for what the work is. Reviewer: the review before
+this one read the work at <head> as `<order>` asks; check that the join keeps main's behaviour in <files> and that
+what this round changed since <head> breaks nothing.
 <worker>
 ## Done when
 ```bash

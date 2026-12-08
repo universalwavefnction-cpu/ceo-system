@@ -46,6 +46,14 @@ def ended(finding):
     """How a kept finding's command ended in a clean clone, as the owner reads it."""
     return f"exits {finding['exit']}" if finding["exit"] is not None else f"is stopped at {finding['bound']} s"
 
+def save(at, record, shown=False):
+    """Save the night's record to at under the shared lock. Only the tick writes it besides the night, and only
+    shown: what the tick saved there stays unless shown says the night sets it itself (a new notice, or filed)."""
+    def edit(old):
+        ours = {key: value for key, value in record.items() if shown or key != "shown"}
+        return ours if shown or "shown" not in old else {**ours, "shown": old["shown"]}
+    edit_record(at, edit)
+
 def night_here(repo, record, at):
     """Commit the night on main here, as the owner would by hand, under the record lock: one commit of its
     ideas and its morning note, built on main here whatever the state of origin, which only the push needs, and
@@ -59,7 +67,7 @@ def night_here(repo, record, at):
     for index, number in ideas:
         record["ideas"][index]["filed"] = number
     record.update(base=base, recorded=commit)
-    write_json(at, record)
+    save(at, record)
 
 def file_night(repo, record, at):
     """Record the night as one step, under the record lock: main here, and the folder when it is on main, at
@@ -73,13 +81,13 @@ def file_night(repo, record, at):
     if why:
         if why != record.get("unfiled"):
             record.update(unfiled=why, shown=False)
-            write_json(at, record)
+            save(at, record, shown=True)
         raise Refused(f"the night of {record['date']} is not filed yet: main here cannot move to it: {why}")
     for key in ("unfiled", "shown"):  # a push that fails later is said too
         record.pop(key, None)
     stamp(repo, night=night_line(repo, record))
     record["filed"] = True
-    write_json(at, record)
+    save(at, record, shown=True)
 
 def follow_night(repo, record, target):
     """Move main here, and the folder when it is on main, to target, which holds the night, when main here
@@ -113,7 +121,7 @@ def night_push(repo, record, at):
                 record["pending"] = commit = commit_files(
                     repo, base, files, f"Join main into the night of {record['date']}" if kept else
                     f"Night {record['date']}: {record['said']}", "the night", *([commit] if kept else []))
-                write_json(at, record)
+                save(at, record)
             done = git("push", "-q", "origin", f"{commit}:refs/heads/main", cwd=repo, timeout=NET)
             why, base = (" ".join(done.stderr.split()), base) if done.returncode else ("", commit)
     if why:
@@ -122,14 +130,14 @@ def night_push(repo, record, at):
         if RECORDED_FIRST not in note:
             record["recorded"] = commit_files(repo, record["recorded"], {record["note"]: note + RECORDED_FIRST},
                                               f"Night {record['date']}: recorded here first", "the note")
-        write_json(at, record)
+        save(at, record)
         follow_night(repo, record, record["recorded"])
         return why
     follow_night(repo, record, base)
     for index, number in ideas:
         record["ideas"][index]["filed"] = number
     record.update(recorded=commit, pushed=True)
-    write_json(at, record)
+    save(at, record)
     return ""
 
 def push_nights(repo):

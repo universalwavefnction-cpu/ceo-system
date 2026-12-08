@@ -5,8 +5,8 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from ceo_tick import (Refused, agents, asked_choices, asks_owner, awake, claude_home, events, git, groups_alive, held, now,
-                      origin, read_json, toplevel, waiting_row, write_json)
+from ceo_tick import (Refused, agents, asked_choices, asks_owner, awake, ceo_asks, claude_home, events, git, groups_alive, held,
+                      now, origin, read_json, toplevel, waiting_row, write_json)
 def rows(repo, read=read_json, cut=None, mains=None):
     """One row for each order the kernel keeps a record of in repo: first those waiting for the owner's word,
     the oldest first, as their waiting rows were written; then the others, the newest first. Each says its
@@ -32,7 +32,8 @@ def row(repo, slug, remote, read, cut, mains):
         answer = read(ceo / "answers" / f"{slug}.json")
         return {**one, "since": waiting.get("time") or one["since"], "state": "waiting",  # since it was asked
                 "question": waiting.get("question"), "detail": waiting.get("detail"),
-                "answered": answer.get("choice") if answer else None, "choices": asked_choices(waiting)}
+                "answered": answer.get("choice") if answer else None, "choices": asked_choices(waiting),
+                **ceo_asks.board(waiting, {one.stem: read(one) for one in (ceo / "waiting").glob("*.json")}, slug)}
     state, detail = situation(repo, slug, order, result, review, meta, remote, cut, mains)
     return {**one, "state": state, "detail": " ".join(str(detail).split()).rstrip(".")}
 def situation(repo, slug, order, result, review, meta, remote, cut=None, mains=None):
@@ -44,9 +45,8 @@ def situation(repo, slug, order, result, review, meta, remote, cut=None, mains=N
         return "in progress", "a worker is building it" if alive else "cut off; the next tick settles it"
     if result.get("state") == "waiting":  # its owner's pick, of mocks or spins, from before they left the kernel
         return "needs attention", f"{'mocks' if result.get('mocks') else 'spins'} left the kernel, so its pick is taken no more: cut it"
-    if result.get("state") != "done":  # a bug's failed reproduction the owner answered is closed
-        return ("finished", result["closed"]) if result.get("closed") else (
-            "needs attention", result.get("reason") or "its test does not pass")
+    if result.get("state") != "done":
+        return "needs attention", result.get("reason") or "its test does not pass"
     if result.get("mocks"):
         return "finished", f"mock {result['picked']} picked; branch {result['branch']} kept for a new order"
     if result.get("attention"):

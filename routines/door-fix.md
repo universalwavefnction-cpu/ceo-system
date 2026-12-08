@@ -17,8 +17,9 @@ Do this, in order:
    only to make a test pass.
 3. Commit with explicit paths, and end with `git status --porcelain` printing nothing.
 
-The work itself is `<order>`'s, which that run followed: read it for what the work is. Reviewer: check the work as
-`<order>` asks, on this round's head, and that what the door's log shows failing passes on it.
+The work itself is `<order>`'s, which that run followed: read it for what the work is. Reviewer: the review before
+this one read the work at <head> as `<order>` asks; check that what the door's log shows failing passes on this
+round's head and that what this round changed since <head> breaks nothing.
 <worker>
 ## Done when
 ```bash

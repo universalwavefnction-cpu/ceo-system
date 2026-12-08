@@ -260,6 +260,16 @@ class Table(ScoreCase):
         self.assertEqual(rows["round-1 share"], "67 % (4 of 6)")
         self.assertEqual(rows["send to merge, median"], "4.5 h")
 
+    def test_a_merge_trains_riders_are_their_orders_and_the_train_is_one_merge(self):
+        repo = self.repo()
+        self.commit(repo, "2026-10-18T08:00:00Z", "Slow filed", {"orders/010-a.md": order("Slow")})
+        self.commit(repo, "2026-10-18T11:00:00Z", "Fast filed", {"orders/011-b.md": order("Fast", "\nROUND: 2\n")})
+        self.commit(repo, "2026-10-18T12:00:00Z", "Fast (#1)\n\nSlow (#2)")
+        self.commit(repo, "2026-10-19T12:00:00Z", "Nobody (#3)\n\nNot merged here:\n\nSlow (#4)")
+        rows = self.column(*WEEK, str(repo))
+        self.assertEqual([rows["merges"], rows["round-1 share"], rows["send to merge, median"]],
+                         ["2", "50 % (1 of 2)", "2.5 h"])
+
     def test_the_folders_events_and_waiting_rows(self):
         repo = self.repo()
         self.commit(repo, "2026-10-18T10:00:00Z", "One (#1)")

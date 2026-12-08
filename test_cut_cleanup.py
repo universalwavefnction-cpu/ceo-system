@@ -2,9 +2,13 @@
 import contextlib
 import io
 import os
+import shlex
+import shutil
 import subprocess
 import sys
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import ceo_tick
@@ -234,6 +238,90 @@ class CutCleanup(DoorCase):
                 self.assertEqual(self.git("for-each-ref", "--format=%(objectname)", ref), saved[0],
                                  "sweep deleted the branch holding concurrent work")
                 self.assertNotIn(f"removed the branch order/{slug}", out.getvalue())
+
+    def test_sweep_keeps_a_run_whose_detached_head_moved_and_holds_head_while_its_checkout_goes(self):
+        for number, timing in ((52, "tombstone"), (53, "removal")):
+            with self.subTest(timing=timing):
+                slug = f"{number:03}-{timing}"
+                wt = self.finished(slug)
+                self.git("-C", str(wt), "checkout", "-q", "--detach")
+                for path in (wt, self.run_dir(slug), self.repo / "orders" / f"{slug}.cut"):
+                    age(path)
+                real_write, real_rmtree = ceo_tick.write_json, shutil.rmtree
+                tried = []
+
+                def commit():
+                    tried.append(subprocess.run(["git", "-C", str(wt), "commit", "-q", "--allow-empty", "-m", "Later"],
+                                                env=self.env, capture_output=True, text=True))
+
+                def after_write(path, data):
+                    real_write(path, data)
+                    if timing == "tombstone" and path == self.repo / ".ceo/swept" / slug:
+                        commit()
+
+                def before_removal(path, *args, **kwargs):
+                    if timing == "removal" and not tried and path == wt:
+                        commit()
+                    return real_rmtree(path, *args, **kwargs)
+
+                with patch.dict(os.environ, self.env), patch.object(ceo_tick, "write_json", after_write), \
+                        patch.object(shutil, "rmtree", before_removal), contextlib.redirect_stdout(io.StringIO()) as out:
+                    ceo_tick.sweep(self.repo)
+                self.assertEqual(len(tried), 1, "the concurrent commit was not tried")
+                if timing == "tombstone":
+                    self.assertEqual(tried[0].returncode, 0, tried[0].stderr)
+                    self.retained(slug, wt)
+                    self.assertEqual(self.git("-C", str(wt), "log", "-1", "--format=%s"), "Later")
+                    self.assertTrue((self.run_dir(slug) / "result.json").is_file(), "the kept checkout lost its run")
+                    self.assertIn(f"not removed: .ceo/wt/{slug}: its HEAD moved", out.getvalue())
+                    self.assertFalse(Path(self.git("-C", str(wt), "rev-parse", "--absolute-git-dir"), "HEAD.lock").exists())
+                else:
+                    self.assertIn("HEAD.lock", tried[0].stderr)  # refused, not saved into a checkout that is going
+                    self.assertNotEqual(tried[0].returncode, 0)
+                    self.removed(slug, wt)
+                    self.assertFalse(self.run_dir(slug).exists())
+
+    def test_sweep_refuses_a_detached_commit_begun_before_its_checkout_went(self):
+        slug = "054-in-flight"
+        wt = self.finished(slug)
+        self.git("-C", str(wt), "checkout", "-q", "--detach")
+        for path in (wt, self.run_dir(slug), self.repo / "orders" / f"{slug}.cut"):
+            age(path)
+        ready, release = self.tmp / "ready", self.tmp / "release"
+        hook = self.tmp / "hooks" / "commit-msg"  # holds the commit before it moves HEAD, for 30 s at most
+        hook.parent.mkdir()
+        hook.write_text(f"#!/bin/sh\n: > {shlex.quote(str(ready))}\nn=0\n"
+                        f"while [ ! -f {shlex.quote(str(release))} ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n+1)); done\n")
+        hook.chmod(0o755)
+        real_git, real_rmtree = ceo_tick.git, shutil.rmtree
+        begun, said = [], []
+
+        def before_removal(path, *args, **kwargs):
+            if not begun and path == wt:
+                begun.append(subprocess.Popen(
+                    ["git", "-c", f"core.hooksPath={hook.parent}", "-C", str(wt), "commit", "-q", "--allow-empty",
+                     "-m", "Later"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                self.addCleanup(begun[0].communicate, timeout=60)
+                deadline = time.monotonic() + 30
+                while not ready.exists() and begun[0].poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists() and begun[0].poll() is None, "the commit did not reach its hook")
+            return real_rmtree(path, *args, **kwargs)
+
+        def before_prune(*args, **kwargs):  # the checkout is gone and its lock released; its HEAD reflog is not yet
+            if args[:2] == ("worktree", "prune") and begun and not said:
+                release.touch()
+                said.append(begun[0].communicate(timeout=60)[1])
+            return real_git(*args, **kwargs)
+
+        with patch.dict(os.environ, self.env), patch.object(ceo_tick, "git", before_prune), \
+                patch.object(shutil, "rmtree", before_removal), contextlib.redirect_stdout(io.StringIO()):
+            ceo_tick.sweep(self.repo)
+        self.assertEqual(len(said), 1, "the commit was not let go before the prune")
+        self.assertNotEqual(begun[0].returncode, 0, "saved into a HEAD reflog that the prune then deleted")
+        self.assertIn("HEAD", said[0])
+        self.removed(slug, wt)
+        self.assertFalse(self.run_dir(slug).exists())
 
     def test_sweep_keeps_a_branch_checked_out_elsewhere(self):
         slug = "051-held-branch"

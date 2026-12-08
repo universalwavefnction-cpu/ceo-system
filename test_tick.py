@@ -1008,13 +1008,13 @@ class Review(TickCase):
         self.assertEqual(review["verdict"], "fails")
         self.assertEqual([(f["exit"], f["counts"]) for f in review["findings"]], [(1, True), (0, False)])
 
-    def test_answer_that_cannot_be_read_is_blocked_never_survives(self):
+    def test_answer_that_cannot_be_read_is_retried_never_survives(self):
         for number, mode in enumerate(("garbage", "no-command")):
             with self.subTest(mode):
                 done = self.review_after_a_run(f"03{number + 2}-{mode}", mode)
                 self.assertEqual(done.returncode, 2, done.stderr)
                 review = self.read(f"03{number + 2}-{mode}", "review.json")
-                self.assertEqual(review["verdict"], "blocked")
+                self.assertEqual((review["verdict"], len(review["retries"])), ("retry", 1))
                 self.assertIn("cannot be read", review["reason"])
         # No answer at all, in the first minute, is an api error and no verdict: it is made again.
         done = self.review_after_a_run("034-silent", "silent")
@@ -1096,12 +1096,13 @@ class Review(TickCase):
         review = self.read("039-limit", "review.json")
         self.assertEqual((review["verdict"], len(review["retries"])), ("survives", 3), review["reason"])
 
-    def test_unreadable_review_retries_even_after_the_api_retry_cap(self):
+    def test_unreadable_review_after_the_api_retry_cap_stays_blocked(self):
         review, _ = self.blocked_by_the_limit("040-unreadable", last="garbage")
+        self.assertIn("cannot be read", review["reason"])
         self.idle_tick()
         found = self.read("040-unreadable", "review.json")
         self.assertEqual((found["verdict"], found["reason"], found["retries"]),
-                         ("retry", review["reason"], review["retries"]))
+                         ("blocked", review["reason"], review["retries"]))
 
     def test_review_limit_heals_same_day_only_after_a_new_successful_login(self):
         self.done_run("045-recovered")

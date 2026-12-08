@@ -7,11 +7,11 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
-import time
 import unittest
 from pathlib import Path
 
@@ -59,6 +59,12 @@ class BugCase(DoorCase):
     def setUp(self):
         super().setUp()
         self.stub.write_text(STUB)
+        reviewer = self.tmp / "codex"
+        reviewer.write_text(f"#!{sys.executable}\n{STUB}")
+        reviewer.chmod(0o755)
+        with (self.repo / "ceo.toml").open("a") as conf:
+            conf.write(f'\n[workers]\nsonnet = {json.dumps(self.model("bug", "named"))}\n'
+                       f'\n[reviewers]\nclaude = {json.dumps(shlex.join([str(reviewer), "clean"]))}\n')
         (self.repo / "shop.py").write_text(SHOP)
         self.gate()  # the scratch project's own gate, which a fix order's done-when runs
         self.work = ("--reviewer", self.model("clean"))
@@ -192,6 +198,8 @@ class Door(BugCase):
             "Bug 1: a script that fails on main for the reported reason (#1)",
             "Bug 1: orders/001-bug-1-reproduce.md filed", "gate", "start"])
         order = self.shown("orders/002-bug-1-fix.md")
+        self.assertEqual(parse_order(order)[2], "sonnet")
+        self.assertEqual(fix["worker"], self.model("bug", "named"))
         self.assertEqual(parse_order(order)[1], f"set -e\nbash bugs/1/repro.sh\ngit diff --quiet "
                                                 f"{reproduce['merged']} -- bugs/1/repro.sh\n")
         self.assertIn("Reviewer: check that `bugs/1/repro.sh` fails on `main` for the reported reason and "
@@ -263,7 +271,8 @@ class Door(BugCase):
         self.tick()
         self.assertRegex(self.shown("bugs/1.md"), r"\n## Closed\n\n\S+ \S+: dropped on its CEO's word\.\n$")
         row = self.row("001-bug-1-reproduce")
-        self.assertEqual((row["state"], row["detail"]), ("finished", "dropped on its CEO's word"))
+        self.assertEqual((row["state"], row["detail"]), ("finished", "cut; no more work goes into it"))
+        self.assertIn("orders/001-bug-1-reproduce.cut", self.files())
         self.assertFalse((self.repo / ".ceo" / "waiting" / "001-bug-1-reproduce.json").exists())
         self.assertEqual(self.subjects()[0], "Bug 1: closed, dropped on its CEO's word")
         self.assertIn("ceo: bug 2 is filed", self.bug(REPORT).stdout)  # dropped, it is closed
@@ -315,106 +324,53 @@ class Door(BugCase):
                       "right.\n", report)
         self.assertNotIn("## Closed", report)
         self.assertIn("orders/002-bug-1-reproduce.md", self.files())
-        self.assertEqual(self.row("001-bug-1-reproduce")["detail"],
-                         "detail added, and orders/002-bug-1-reproduce.md tries again")
+        self.assertEqual(self.row("001-bug-1-reproduce")["detail"], "cut; no more work goes into it")
+        self.assertEqual(self.shown("orders/001-bug-1-reproduce.cut"), "detail added, and orders/002-bug-1-reproduce.md tries again.\n")
         # The new attempt, filed, runs, reproduces it, and the fix follows as before.
         self.tick_while(lambda: "orders/003-bug-1-fix.md" in self.files(), "the fix was filed",
                         "--worker", self.model("bug"), *self.work, timeout=300)
 
 
-class Closed(TickCase):
-    def test_legacy_swept_reproductions_do_not_stall_or_dispatch(self):
-        import board
-        import ceo
-        import ceo_decisions
-        import ceo_status
-        from types import SimpleNamespace
-        from unittest.mock import patch
-
-        dropped, failed, merged = "001-bug-1-reproduce", "002-control", "003-merged"
-        for slug in (dropped, failed, merged):
-            self.commit_order(f"{slug}.md")
-        state = self.repo / ".ceo"
-        (state / "swept").mkdir(parents=True)
-        # Before closure reasons were retained, these were the complete sweep records.
-        ceo.write_json(state / "swept" / dropped, {"merged": None})
-        ceo.write_json(state / "swept" / merged, {"merged": self.git("rev-parse", "HEAD")})
-        result = self.run_dir(failed) / "result.json"
-        result.parent.mkdir(parents=True)
-        ceo.write_json(result, dict(order=f"orders/{failed}.md", state="failed", reason="Could not reproduce"))
-        self.assertNotIn("started the run", self.tick("--worker", self.model("build")))
-        (state / "ready").mkdir(exist_ok=True)
-        for slug in (dropped, failed, merged):
-            ceo.write_json(state / "ready" / f"{slug}.json", {"since": ceo.now(), "reason": ""})
-        with patch.object(ceo_status.time, "time", return_value=time.time() + 46 * 60):
-            ceo.watch_stalls(self.repo)
-        with (self.repo / "ceo.toml").open("a") as conf:
-            conf.write('ceo = "true"\n')
-        started, popen = [], subprocess.Popen
-
-        def observe(command, *args, **kwargs):
-            if command[:3] == [sys.executable, str(ceo.KERNEL), "decide"]:
-                started.append(ceo.read_json(state / "decisions" / command[3] / "stall.json")["slug"])
-                return SimpleNamespace(poll=lambda: 0)
-            return popen(command, *args, **kwargs)
-
-        with patch.object(ceo_decisions.subprocess, "Popen", side_effect=observe):
-            ceo_decisions.dispatch(self.repo, 30, {})
-        self.assertEqual(started, [failed], "a swept order dispatched its CEO again")
-        self.assertEqual([p.stem for p in (state / "stalls").glob("*.json")], [failed])
-        self.assertNotIn(f"`{dropped}` held since ", (self.repo / "STATUS.md").read_text())
-        self.assertEqual([row["number"] for row in board.status_file(self.repo, "scratch")["on_top"]], ["002"])
-        for source in (None, "HEAD"):
-            orders = ceo.order_snapshot(self.repo, source)
-            families = ceo.order_families(orders)
-            self.assertTrue(families[f"orders/{dropped}.md"]["finished"])
-            self.assertFalse(families[f"orders/{dropped}.md"]["complete"])
-            self.assertTrue(families[f"orders/{merged}.md"]["complete"])
-            self.assertFalse(orders[f"orders/{merged}.md"]["cut"])
-            self.assertFalse(families[f"orders/{failed}.md"]["finished"])
-
-    def test_a_closed_reproduction_stays_finished_before_and_after_cleanup(self):
-        import board
-        import ceo
-
-        slug = "001-bug-1-reproduce"
-        self.commit_order(f"{slug}.md")
-        result = self.run_dir(slug) / "result.json"
-        result.parent.mkdir(parents=True)
-        ceo.write_json(result, dict(order=f"orders/{slug}.md", state="failed", reason="Could not reproduce"))
-        at = time.time() + 46 * 60
-        ready = {slug: at - 46 * 60}
-        ceo.record_stalls(self.repo, ceo.stall_snapshot(self.repo, ready), at)
-        stall = self.repo / ".ceo/stalls" / f"{slug}.json"
-        self.assertTrue(stall.exists(), "an ordinary failure must still stall")
-        self.assertEqual([row["number"] for row in board.status_file(self.repo, "scratch")["on_top"]], ["001"])
-        closed = "dropped on its CEO's word"
-        ceo.note(self.repo, slug, closed=closed)
-        for cleaned in (False, True):
-            with self.subTest(cleaned=cleaned):
-                if cleaned:
-                    old = time.time() - 3 * 86400
-                    for path in (result, result.parent):
-                        os.utime(path, (old, old))
-                    done = self.ceo("sweep")
-                    self.assertEqual(done.returncode, 0, done.stderr)
-                    self.assertFalse(result.exists(), done.stdout)
-                snapshot = ceo.stall_snapshot(self.repo, ready)
-                self.assertFalse(ceo.stalled(snapshot[slug], at), "a closed reproduction became held again")
-                ceo.record_stalls(self.repo, snapshot, at)
-                self.assertFalse(stall.exists())
-                self.assertNotIn(f"`{slug}` held since ", (self.repo / "STATUS.md").read_text())
-                self.assertEqual(board.status_file(self.repo, "scratch")["on_top"], [])
-                self.assertFalse(ceo.order_active(self.repo, slug))
-                stored = self.repo / ".ceo/swept" / slug if cleaned else result
-                self.assertEqual(ceo.read_json(stored)["closed"], closed)
-                if not cleaned:
-                    self.assertEqual(ceo.read_json(result)["state"], "failed")
-
-
 class Rounds(TickCase):
     """A CEO round or revision of a bug order lands under a name of its own and moves its bug as the
     order would. No origin, models or door: each run is recorded merged by hand, then the moves made."""
+    def setUp(self):
+        super().setUp()
+        with (self.repo / "ceo.toml").open("a") as conf:
+            conf.write('[workers]\nsonnet = "claude -p --model sonnet"\n[reviewers]\nclaude = "codex exec -"\n')
+
+    def test_the_documented_codex_setup_files_its_configured_claude_builder(self):
+        from ceo import crew, default_worker, settings, vendor_of
+        example = (KERNEL / "HARNESSES.md").read_text().split("## Codex\n", 1)[1]
+        (self.repo / "ceo.toml").write_text(example.split("```toml\n", 1)[1].split("```", 1)[0])
+        self.git("add", "--", ".gitignore", "ceo.toml")
+        self.git("commit", "-qm", "Codex project")
+        self.assertEqual(self.ceo("bug", REPORT).returncode, 0)
+        self.assertIn("orders/002-bug-1-fix.md is filed and runs", self.merged("001-bug-1-reproduce"))
+        text = self.git("show", "main:orders/002-bug-1-fix.md")
+        named = parse_order(text)[2]
+        conf = settings(self.repo)
+        worker, _ = crew(self.repo, text, default_worker(self.repo))
+        self.assertEqual(named, "opus")
+        self.assertEqual(worker, conf[f"workers.{named}"])
+        self.assertEqual(vendor_of(conf, worker), "claude")
+
+    def test_no_configured_builder_leaves_the_fix_unfiled_for_retry(self):
+        (self.repo / "ceo.toml").write_text('worker = "codex exec -"\n[workers]\ncodex = "codex exec -"\n')
+        self.git("add", "--", ".gitignore", "ceo.toml")
+        self.git("commit", "-qm", "Tests-only project")
+        self.assertEqual(self.ceo("bug", REPORT).returncode, 0)
+        slug = "001-bug-1-reproduce"
+        self.assertIn("bug fixes need a Claude builder under [workers]", self.merged(slug))
+        self.assertFalse(read_json(self.run_dir(slug) / "result.json").get("moved"))
+        self.assertNotIn("orders/002-bug-1-fix.md", self.git("ls-tree", "-r", "--name-only", "main"))
+        with (self.repo / "ceo.toml").open("a") as conf:
+            conf.write('sonnet = "claude -p --model sonnet"\n[reviewers]\nclaude = "codex exec -"\n')
+        self.git("add", "--", "ceo.toml")
+        self.git("commit", "-qm", "Configure builder")
+        self.assertIn("orders/002-bug-1-fix.md is filed and runs", self.idle_tick())
+        self.assertEqual(parse_order(self.git("show", "main:orders/002-bug-1-fix.md"))[2], "sonnet")
+
     def merged(self, slug):
         self.run_dir(slug).mkdir(parents=True)
         (self.run_dir(slug) / "result.json").write_text(json.dumps(

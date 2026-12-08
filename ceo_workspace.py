@@ -3,16 +3,20 @@ from ceo_orders import *  # Where and whether a model runs: the floors, a clean 
 ISOLATION = {"claude": "--setting-sources project", "claude-auto": "--setting-sources project"}
 ROUTING = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")  # the owner's own
 ROUTING += ("OPENAI_BASE_URL", "GOOGLE_GEMINI_BASE_URL")  # Codex's and Gemini's; their API keys are their login
-VENDORS = {"codex": "openai", "gemini": "google"}  # a program's vendor where vendor.<program> names none
-
+VENDORS = {"codex": "openai", "gemini": "google", "sol": "openai"}  # a program's vendor where vendor.<program> names none
+KERNEL_CREDENTIALS = ("GH_TOKEN", "GITHUB_TOKEN", "TELEGRAM_BOT_TOKEN")
+def check_environment(env=None):
+    """Keep the check's environment, except credentials reserved for the kernel."""
+    return {name: value for name, value in (os.environ if env is None else env).items()
+            if name not in KERNEL_CREDENTIALS}
 def wait_recheck(repo):
     """Wait for the one-minute load to drop below the CPU count, bounded by recheck_wait seconds."""
     deadline = time.monotonic() + float(settings(repo).get("recheck_wait", 300))
     while (left := deadline - time.monotonic()) > 0 and os.getloadavg()[0] >= (os.cpu_count() or 1):
         time.sleep(min(1, left))
-
 def completion_checks(repo, script, checks, timeout, survivors, **bounded):
     """Judge each (worktree, log, record), retrying only failures once and keeping each output tail."""
+    bounded["env"] = check_environment(bounded.get("env"))
     for tree, _, record in checks:
         # Check committable work before tests add their own files; ignored output needs no commit.
         left = git(*CHANGES, "--", ":(top,exclude).ceo",
@@ -38,7 +42,6 @@ def completion_checks(repo, script, checks, timeout, survivors, **bounded):
         for _, log, _ in checks:
             mark(log, "done-when: waiting for load to fall before its one re-run")
         wait_recheck(repo)
-
 def free_ram():
     """Bytes of RAM free or reclaimable at once: Linux's MemAvailable, else (macOS) vm_stat's free,
     inactive and speculative pages."""
@@ -48,7 +51,6 @@ def free_ram():
     out = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True).stdout
     pages = re.findall(r"Pages (?:free|inactive|speculative):\s*(\d+)", out)
     return int(re.search(r"page size of (\d+)", out)[1]) * sum(map(int, pages))
-
 def quota(command, repo, timeout=60):
     """What a `quota_cmd` of ceo.toml prints: {"left": share left, 0 to 100}, or {"trouble": why not}."""
     with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError), tempfile.TemporaryFile(mode="w+") as output:
@@ -59,7 +61,6 @@ def quota(command, repo, timeout=60):
             if 0 <= left <= 100:
                 return {"left": left}
     return {"trouble": f"`{command}` printed no number from 0 to 100"}
-
 def vendor_of(conf, model, role="the model"):
     """The vendor of model's program, as `vendor.<program>` in ceo.toml (conf) names it, else VENDORS says
     by its name: codex is openai's, gemini google's, every other program claude's."""
@@ -68,7 +69,6 @@ def vendor_of(conf, model, role="the model"):
         return conf.get(f"vendor.{program}", VENDORS.get(program, "claude"))
     except (ValueError, IndexError):  # a command from an order or ceo.toml, which no flag check saw
         raise Refused(f"{role} `{model}` is no command") from None
-
 # The capacity refusals admit() and draw() raise, each from its start: such a start waits for room, never for a CEO.
 FLOOR = re.compile(r"below the (?:disk|RAM) floor: |the \S+ quota is at \S+ %, under its floor of "
                    r"|the machine is swapping: |the machine's memory budget is spent: ")
@@ -79,7 +79,6 @@ def low_disk(repo):
         floor = settings(repo).get("disk_floor_gb", 20)
         return isinstance(floor, (int, float)) and shutil.disk_usage(repo).free / GB < floor
     return False
-
 def admit(repo, model):
     """Refuse before anything starts while free disk or RAM is below its floor in ceo.toml, or the quota
     of the model's vendor (vendor_of's), as `quota_cmd.<vendor>` prints it, is
@@ -102,7 +101,6 @@ def admit(repo, model):
         raise Refused(f"the {vendor} quota cannot be read: {read['trouble']}")
     if read["left"] < floors[2]:
         raise Refused(f"the {vendor} quota is at {read['left']:g} %, under its floor of {floors[2]:g} %")
-
 def pressure():
     """Why the machine swaps, or "": macOS's own memory pressure level, else Linux's stall reading. Swap in
     use is no sign alone: macOS keeps gigabytes of it long after the pressure that wrote it has passed."""
@@ -114,7 +112,6 @@ def pressure():
         some = float(re.search(r"^some avg10=([\d.]+)", Path("/proc/pressure/memory").read_text(), re.M)[1])
         return f"some task waited on memory {some:g} % of the last 10 s" if some >= 10 else ""
     return ""
-
 def draw(repo, kind, slug, shares=1):
     """Draw shares GB for an agent from the machine's one memory budget, memory_budget_gb in $CEO_HOME/
     machine.toml (its RAM by default), one CEO at a time: the share's descriptor, newly drawn or inherited,
@@ -143,14 +140,12 @@ def draw(repo, kind, slug, shares=1):
         share = claim(mine)
         mine.write_text(str(shares))
         return share
-
 def isolation(repo, model):
     """The flags, last on its command line, that keep model's CLI to its folder: claude's, or
     isolation.<program> in ceo.toml; None for a program that is no agent CLI and has no login."""
     program = Path(shlex.split(model)[0]).name
     flags = settings(repo).get(f"isolation.{program}", ISOLATION.get(program))
     return None if flags is None else shlex.split(str(flags))
-
 def keep_answer(repo, model):
     """Keep when model last gave a real answer, to stand in for its probe: never in login.json, where this write
     could lose a failure the tick wrote at that moment. Runs and reviews take turns by a lock beside tick.lock,
@@ -159,19 +154,18 @@ def keep_answer(repo, model):
     with contextlib.suppress(OSError), open(path.with_suffix(".lock"), "a") as turn:
         fcntl.flock(turn, fcntl.LOCK_EX)
         write_json(path, {**read_json(path), model: answered})
-
 def clean(repo, model):
     """The command line (None without a model) and environment model starts with, to see only this
-    repository: its CLI's isolation, no Anthropic routing unless ceo.toml's keep_env names it."""
+    repository: its CLI's isolation, no kernel credentials, routing only as ceo.toml's keep_env names it."""
     keep = str(settings(repo).get("keep_env", "")).split()
-    env = {name: value for name, value in os.environ.items() if name in keep or name not in ROUTING}
+    env = {name: value for name, value in os.environ.items()
+           if name not in KERNEL_CREDENTIALS and (name in keep or name not in ROUTING)}
     return model and shlex.split(model) + (isolation(repo, model) or []), env
-
 def dry_environment(repo):
     """A base proof borrows only the kept tick's named environment, never its Python installation."""
     named = ("PATH", "HOME", "CEO_HOME", *str(settings(repo).get("keep_env", "")).split())
     env = {key: os.environ[key] for key in named
-           if key in os.environ and key not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
+           if key in os.environ and key not in (*KERNEL_CREDENTIALS, "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
     if virtual := os.environ.get("VIRTUAL_ENV"):
         virtual = Path(os.path.abspath(virtual))
         root = virtual.resolve()
@@ -182,7 +176,6 @@ def dry_environment(repo):
                GIT_AUTHOR_NAME="CEO kernel", GIT_COMMITTER_NAME="CEO kernel",
                GIT_AUTHOR_EMAIL="ceo@localhost", GIT_COMMITTER_EMAIL="ceo@localhost")
     return env
-
 def dry_run(repo, slug, base, script, log, timeout, survivors, lock, **bounded):
     """Run the first before-worker proof once in clone()'s clean copy, keeping its exit and tail."""
     copy = repo / ".ceo" / f"{slug}.dry-run"
@@ -207,7 +200,6 @@ def dry_run(repo, slug, base, script, log, timeout, survivors, lock, **bounded):
     finally:
         shutil.rmtree(copy, ignore_errors=True)
     return record
-
 def crew(repo, text, worker=None, reviewer=None):
     """Resolve the named worker and its cross-vendor reviewer."""
     named = parse_order(text)[2]
@@ -216,13 +208,19 @@ def crew(repo, text, worker=None, reviewer=None):
     conf = settings(repo)
     worker = str(conf.get(f"workers.{named}", named))
     vendor = vendor_of(conf, worker, "the order's worker")
-    reviewer = str(conf.get(f"reviewers.{named}", conf.get(f"reviewers.{vendor}", worker)))
+    reviewer = conf.get(f"reviewers.{named}", conf.get(f"reviewers.{vendor}"))
+    if reviewer is None:  # no line names one: Sol at max reviews every build, never the builder itself
+        sol = home() / "bin" / "sol"
+        if not os.access(sol, os.X_OK):
+            raise Refused(f"no reviewer is named for `{named}` and Sol, the reviewer of every build, is missing: "
+                          f"{sol} is no program")
+        reviewer = shlex.quote(str(sol))
+    reviewer = str(reviewer)
     if vendor_of(conf, reviewer, "its reviewer") == vendor and conf.get("same_vendor_review") is not True:
         raise Refused(f"the order's worker and its reviewer are both of the vendor {vendor}: name another "
                       f"vendor's reviewer for {vendor} under [reviewers] in ceo.toml, or set "
                       "same_vendor_review = true")
     return worker, reviewer
-
 def excluded(repo):
     """The sparse-checkout patterns that keep the folders ceo.toml's [checkout] exclude lists, evidence
     no test reads, out of a checkout; git still carries them. [] keeps a checkout whole."""
@@ -232,13 +230,11 @@ def excluded(repo):
     literal = [re.sub(r"([*?[\\])", r"\\\1", folder.strip("/")) for folder in folders]
     patterns = [f"!/{folder}/" for folder in literal if folder]
     return ["/*", *patterns] if patterns else []
-
 def checkout(path, patterns, *how):
     """The git steps that check out path, made with --no-checkout, as how says, without what patterns
     keep out: sparse is a matter of the checkout, so no commit or merge made in it changes."""
     sparse = [["-C", str(path), "sparse-checkout", "set", "--no-cone", *patterns]] if patterns else []
     return [*sparse, ["-C", str(path), "checkout", "-q", *how]]
-
 def worktree(repo, path, ref, *options, lock):
     """git worktree add, with its options, of path at ref, checked out as excluded() says; the git that
     failed, else the last that ran."""
@@ -249,15 +245,29 @@ def worktree(repo, path, ref, *options, lock):
         if done.returncode:
             break
     return done
-
-def clone(repo, commit, path, lock, url=None, door=False):
+def discard(path):
+    """Remove path; what a leftover process keeps there is renamed aside in its folder, so the place is free.
+    Never raises; set-aside folders a day old are removed. Nothing reads a hidden .<name>.aside-<ns>."""
+    path = Path(path)
+    shutil.rmtree(path, ignore_errors=True)
+    with contextlib.suppress(OSError):
+        if os.path.lexists(path):
+            os.rename(path, path.with_name(f".{path.name}.aside-{time.time_ns()}"))
+    with contextlib.suppress(OSError):  # an unreadable folder holds nothing to clear
+        for old in path.parent.glob(".*.aside-*"):
+            stamp = re.fullmatch(r"\..+\.aside-([0-9]+)", old.name)
+            if stamp and int(stamp[1]) < time.time_ns() - DAY * 10**9:
+                shutil.rmtree(old, ignore_errors=True)
+def clone(repo, commit, path, lock, url=None, door=False, independent=False):
     """Make path a clean copy of commit, from url (origin) or the repository; return what went wrong,
     or "". A clone shares no branches with the repository; only the door's keeps origin, to push."""
-    shutil.rmtree(path, ignore_errors=True)
+    discard(path)
     common = str((repo / git("rev-parse", "--git-common-dir", cwd=repo).stdout.strip()).resolve())
     main = "" if door else rev(repo, "refs/remotes/origin/main")
-    for step in (["clone", "-q", "--no-checkout", *(["--reference", common, url] if url
+    for step in (["clone", "-q", "--no-checkout", *(["--dissociate"] if independent else []), *(["--reference", common, url] if url
                                                      else ["--shared", common]), str(path)],
+                 # Dissociation omits objects reachable only through the source's tracking refs.
+                 *([["-C", str(path), "fetch", "-q", "--no-tags", common, main]] if independent and main else []),
                  *checkout(path, excluded(repo), "--detach", commit),
                  *([] if door else [["-C", str(path), "remote", "remove", "origin"]]),
                  # Removing origin deletes its tracking refs; restore the fetched comparison bases.
@@ -268,3 +278,6 @@ def clone(repo, commit, path, lock, url=None, door=False):
         if done.returncode:
             return done.stderr.strip() or f"git {step[-2]} failed"
     return ""
+def main_fetched(repo, *keep):
+    """Whether origin's main reached the folder's refs/remotes/origin/main, where the door reads what landed and what is cut."""
+    return git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", timeout=NET, cwd=repo, pass_fds=keep).returncode == 0

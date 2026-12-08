@@ -36,7 +36,7 @@ def entries(text, report=None, replay=None):
             if replay:
                 replay(entry)
             history.append(entry)
-        except Exception as why:  # One unreadable or unappliable journal line must not stop the others.
+        except Exception as why:  # One bad journal line must not stop the others.
             if report:
                 report(f"decisions.md:{number}: skipped decision: {type(why).__name__}: {why}")
     return history
@@ -76,10 +76,18 @@ def merge_head(answer, records):
         raise Refused("merge accepts must name exactly every counting finding")
     return result["head"]
 
+def unbuilt(records):
+    """Whether the stopped run's worker refused its order as written wrong before it built anything: that round is not spent.
+    A run resumed from a kept branch began at work an earlier worker built, so its head at its base proves nothing."""
+    result, lock = (records or {}).get("result.json", {}), (records or {}).get("lock.json", {})
+    return bool(result.get("state") == "failed" and str(result.get("reason")).startswith(WRITTEN_WRONG)
+                and result.get("head") and result["head"] == lock.get("base")
+                and not result.get("resumed_from") and not lock.get("resumed_from"))
+
 def next_number(files):
     """The next free three-digit order number of files, drafts too."""
     taken = {int(m[1]) for name in files if (m := re.match(r"(?:drafts/)?orders/(\d+)-", name))}
-    # Plans name three digits only; four-digit legacy orders occupy numbers no revision can take.
+    # Plans name three digits; four-digit legacy orders hold numbers no revision can take.
     number = max((one for one in taken if one < 1000), default=0) + 1
     if number > 999:
         number = next((one for one in range(1, 1000) if one not in taken), 0)
@@ -111,6 +119,8 @@ def transform(raw, files, stall, cap, at, records=None):
         question = answer.get("question", "")
         if decision == "ask" and (not isinstance(question, str) or not question.strip()):
             raise Refused("DECISION.json needs one question")
+        if decision == "ask" and asks_owner(dict(decision=key, question=question, reason=reason)):
+            ceo_asks.refuse(answer, records, stall, Refused)
         current = "" if idle else files[path]
         if decision == "merge":
             head = merge_head(answer, records or {})
@@ -122,14 +132,13 @@ def transform(raw, files, stall, cap, at, records=None):
             if not isinstance(text, str):
                 raise Refused("DECISION.json needs the whole order text")
             title, gate = parse_order(text)[:2]
-            # JSON decoded the order once: refuse extra escaping; let the drafter correct the shell text.
+            # JSON decoded the order once: refuse extra escaping; the drafter corrects the shell text.
             try:
                 before = re.split(r"(\\+)", parse_order(current)[1])
             except Refused:
                 before = []
             after = re.split(r"(\\+)", gate)
-            if before != after and len(before) == len(after) and all(
-                    drafted == prior or i % 2 and drafted == prior * 2
+            if before != after and len(before) == len(after) and all(drafted == prior or i % 2 and drafted == prior * 2
                     for i, (prior, drafted) in enumerate(zip(before, after))):
                 raise Refused("the done-when only doubles the current order's backslashes; preserve its shell escaping")
             family, ancestor = set(), path
@@ -139,20 +148,24 @@ def transform(raw, files, stall, cap, at, records=None):
                 family.add(ancestor)
                 ancestor = header(files[ancestor], "REPLACES")
             number = int(Path(path).name.split("-", 1)[0])
-            round_ = int(header(current, "ROUND", "1")) + 1
+            spared = unbuilt(records)  # its correction takes the refused round's number, and a file name beside it
+            round_ = int(header(current, "ROUND", "1")) + (not spared)
             if decision == "round":
-                round_ = max(round_, int(header(text, "ROUND", str(round_)).split()[0]))
+                if not spared:  # a spared correction never takes a later number: nothing was built to spend it
+                    round_ = max(round_, int(header(text, "ROUND", str(round_)).split()[0]))
                 if type(cap) is not int or cap < 1 or round_ > cap:
                     raise Refused(f"`ROUND: {round_}` exceeds `round_cap` {cap}; revise or cut")
-                target = f"orders/{number:03d}-round-{round_}.md"
+                target, tries = f"orders/{number:03d}-round-{round_}.md", 1
+                while spared and target in files:
+                    tries += 1
+                    target = f"orders/{number:03d}-round-{round_}-try-{tries}.md"
                 lineage = f"REPLACES: {path}"
             else:
                 if any(header(files[one], "Revises") for one in family):
-                    asked = next((one for one in reversed(history)  # an answer to the kernel's own question is not his
-                                  if one["order"] == path and one["decision"] == "ask" and asks_owner(one)), None)
+                    asked = next((one for one in reversed(history)  # the kernel's own question is not his
+                                  if one["order"] == path and one["decision"] == "ask" and (asks_owner(one) or one.get("joins"))), None)
                     words = (records or {}).get("owner.json", {}).get("words", [])
-                    if not asked or not any(word.get("decision") == asked["id"] and word.get("answer")
-                                            for word in words):
+                    if not asked or not any(word.get("decision") == asked["id"] and word.get("answer") for word in words):
                         raise Refused("a second revised order needs the owner")
                 def substance(value):
                     return re.sub(r"^(?:ORDER|ROUND|REPLACES|Revises):[^\n]*", "", value, flags=re.M).split()
@@ -193,10 +206,10 @@ def transform(raw, files, stall, cap, at, records=None):
         if decision in ("cut", "revise"):
             writes[str(Path(path).with_suffix(".cut"))] = reason + "\n"
     except (ValueError, TypeError, KeyError, AttributeError, Refused) as why:
-        decision, reason, question, writes = "file" if idle else "ask", f"{REFUSED}: {why}", f"How should this stop proceed: {why}?", {}
+        decision, reason, question, writes, answer = "file" if idle else "ask", f"{REFUSED}: {why}", f"How should this stop proceed: {why}?", {}, {}
     entry = dict(id=key, time=at, order=path, stop=stall, decision=decision, reason=reason)
     if decision == "ask":
-        entry["question"] = question
+        entry.update(question=question, **ceo_asks.kept(answer, records))
     if decision == "merge":
         entry.update(head=head, accepts=answer["accepts"])
     writes["decisions.md"] = files.get("decisions.md", "").rstrip() + "\n- " + json.dumps(entry, ensure_ascii=False) + "\n"
@@ -210,12 +223,13 @@ def round_cap(repo):
         return 3
 
 def superseded(repo, stall, source):
-    """A recorded family start after this stop; edits of its orders or plans alone are not progress."""
-    orders = {**order_snapshot(repo), **order_snapshot(repo, source)}
-    family = order_families(orders).get(f"orders/{stall['slug']}.md", {})
+    """The stopped order cut, or a recorded family start after this stop; edits of orders or plans alone are not progress."""
+    orders, path = {**order_snapshot(repo), **order_snapshot(repo, source)}, f"orders/{stall['slug']}.md"
+    if orders.get(path, {}).get("cut"):
+        return True  # a cut ends its work: no round, revision or question follows it
+    family = order_families(orders).get(path, {})
     slugs = {stall["slug"], *(slugify(Path(path).stem) for path in family.get("members", []))}
-    starts = [one.get("time") for one in events(repo)[0]
-              if one.get("event") == "started" and one.get("slug") in slugs]
+    starts = [one.get("time") for one in events(repo)[0] if one.get("event") == "started" and one.get("slug") in slugs]
     starts.extend(read_json(repo / ".ceo" / path).get("started") for slug in slugs
                   for path in (f"locks/{slug}.json", f"runs/{slug}/result.json"))
     for started in starts:
@@ -229,10 +243,10 @@ def checked(repo, base, files, stall, raw, timeout):
     cap, at = round_cap(repo), now("microseconds")
     entry, writes = transform(raw, files, stall, cap, at, records(repo, stall))
     if writes and superseded(repo, stall, base):
-        return {}, {}  # Already committed decisions still replay; stale answers only get a local receipt.
+        return {}, {}  # Committed decisions still replay; stale answers only get a local receipt.
     order = next((text for name, text in writes.items() if name.startswith("orders/") and name.endswith(".md")), None)
     if order is None or entry["decision"] not in ("round", "revise"):
-        return entry, writes  # Replaying a recorded decision, or recording a filed round, never runs its probe.
+        return entry, writes  # Replaying a decision, or recording a filed round, never runs its probe.
     try:
         with tempfile.TemporaryDirectory() as away, tempfile.TemporaryFile(buffering=0) as log:
             if "gate.sh" in listed(repo, base, "gate.sh").splitlines():
@@ -267,17 +281,17 @@ def checked(repo, base, files, stall, raw, timeout):
 def snapshot(repo, base):
     # NUL-delimited bytes preserve names that Git otherwise quotes or text mode changes.
     paths = os.fsdecode(subprocess.run(["git", "ls-tree", "-rz", "--name-only", base, "--", "orders", "drafts/orders", "plans", "intents", "CEO.md", "LESSONS.md", "decisions.md"], cwd=repo, capture_output=True, check=True).stdout).split("\0")[:-1]
-    # A file inside an order's folder, or a draft, only occupies its number; reading each one ran git per proof image.
+    # A file in an order's folder, or a draft, only takes its number: reading each ran git per proof image.
     files = {path: "" if path.startswith(("orders/", "drafts/")) and path.count("/") > 1 else blob(repo, base, path)
              for path in paths}
-    # Uncommitted numbers, of drafts too, also occupy the namespace, but never replace committed input.
+    # Uncommitted numbers, of drafts too, occupy the namespace but never replace committed input.
     for path in [*(repo / "orders").glob("*"), *(repo / "drafts" / "orders").glob("*")]:
         files.setdefault(str(path.relative_to(repo)), "")
     return files
 
 def records(repo, stall):
     return {**{path.name: read_json(path) for path in (repo / ".ceo" / "runs" / stall["slug"]).glob("*.json")},
-            "lock.json": read_json(repo / ".ceo" / "locks" / f"{stall['slug']}.json")}
+            "lock.json": read_json(repo / ".ceo" / "locks" / f"{stall['slug']}.json"), "waiting": {p.stem: read_json(p).get("decision") for p in waiting_rows(repo)}}
 
 def brief(repo, files, stall, refused=""):
     path, idle = f"orders/{stall['slug']}.md", stall.get("state") == "idle"
@@ -296,13 +310,14 @@ def brief(repo, files, stall, refused=""):
             "\"order\": \"whole order for round/revise\", \"question\": \"one question for ask\"}. For merge use {\"decision\": \"merge\", \"reason\": \"why it can land now\", "
             "\"accepts\": [{\"claim\": \"a counting finding's claim\", \"why\": \"one sentence\"}]}. Merge needs a done run whose done-when passed in its worktree, with a pull request, a saved done-when "
             "and a review of its head. Accepts names every counting finding, or [] when none counts. Merge overrides only the reviewer and an earlier door block: the door still joins main and runs "
-            "the done-when and the gate before it merges. After the last round, never round. A second revision needs the owner's approval: ask unless "
+            "the done-when and the gate before it merges. After the last round, never round, except for a run whose result's reason begins \"its order is written wrong:\" with its head still at its base, and not resumed from a kept branch: it built nothing, so round again to correct the order, and the kernel keeps its ROUND number. A second revision needs the owner's approval: ask unless "
             "owner.json already answers that ask and authorizes it; follow that answer without asking again. Money, a version going live, and everything OWNER.md or CEO.md reserves for the owner MUST be ask. "
-            "For orders, translate the owner's outcome in plain English with measured facts. Wait grants one stall interval only. Use no tool; the kernel saves your answer.\n"
+            "For orders, translate the owner's outcome in plain English with measured facts. Wait grants one stall interval only. Use no tool; the kernel saves your answer.\n" + ceo_asks.RULE
             + (f"The kernel refused your last answer: {refused}\nAnswer again, corrected: this is the one second chance, and what you answer now stands.\n"
                if refused else "")
             + f"round_cap: {round_cap(repo)}\nQuoted records:\n{json.dumps(data, ensure_ascii=False)}\n").encode()
 
+@one_turn
 def apply(repo, stall, raw, timeout=1800):
     entry = {}
     def change(base):
@@ -317,26 +332,25 @@ def apply(repo, stall, raw, timeout=1800):
                          question=f"How should this stop proceed: {why}?")
             writes = {"decisions.md": blob(repo, base, "decisions.md").rstrip() + "\n- " + json.dumps(entry, ensure_ascii=False) + "\n"}
         return (writes, f"CEO {stall['slug']}: {entry['decision']}", entry) if writes else None
-    # A failed save must propagate: run() writes its receipt only after publication succeeds.
+    # A failed save must propagate: run() writes its receipt only on a published save.
     record_on_main(repo, "CEO decision", change)
     if not entry:
         return entry
     slug, decision = stall["slug"], entry["decision"]
     if decision == "merge":
         path = repo / ".ceo" / "runs" / slug / "result.json"
+        def merge(result):  # on the record read under the lock, never on a copy read before it
+            if result.get("head") == entry["head"] and result.get("ceo_merge", {}).get("decision") != entry["id"]:
+                return {**{key: one for key, one in result.items() if key != "attention"},
+                        "ceo_merge": dict(decision=entry["id"], head=entry["head"], time=entry["time"])}
+        edit_record(path, merge)
         result = read_json(path)
-        if result.get("head") == entry["head"] and result.get("ceo_merge", {}).get("decision") != entry["id"]:
-            result["ceo_merge"] = dict(decision=entry["id"], head=entry["head"], time=entry["time"])
-            result.pop("attention", None)
-            write_json(path, result)
         if result.get("ceo_merge", {}).get("decision") == entry["id"] and not any(
                 one.get("event") == "merge" and one.get("slug") == slug and one.get("time") == entry["time"]
                 for one in events(repo)[0]):
             event(repo, "merge", slug, entry["reason"], at=entry["time"])
-    if decision == "ask":
-        wait_on(repo, slug, {"order": entry["order"], "title": slug, "question": entry["question"],
-                              "detail": entry["reason"], "decision": entry["id"],
-                              "choices": DECIDE_CHOICES}, f".ceo/decisions/{entry['id']}/applied.json")
+    if decision == "ask" and (row := ceo_asks.held(repo, slug, entry, DECIDE_CHOICES)):
+        wait_on(repo, slug, row, f".ceo/decisions/{entry['id']}/applied.json")
         event(repo, "waiting", slug, clipped(entry["question"]))
     if decision == "wait" and not any(one.get("time") == entry["time"] and one.get("slug") == slug
                                       for one in events(repo)[0]):
@@ -412,27 +426,28 @@ def run(repo, key, timeout):
 
 def dispatch(repo, timeout, children, spell=None):
     if (any(kind == "decide" and proc.poll() is None for (kind, _), proc in children.items())
-            or any(held(path) for name in ("launch", "lock")
-                   for path in (repo / ".ceo" / "decisions").glob(f"*/{name}"))):
+            or any(held(path) for name in ("launch", "lock") for path in (repo / ".ceo" / "decisions").glob(f"*/{name}"))):
         return
-    # A replacement can clear its stall before the committed decision's final receipt is saved.
+    # A replacement can clear its stall before the committed decision's receipt is saved.
     def replay(entry):
         folder = repo / ".ceo" / "decisions" / entry["id"]
         if (folder / "stall.json").exists() and not (folder / "applied.json").exists():
             write_json(folder / "applied.json", apply(repo, read_json(folder / "stall.json"), "{}"))
     with open(repo / ".ceo" / "tick.log", "ab") as log:
-        # A decider can die after pushing its journal but before local main follows the push.
+        # A decider can die after pushing its journal, before local main follows.
         source = rev(repo, "refs/remotes/origin/main") or "main"
         entries(blob(repo, source, "decisions.md"), lambda why: mark(log, why), replay)
     model = command(repo)
-    with contextlib.suppress(ValueError, IndexError):  # a ceo that cannot be split is its decider's own refusal
+    with contextlib.suppress(ValueError, IndexError):  # a ceo that cannot be split is its decider's refusal
         if isolation(repo, model) is not None and not healthy(repo, "*"):
             return  # a CEO with a login waits, as every agent does, while a '*' entry holds every start; a script has none
     for stall in [*map(read_json, sorted((repo / ".ceo" / "stalls").glob("*.json"))), *[spell] * bool(spell)]:
         if ceo_merge_pending(read_json(repo / ".ceo" / "runs" / stall["slug"] / "result.json")):
-            continue  # A replay above restored the override after this tick took its stall snapshot.
+            continue  # A replay above restored the override after this tick's stall snapshot.
         if FLOOR.match(str(read_json(repo / ".ceo" / "ready" / f"{stall['slug']}.json").get("reason") or "")):
-            continue  # a start a capacity floor holds waits for room: no CEO, no wait spent, no ask
+            continue  # a start a floor holds waits for room: no CEO, no wait spent, no ask
+        if (proc := children.get(("review", stall["slug"]))) and proc.poll() is None:
+            continue  # a review this tick started is at work, though it may not hold its lock yet
         key = identity(stall)
         folder = repo / ".ceo" / "decisions" / key
         folder.mkdir(parents=True, exist_ok=True)

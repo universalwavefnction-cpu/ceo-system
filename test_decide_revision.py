@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import ceo_decisions as decisions
 from test_ceo import order_text
-from test_decide_records import AT, STALL, answer, files
+from test_decide_records import AT, STALL, TEXT, answer, files
 from test_tick import TickCase
 
 
@@ -16,6 +16,45 @@ class RevisionPlans(unittest.TestCase):
         _, writes = decisions.transform(answer('revise'), {**files(), 'plans/b.md': other, 'plans/odd.md': odd}, STALL, 3, AT)
         self.assertEqual(writes['plans/b.md'], other.replace('after 001,', 'after 010,'))
         self.assertNotIn('plans/odd.md', writes)
+
+
+class UnbuiltRound(unittest.TestCase):
+    """A round its worker refused as written wrong before building is not spent: its correction keeps the ROUND."""
+    WRONG = 'its order is written wrong: its worker says its done-when cannot pass: the list omits a file'
+
+    def correction(self, cap, **records):
+        return decisions.transform(answer('round'), {**files(), 'orders/001-round-2.md': TEXT.replace('ROUND: 1', 'ROUND: 2')},
+                                   {**STALL, 'slug': '001-round-2'}, cap, AT, records)
+
+    def test_a_refusal_before_building_keeps_its_round_and_files_beside_the_refused_order(self):
+        refused = {'result.json': dict(state='failed', reason=self.WRONG, head='a' * 40), 'lock.json': dict(base='a' * 40)}
+        entry, writes = self.correction(2, **refused)
+        self.assertEqual(entry['decision'], 'round')
+        name = 'orders/001-round-2-try-2.md'
+        self.assertIn('ROUND: 2\nREPLACES: orders/001-round-2.md', writes[name])
+        self.assertEqual(self.correction(1, **refused)[0]['decision'], 'ask')
+
+    def test_a_correction_that_names_the_next_round_still_takes_the_refused_one(self):
+        refused = {'result.json': dict(state='failed', reason=self.WRONG, head='a' * 40), 'lock.json': dict(base='a' * 40)}
+        drafted = json.loads(answer('round'))
+        drafted['order'] = drafted['order'].replace('\n## Goal', 'ROUND: 3\n\n## Goal', 1)  # the next round, not the refused one
+        drafted = json.dumps(drafted)
+        entry, writes = decisions.transform(drafted, {**files(), 'orders/001-round-2.md': TEXT.replace('ROUND: 1', 'ROUND: 2')},
+                                            {**STALL, 'slug': '001-round-2'}, 2, AT, refused)
+        self.assertEqual(entry['decision'], 'round', entry)
+        self.assertIn('ROUND: 2\nREPLACES: orders/001-round-2.md', writes['orders/001-round-2-try-2.md'])
+
+    def test_a_run_that_built_something_or_failed_otherwise_spends_its_round(self):
+        built = {'result.json': dict(state='failed', reason=self.WRONG, head='b' * 40), 'lock.json': dict(base='a' * 40)}
+        ordinary = {'result.json': dict(state='failed', reason='its test does not pass.', head='a' * 40),
+                    'lock.json': dict(base='a' * 40)}
+        kept = {'result.json': dict(state='failed', reason=self.WRONG, head='a' * 40, resumed_from='order/001-round-2-cut-1'),
+                'lock.json': dict(base='a' * 40, resumed_from='order/001-round-2-cut-1')}  # the repair an earlier worker kept
+        for records in (built, ordinary, kept, {}):
+            entry, writes = self.correction(2, **records)
+            self.assertEqual(entry['decision'], 'ask', records)
+            self.assertIn('round_cap', entry['reason'])
+            self.assertIn('ROUND: 3\nREPLACES: orders/001-round-2.md', self.correction(3, **records)[1]['orders/001-round-3.md'])
 
 
 class RevisionAnswer(TickCase):
@@ -47,7 +86,8 @@ class RevisionAnswer(TickCase):
         self.assertIn('a second revised order needs the owner', refused['reason'])
         self.stall['since'] = 'asked'  # the CEO asks the owner itself: an answer to the kernel's question is not his
         asked = self.apply(json.dumps(dict(decision='ask', reason='It needs a second revision.',
-                                           question='May 002 be revised again?')))
+                                           question='May 002 be revised again?', pick='Revise it once more.',
+                                           why_yours='The signed intent allows one revision only.')))
         self.reply()
         words = decisions.records(self.repo, self.stall)['owner.json']['words']
         self.assertEqual(words[-1]['decision'], asked['id'])
@@ -71,7 +111,8 @@ class RevisionAnswer(TickCase):
         self.reply()
         self.stall['since'] = 'another-ask'
         asked = self.apply(json.dumps(dict(decision='ask', reason='The revised proposal needs approval.',
-                                          question=first['question'])))
+                                          question=first['question'], pick='Approve it.',
+                                          why_yours='The signed intent allows one revision only.')))
         self.assertNotEqual(first['id'], asked['id'])
         self.stall['since'] = 'unanswered'
         result = self.apply()
@@ -85,7 +126,8 @@ class RevisionAnswer(TickCase):
         other = {**self.stall, 'slug': '001-original', 'since': 'other-ask'}
         with patch.dict(os.environ, self.env):
             decisions.apply(self.repo, other, json.dumps(dict(decision='ask', reason='Need a decision.',
-                                                             question='May this proceed?')), timeout=10)
+                                                             question='May this proceed?', pick='Proceed.',
+                                                             why_yours='The signed intent is silent on it.')), timeout=10)
         decisions.decision_answer(self.repo, other['slug'], dict(pick='answer', comment='Proceed.'))
         self.stall['since'] = 'after-other-answer'
         result = self.apply()

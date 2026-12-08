@@ -97,6 +97,19 @@ class Spent(unittest.TestCase):
             with self.subTest(output=output, code=code):
                 self.assertEqual(self.probe(output, code), expected)
 
+    def test_probes_keep_each_programs_spell_without_an_answer_until_it_answers(self):
+        def check(at, why):
+            (self.repo / ".ceo" / "login.json").unlink(missing_ok=True)  # so that it probes anew
+            with patch.object(ceo_agents, "probe", return_value=why), patch("time.time", return_value=at):
+                ceo_agents.healthy(self.repo, "/people/x/bin/claude -p", answers=False)
+            return ceo_agents.read_json(self.repo / ".ceo" / "outage.json")
+        said = "Payment is past due. Update your billing details."
+        spell = dict(since=10000, last=10000, why="Payment is past due.")
+        self.assertEqual(check(10000.5, said), {"claude": spell})
+        self.assertEqual(check(11800.5, said), {"claude": dict(spell, last=11800)})
+        self.assertEqual(check(15400.5, said), {"claude": dict(spell, since=15400, last=15400)}, "an hour unchecked")
+        self.assertEqual(check(16000.5, ""), {})
+
 
 @unittest.skipUnless(NODE, "node is not installed, and the app's rules run in it")
 class Model(unittest.TestCase):

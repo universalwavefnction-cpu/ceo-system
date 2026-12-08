@@ -349,6 +349,115 @@ class Cases(FixCase):
         self.git("fetch", "-q", "origin")
         self.assertEqual(self.stalls("001-one"), ["001-one"], "a CEO's round on origin ended the stall of its receipt")
 
+    def test_unpublished_edits_keep_the_stall_while_an_origin_only_ceo_round_awaits_its_receipt(self):
+        first, failed, published = "001-first", "001-round-2", "001-round-3"
+        self.order(first, "First round")
+        first_file = self.repo / f"orders/{first}.md"
+        first_file.with_suffix(".cut").touch()
+        self.order(failed, "Second round", head="ROUND: 2")
+        base = self.commit()
+        self.records(failed, base)
+        self.git("checkout", "-qb", "publisher")
+        self.order(published, "Third round as filed by the CEO",
+                   head=f"ROUND: 3\nREPLACES: orders/{failed}.md")
+        self.git("update-ref", "refs/remotes/origin/main", self.commit())
+        self.git("checkout", "-qb", "owner-work", base)
+        self.assertFalse((self.repo / f"orders/{published}.md").exists())
+        self.assertEqual(self.stalls(failed), [failed])
+        record = self.repo / f".ceo/stalls/{failed}.json"
+        saved = record.read_bytes(), record.stat().st_mtime_ns
+        for slug in (first, "001-local-replacement"):
+            path = self.repo / f"orders/{slug}.md"
+            original = path.read_bytes() if path.exists() else None
+            with self.subTest(unpublished=slug):
+                try:
+                    self.order(slug, "Unpublished replacement", head=f"ROUND: 3\nREPLACES: orders/{failed}.md")
+                    self.assertEqual(self.stalls(failed), [failed], "an unpublished edit cleared the pending receipt")
+                    self.assertEqual((record.read_bytes(), record.stat().st_mtime_ns), saved)
+                finally:
+                    if original is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(original)
+                self.assertEqual(self.stalls(failed), [failed], "restoring the local file lost the stall")
+
+    def test_a_cut_on_origin_keeps_the_stall_until_closed_locally(self):
+        self.lagging()
+        self.git("checkout", "-qb", "publisher")
+        cut = self.repo / "orders/001-one.cut"
+        cut.touch()
+        self.git("update-ref", "refs/remotes/origin/main", self.commit())
+        self.git("checkout", "-q", "owner-work")
+        self.assertFalse(cut.exists())
+        self.assertEqual(self.stalls("001-one"), ["001-one"], "the origin cut cleared the pending receipt")
+        cut.touch()
+        self.assertEqual(self.stalls("001-one"), [], "the local cut left a stall")
+
+    def origin_only_successor(self):
+        """A failed round both trees hold, its CEO round only on origin: the stall waits for its decision's receipt."""
+        failed = "001-round-2"
+        self.order(failed, "Failed review", head="ROUND: 2")
+        base = self.commit()
+        self.records(failed, base)
+        self.git("checkout", "-qb", "publisher")
+        self.order("001-round-3", "CEO successor", head=f"ROUND: 3\nREPLACES: orders/{failed}.md")
+        self.git("update-ref", "refs/remotes/origin/main", self.commit())
+        self.git("checkout", "-qb", "owner-work", base)
+        self.assertEqual(self.stalls(failed), [failed])
+        return failed
+
+    def test_a_cut_folder_only_order_of_the_same_slug_keeps_the_published_rounds_stall(self):
+        failed = self.origin_only_successor()
+        self.order("001-round--2", "Local-only order")  # the same slug as the published failed round
+        (self.repo / "orders/001-round--2.cut").touch()
+        self.assertEqual(self.stalls(failed), [failed], "a folder-only order's cut ended a published round's stall")
+
+    def test_only_a_receipt_that_reads_ends_the_stall(self):
+        failed = self.origin_only_successor()
+        stall = ceo.read_json(self.repo / f".ceo/stalls/{failed}.json")
+        folder = self.repo / ".ceo/decisions" / ceo.identity(stall)
+        folder.mkdir(parents=True)
+        ceo.write_json(folder / "stall.json", stall)
+        for text in ("", "{", "[]", "null"):
+            with self.subTest(receipt=text):
+                (folder / "applied.json").write_text(text, encoding="utf-8")
+                self.assertEqual(self.stalls(failed), [failed], "an unreadable receipt ended the stall")
+        ceo.write_json(folder / "applied.json", {})  # a stop a later start superseded
+        self.assertEqual(self.stalls(failed), [])
+
+    def test_only_a_receipt_of_a_decision_that_files_cuts_or_merges_ends_the_stall(self):
+        failed = self.origin_only_successor()
+        stall = ceo.read_json(self.repo / f".ceo/stalls/{failed}.json")
+        folder = self.repo / ".ceo/decisions" / ceo.identity(stall)
+        folder.mkdir(parents=True)
+        ceo.write_json(folder / "stall.json", stall)
+        for receipt in ({"reason": "No decision recorded"}, {"decision": None}, {"decision": "wait", "reason": "Wait."},
+                        {"decision": "ask", "question": "How should this stop proceed?"}):
+            with self.subTest(receipt=receipt):
+                ceo.write_json(folder / "applied.json", receipt)
+                self.assertEqual(self.stalls(failed), [failed], "a receipt that files nothing ended the stall")
+        ceo.write_json(folder / "applied.json", {"decision": "round", "reason": "The next round is filed."})
+        self.assertEqual(self.stalls(failed), [])
+
+    def test_an_origin_only_order_of_the_same_slug_cannot_end_a_folder_only_rounds_stall(self):
+        failed, namesake = "001-round-2", "001-round--2"  # one slug, so one row and the same records
+        base = self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", base)
+        self.git("checkout", "-qb", "owner-work")
+        self.order(failed, "Folder-only failed review", head="ROUND: 2")
+        self.records(failed, self.commit())
+        self.git("checkout", "-qb", "publisher", base)
+        ended = {"published": lambda: self.order(namesake, "Successor", head=f"ROUND: 3\nREPLACES: orders/{failed}.md"),
+                 "joined": lambda: self.order("001-join-abcdef0", "Join", head=f"ROUND: 4\nREPLACES: orders/{namesake}.md"),
+                 "cut": (self.repo / f"orders/{namesake}.cut").touch}
+        for shape, publish in ended.items():
+            self.git("checkout", "-q", "publisher")
+            publish()
+            self.git("update-ref", "refs/remotes/origin/main", self.commit())
+            self.git("checkout", "-q", "owner-work")
+            with self.subTest(origin=shape):
+                self.assertEqual(self.stalls(failed), [failed], "an origin-only namesake ended the folder-only stall")
+
 
 class Scene(FixCase):
     """Real one-shot ticks on a project with no origin: a failed review's round 2 on main within one tick."""

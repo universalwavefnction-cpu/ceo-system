@@ -1,14 +1,13 @@
 """The Number wall: one number a project, wearing how far to trust it. On one board folder holding every look a number can
 wear, through the app's model.js and wall.js in Node and the menu bar's plugin: each number's look, the weakest fact first;
 a tile per project with its facts and its foot; a head pooling the reached plans in their weakest look, saying whom it does
-not vouch for and whom it leaves out; the menu bar's rows in order of trust. Invented projects, read at one clock."""
-import base64, contextlib, importlib.util, io, json, os, re, subprocess, tempfile, time, unittest
+not vouch for and whom it leaves out; the menu bar's tiles in order of trust. Invented projects, read at one clock."""
+import base64, importlib.util, json, re, subprocess, tempfile, time, unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest import mock
 
 from test_app import NODE, feed
-from test_menubar import load
+from test_menubar import load, said as menu_said, words
 
 KERNEL = Path(__file__).resolve().parent
 UI = KERNEL / "app" / "ui"
@@ -18,7 +17,6 @@ process.stdout.write(JSON.stringify({fleet: m.fleet, looks: Object.fromEntries(m
 DAY = 86400
 LOOKS = ("fresh", "ageing", "disagree", "unchecked", "stopped", "spent", "lost")
 plugin = load(KERNEL / "app" / "menubar" / "build.30s.py")
-bare = lambda text: re.sub(r"\033\[[0-9;]*m", "", text)
 
 
 class NumberWall(unittest.TestCase):
@@ -35,7 +33,7 @@ class NumberWall(unittest.TestCase):
     def ceo(self, name, landed, needed, *, age=60, tick=60, check="agree", owed=0, top=0, work=0, **more):
         """A status file read age seconds ago, its CEO's last pass tick seconds ago, needed orders on its map (none: no plan)."""
         rows = [dict(state="landed")] * landed + [dict(state="queued")] * (needed - landed)
-        counted, sha = dict(stages=1 if needed else 0, landed=landed, all=needed), f"{len(name):040x}"
+        counted, sha = dict(live="", stages=1 if needed else 0, landed=landed, all=needed), f"{len(name):040x}"
         said = {"agree": {"check": dict(main=sha, at=self.stamp(age), **counted)}, "none": {},
                 "disagree": {"check": dict(main=sha, at=self.stamp(age), **{**counted, "landed": landed + 1})}}[check]
         return dict(ceo=name, time=self.stamp(age), last_tick=self.stamp(tick), main=sha, wave={}, **said,
@@ -70,11 +68,9 @@ class NumberWall(unittest.TestCase):
         return seen
 
     def menu(self):
-        out = io.StringIO()
-        with mock.patch.dict(os.environ, CEO_HOME=str(self.home), OS_APPEARANCE="Light"), contextlib.redirect_stdout(out), \
-                mock.patch("time.time", return_value=self.now), mock.patch.object(plugin, "chip", lambda look, tok: f"chip:{look}"):
-            plugin.main()
-        return out.getvalue().splitlines()
+        """The menu bar's title and what its panel says, a line a part, and the panel itself."""
+        lines, panel = menu_said(plugin, self.home, self.now)
+        return [lines[0], *words(panel)], panel
 
     def test_a_number_wears_its_weakest_fact(self):
         old, stopped, spent = dict(age=720), dict(tick=7200), dict(spent=dict(back="5pm"))
@@ -90,8 +86,8 @@ class NumberWall(unittest.TestCase):
         # A fact under another's look still shows: an unchecked number's age in amber, why a disagreeing one does not move.
         self.assertIn('data-age="ageing"><i class="dot ageing"></i><span><b>Ageing</b> · read 12 min ago', seen["tiles"]["oldunchecked"][1])
         self.assertIn('data-standing="Stopped"', seen["tiles"]["stoppedoff"][1])
-        rows = [" ".join(bare(line.partition(" | ")[0]).split()) for line in self.menu()]
-        self.assertTrue([row for row in rows if row.startswith("50% stoppedoff 1m +0 counts disagree · stopped · no pass since ")], rows)
+        rows = self.menu()[0]
+        self.assertTrue([row for row in rows if row.startswith("50% stoppedoff 1m +0 · counts disagree · stopped · no pass since ")], rows)
         self.assertNotIn("data-check", seen["tiles"]["lostoff"][1])
         self.assertFalse([name for name in ("spent", "spentoff") if "Login spent</b> · back 5pm" not in seen["tiles"][name][1]])
 
@@ -168,48 +164,37 @@ class NumberWall(unittest.TestCase):
             self.assertIn(says, seen["head"])
             self.assertEqual((seen["fleet"]["look"], seen["fleet"]["percent"]), (None, None))
 
-    def test_the_menu_bars_number_leads_and_its_rows_fall_in_order_of_trust(self):
+    def test_the_menu_bars_number_leads_and_its_tiles_fall_in_order_of_trust(self):
         self.every()
-        lines = self.menu()
-        said = [bare(line.partition(" | ")[0]) for line in lines]
-        self.assertEqual((lines[0], said[2]), ("85%≠ · 2 need you | image=chip:disagree", "85%≠ of the plan · +32 on top"))
-        rows = [(line.split(" | image=chip:")[1].split()[0], " ".join(bare(line.partition(" | ")[0]).split())) for line in lines
-                if " | image=chip:" in line][1:]
-        when = [re.sub(r"\d+ [A-Z][a-z]{2}(, \d\d:\d\d)?$", "then", text) for _, text in rows]
-        self.assertEqual(list(zip((look for look, _ in rows), when)), [
-            ("fresh", "96% harbor 2m +8"), ("fresh", "100% north 1m +5 1 needs you"), ("ageing", "69% orchard 12m +3 ageing"),
-            ("disagree", "92% atlas 1m +6 1 needs you · counts disagree"), ("unchecked", "50% lab 1m +2 not checked"),
-            ("spent", "75% summit 1m +0 login spent · back 5pm"), ("lost", "82% beacon 3d +4 no answer · last answered then"),
-            ("stopped", "70% ridge 1m +1 stopped · no pass since then")])
-        at = said.index("Not double-checked")
-        self.assertEqual(said[at - 1], "---")
-        self.assertIn("orchard", said[at - 2])
-        self.assertIn("atlas", said[at + 1])
-        self.assertTrue([line for line in lines if "\033[31mstopped · no pass since " in line], "a stopped row's word is not red")
-        self.assertTrue([line for line in lines if "\033[33mageing\033[0m" in line], "an ageing row's word is not amber")
-        self.assertEqual([line.count(" color=") for line in lines if " image=chip:" in line], [0, 0, 0, 0, 0, 0, 0, 1, 0])
-        self.assertIn("meadow · no signed plan · 1m · 3 orders", said)
-        self.assertIn("Resting: quarry", said)
-        self.assertRegex(said[-1], r"^Read \d\d:\d\d · the counts disagree: atlas · 8 of 9 reached$")
+        lines, panel = self.menu()
+        self.assertEqual(lines[:2], ["85%≠ · 2 need you | image=chip:disagree", "85% of the plan has landed · +32 on top · 7 plans · 2 ask"])
+        self.assertEqual(panel["head"]["look"], "disagree")
+        tiles = [(one["look"], re.sub(r"\d+ [A-Z][a-z]{2}(, \d\d:\d\d)?$", "then", text)) for one, text in zip(panel["tiles"], lines[2:])]
+        self.assertEqual(tiles, [
+            ("fresh", "96% harbor 2m +8"), ("fresh", "100% north 1m +5 · 1 ask"), ("ageing", "69% orchard 12m +3 · ageing"),
+            ("disagree", "92% atlas 1m +6 · 1 ask · counts disagree"), ("unchecked", "50% lab 1m +2 · not checked"),
+            ("spent", "75% summit 1m +0 · login spent · back 5pm"), ("lost", "82% beacon 3d +4 · no answer · last answered then"),
+            ("stopped", "70% ridge 1m +1 · stopped · no pass since then")])  # the vouched first, no heading between
+        self.assertEqual([one["name"] for one in panel["tiles"] if one["stopped"]], ["ridge"])  # its words in coral
+        self.assertEqual([one["name"] for one in panel["tiles"] if one["ageing"]], ["orchard"])  # its age in amber
+        self.assertEqual(lines[10:-1], ["meadow · no plan · 3 orders", "resting: quarry"])
+        self.assertRegex(lines[-1], r"^Read \d\d:\d\d · the counts disagree: atlas · 8 of 9 reached$")
         self.board(self.ceo("a", 1, 2, owed=1), self.ceo("b", 1, 2, age=600))
-        said = [bare(line.partition(" | ")[0]) for line in self.menu()]
-        self.assertEqual(said[0], "50% · 1 needs you")
-        self.assertNotIn("Not double-checked", said)
-        self.assertEqual(said[-1], time.strftime("Read %H:%M", time.localtime((self.home / "board" / "b.json").stat().st_mtime))
+        lines, panel = self.menu()
+        self.assertEqual(lines[0], "50% · 1 needs you | image=chip:fresh")
+        self.assertEqual(lines[-1], time.strftime("Read %H:%M", time.localtime((self.home / "board" / "b.json").stat().st_mtime))
                          + time.strftime(" · checked %H:%M · 2 of 2 reached", time.localtime(self.now - 600)))  # the oldest recount
+        self.assertTrue(panel["foot"]["live"])  # every CEO reached and the newest file fresh: the foot's dot is live
 
-    def test_with_no_plan_vouched_for_no_line_comes_before_the_heading(self):
+    def test_with_no_plan_vouched_for_the_first_tile_is_the_doubted_one(self):
         self.board(self.ceo("orchard", 1, 2, check="none"))
-        said = [bare(line.partition(" | ")[0]) for line in self.menu()]
-        at = said.index("Not double-checked")
-        self.assertEqual(said[at - 1], "50% of the plan · +0 on top")  # the heading follows the number row, no line between
-        self.assertIn("orchard", said[at + 1])
+        lines, _ = self.menu()
+        self.assertEqual(lines[1:3], ["50% of the plan has landed · +0 on top · 1 plan", "50% orchard 1m +0 · not checked"])
 
     def test_no_word_the_owner_reads_says_vouch(self):
         self.every()
-        said = [self.wall()["html"], *self.menu()]
+        said = [self.wall()["html"], *self.menu()[0]]
         self.assertEqual([text for text in said if "vouch" in text.lower()], [])
-        self.assertTrue([text for text in said if "Not double-checked" in text])
 
     def test_a_row_says_its_age_in_minutes_hours_then_days(self):
         wanted = {None: "–", 0: "1m", 116: "2m", 3560: "59m", 3599: "1h", 47 * 3600: "47h", 48 * 3600: "2d", 3 * DAY: "3d"}

@@ -107,6 +107,17 @@ class Passes(ScoreCase):
         self.assertEqual((done.returncode, done.stdout, done.stderr),
                          (2, "", "ceo: refused: --passes reads one repository.\n"))
 
+    def test_a_merge_trains_riders_count_and_another_bodys_quoted_title_does_not(self):
+        repo = self.repo()
+        files = {f"orders/00{n}-{slug}.md": order(slug.capitalize(), "deep")
+                 for n, slug in enumerate(("one", "two", "three", "four"), 1)}
+        self.commit(repo, "2026-01-05T10:00:00Z", "Filed", {**files, **again("002", "two", "Two", 2)})
+        self.commit(repo, "2026-01-06T10:00:00Z", "One (#1)\n\nTwo: round 2, its review's findings fixed (#2)")
+        self.commit(repo, "2026-01-07T10:00:00Z", "Three (#3)\n\nNot merged here:\n\nFour (#4)")
+        done = self.score("--passes", "--from", "2026-01-05", "--to", "2026-01-11", str(repo))
+        self.assertEqual((done.returncode, done.stderr, done.stdout.splitlines()[0]), (0, "", (
+            "First-review pass, 2026-01-05 to 2026-01-11: 2 of 3 merged families had no round file (67 %); 0 cut.")))
+
     def test_a_cut_dates_from_its_oldest_addition_on_a_merged_side_branch(self):
         repo = self.repo()
         self.commit(repo, "2026-01-01T10:00:00Z", "Filed", {"orders/001-one.md": order("One", "deep")})

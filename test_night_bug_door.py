@@ -137,7 +137,7 @@ class NightBugDoor(NightCase):
         cut, = [one for one in self.files() if re.fullmatch(rf"orders/\d+-bug-{n}-reproduce\.cut", one)]
         self.assertNotIn(cut, self.git("ls-tree", "-r", "--name-only", "main").split(), "main here followed")
         result, = runs.glob("*/result.json")
-        self.assertEqual("closed" in ceo.read_json(result), not killed, "a killed tick noted its close, or a living one did not")
+        self.assertEqual("moved" in ceo.read_json(result), not killed, "a killed tick noted its close, or a living one did not")
         stall_clock(self, 0)
         for _ in range(3):
             self.tick(*worker)
@@ -146,7 +146,7 @@ class NightBugDoor(NightCase):
             self.wait_for(lambda one=one: (one.parent / "applied.json").exists(), "the stand-in CEO finished")
         self.assertEqual(sent, [], "a CEO was sent")
         self.nothing_asked()
-        self.assertRegex(ceo.read_json(result).get("closed", ""), r"^not reproduced by orders/\d+-bug-\d+-reproduce\.md: tried: ")
+        self.assertRegex(ceo.read_json(result).get("moved", ""), r"^not reproduced by orders/\d+-bug-\d+-reproduce\.md: tried: ")
     def test_a_night_findings_row_and_its_bell_leave_on_the_next_tick_its_draft_stays_and_no_answer_is_taken(self):
         slug = re.sub(r"\.md$", "", DRAFT.rsplit("/", 1)[1])
         (self.repo / "drafts" / "orders").mkdir(parents=True)

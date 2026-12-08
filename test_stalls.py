@@ -348,12 +348,16 @@ class Readiness(TickCase):
     def test_a_local_replaces_edit_to_a_published_cut_cannot_silence_its_parent(self):
         self.unpublished_family_link(merged=False)
 
-    def unpublished_family_link(self, merged):
-        parent, peer = "001-parent", "002-z-peer"
+    def test_a_local_replaces_edit_within_one_family_cannot_silence_its_failed_round(self):
+        self.unpublished_family_link(merged=False, same_family=True)
+
+    def unpublished_family_link(self, merged, same_family=False):
+        parent, peer = "001-parent", "001-z-peer" if same_family else "002-z-peer"
         child = "002-replacement" if merged else peer
         (self.repo / ".gitignore").write_text(".ceo/\nSTATUS.md\n")
         for slug in (parent, peer):
-            self.commit_order(f"{slug}.md")
+            self.commit_order(f"{slug}.md", ("# Round 2\nROUND: 2\n" if same_family and slug == parent else "")
+                              + order_text("test -f built"))
         if merged:
             (self.repo / "built").write_text("landed\n")
             self.git("add", "--", "built")
@@ -391,7 +395,13 @@ class Readiness(TickCase):
         self.git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
         self.assertEqual(self.git("rev-parse", "origin/main"), source)
         upstream = ceo.order_snapshot(self.repo, source)
-        self.assertNotIn(f"orders/{peer}.md", ceo.order_families(upstream)[f"orders/{parent}.md"]["members"])
+        family = ceo.order_families(upstream)[f"orders/{parent}.md"]
+        if same_family:
+            local = ceo.order_families(ceo.order_snapshot(self.repo))[f"orders/{parent}.md"]
+            self.assertEqual(local["members"], family["members"])
+            self.assertNotEqual(local["latest"], family["latest"])
+        else:
+            self.assertNotIn(f"orders/{peer}.md", family["members"])
         for _ in range(2):
             self.assertEqual(stops(), {parent}, "an unpublished family link silenced the failed parent")
             self.assertEqual((record.read_bytes(), record.stat().st_mtime_ns), saved)
@@ -407,11 +417,11 @@ class Readiness(TickCase):
             conf.write('[workers]\nsame = "same-cmd"\n')
         self.commit_order(f"{slug}.md", order_text("test -f built") + "\n## Worker\nsame\n")
         before = int(time.time())
-        self.assertIn(f"ceo: not started: the run of orders/{slug}.md: the order's worker and its reviewer", self.tick())
+        self.assertIn(f"ceo: not started: the run of orders/{slug}.md: no reviewer is named for `same`", self.tick())
         found = self.record(slug)
         self.assertLessEqual(before, datetime.fromisoformat(found["since"]).timestamp())
         self.assertLessEqual(datetime.fromisoformat(found["since"]).timestamp(), time.time())
-        self.assertTrue(found["reason"].startswith("the order's worker and its reviewer are both of the vendor claude"))
+        self.assertTrue(found["reason"].startswith("no reviewer is named for `same` and Sol"))
         self.assertEqual(sorted(found), ["reason", "since"])  # no count
         line = f"- `{slug}` is eligible and not started: {found['reason'].rstrip('.')}."
         self.assertNotIn(line, self.status(), "its stall clock, 45 minutes, has not passed, yet it made its line")

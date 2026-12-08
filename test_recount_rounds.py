@@ -1,12 +1,16 @@
 """The second counter, tools/recount.py, beside the board: an order whose newest round is cut is needed while an earlier round
-may still land, and one recount reads each record once. Scratch projects only; the real board and recount in subprocesses."""
+may still land, one recount reads each record once, and the pull keeps why a recount gave no count. Scratch projects only;
+the real board and recount in subprocesses."""
 import json, os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from test_board_on_top import order
+from tools import fleet
 
 KERNEL = Path(__file__).resolve().parent
 FIRST, SECOND, LAST = "001-first", "001-round-2", "001-round-3"
+LATER = "### Later\n- A department\n"  # a stage naming no plan keeps each intent here open, its landed rows counted
 RESULT, REVIEW = f".ceo/runs/{SECOND}/result.json", f".ceo/runs/{SECOND}/review.json"
 # At the recount's first lookup of the old merge the stand-in replaces one file; every git answer is real git's.
 SWAP = """import os, sys
@@ -60,7 +64,7 @@ class Rounds(unittest.TestCase):
         done = subprocess.run([sys.executable, "-B", str(KERNEL / "ceo.py"), "board", "--name", "shop", "--host", "here"],
                               cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=600)
         self.assertEqual(done.returncode, 0, done.stderr)
-        states = [row["state"] for one in json.loads(done.stdout)["maps"] for stage in one["stages"] for row in stage["orders"]]
+        states = [row["state"] for one in json.loads(done.stdout)["maps"] if one["open"] for stage in one["stages"] for row in stage["orders"]]
         return states.count("landed"), len(states) - states.count("cut")
 
     def both(self, landed, every, why=None):
@@ -83,7 +87,7 @@ class Rounds(unittest.TestCase):
             self.write(f"orders/{slug}.md", order("One", f"\nROUND: {no}\nREPLACES: orders/{before}.md\n"))
         self.write(f"orders/{LAST}.cut", "Spent.\n")
         self.write("plans/a.md", f"# A\n- orders/{SECOND}.md — It.\n")
-        self.write("intents/live.md", "# L\n\n## Map\n### One\n- plans/a.md\n")
+        self.write("intents/live.md", "# L\n\n## Map\n### One\n- plans/a.md\n" + LATER)
         main = self.commit("base")
         self.head = self.git("commit-tree", "HEAD^{tree}", "-p", main, "-m", "built")
         self.git("update-ref", f"refs/heads/order/{SECOND}", self.head)
@@ -154,10 +158,48 @@ class Rounds(unittest.TestCase):
         self.write(REVIEW, "{")
         self.both(0, 1, "nor is an order whose newest round is not cut")
 
+    def test_a_recount_that_gives_no_count_leaves_its_why_on_the_file(self):
+        main = "a" * 40
+        good = dict(main=main, at="2026-11-25T00:00:00+00:00", stages=3, landed=5, all=11)
+        out = json.dumps(dict(ceo="shop", status={}, wave={}, main=main, rows="\ud800"), indent=2).encode() + b"\n"
+        entry, board = dict(name="shop", host="here", folder=str(self.repo), python=sys.executable), self.tmp / "board"
+        board.mkdir()
+        for said, why in (((b"", "timed out after 1 s"), "the recount timed out after 1 s"), ((b"{", None), "no counts"),
+                          ((b"[" * 100000, None), "no counts"), ((b"[]", None), "no counts"),
+                          ((dict(good, all=True), None), "no whole numbers"), ((dict(good, landed=1.0), None), "no whole"),
+                          ((dict(good, stages=-1), None), "no whole"), ((dict(good, at=None), None), "no time"),
+                          ((dict(good, main="b" * 40), None), "another commit"), ((dict(good, more=1), None), "")):
+            told = json.dumps(said[0]).encode() if isinstance(said[0], dict) else said[0]
+            with self.subTest(said=said), patch.object(fleet, "attempt", side_effect=[(out, None), (told, said[1])]):
+                self.assertIsNone(fleet.pull_one(entry, board, 1))
+                file = json.loads((board / "shop.json").read_bytes())
+                check = file.pop("check")
+                self.assertEqual(file, json.loads(out))
+                self.assertIn(why, check["why"]) if why else self.assertEqual(check, good)
+
+    def test_a_record_only_the_signing_tree_asks_for_and_which_holds_none_keeps_the_scope_both_counters_know(self):
+        self.commit("before")
+        self.write("orders/001-old.md", order("Old"))
+        self.write("plans/p.md", "# P\n- orders/001-old.md\n")
+        self.write("intents/live.md", "# Live\n\n## Map\n### One\n- plans/p.md\n")
+        self.commit("signed")
+        for slug in ("002-new", "003-extra"):
+            self.write(f"orders/{slug}.md", order(slug))
+        self.write("plans/p.md", "# P\n- orders/002-new.md\n- orders/003-extra.md\n")
+        self.commit("scope grows")
+        want = {"intents/live.md": dict(signed=1, added=1, cut=0)}
+        for path, text in ((".ceo/runs/001-old/result.json", "{"), (".ceo/swept/001-old", "[]")):
+            self.write(path, text)
+            with self.subTest(path=path):
+                done = subprocess.run([sys.executable, "-B", str(KERNEL / "ceo.py"), "board", "--name", "shop", "--host", "here"],
+                                      cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=600)
+                self.assertEqual({one["intent"]: one["scope"] for one in json.loads(done.stdout)["maps"] if one["open"]}, want)
+                self.assertEqual(json.loads(self.recount().stdout)["scopes"], want, "a stale record erased the signing scope")
+
     def two_stages(self):
         self.write("orders/001-one.md", order("One"))
         self.write("plans/a.md", "# A\n- orders/001-one.md — It.\n")
-        self.write("intents/live.md", "# L\n\n## Map\n### One\n- plans/a.md\n### Two\n- plans/a.md\n")
+        self.write("intents/live.md", "# L\n\n## Map\n### One\n- plans/a.md\n### Two\n- plans/a.md\n" + LATER)
         main = self.commit("base")
         return main, self.git("commit-tree", "HEAD^{tree}", "-p", main, "-m", "never on main")
 
@@ -189,7 +231,7 @@ class Rounds(unittest.TestCase):
         self.cut_newest()
         self.write("plans/b.md", f"# B\n- orders/{SECOND}.md — It.\n- orders/002-two.md — Between.\n- orders/{FIRST}.md — It.\n")
         self.write("orders/002-two.md", order("Two"))
-        self.write("intents/live.md", "# L\n\n## Map\n### One\n- plans/b.md\n")
+        self.write("intents/live.md", "# L\n\n## Map\n### One\n- plans/b.md\n" + LATER)
         self.commit("two lines of one order, another between")
         side = self.git("commit-tree", "HEAD^{tree}", "-m", "never on main")
         self.write(".ceo/runs/002-two/result.json", json.dumps(dict(merged=side[:12])))

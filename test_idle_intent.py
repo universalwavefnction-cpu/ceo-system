@@ -98,6 +98,17 @@ class IdleIntent(TickCase):
         self.assertEqual(len(self.ticks()), 1)
         self.assertEqual(self.mark.read_text(), "+")
 
+    def test_an_intent_the_board_marks_finished_wakes_nobody_and_is_not_named_beside_an_open_one(self):
+        (self.repo / "intents" / "stage-1.md").write_text("# Stage 1\n\n## Map\n### One\n- plans/stage-1.md\n")
+        self.commit("the intent draws its one plan, whose one order is cut")
+        self.assertEqual(self.ticks(2), [])
+        self.assertFalse(self.mark.exists(), "a CEO was woken under a finished intent")
+        self.assertEqual(self.bells(time.time() + 3 * HALF), [])
+        (self.repo / "intents" / "stage-2.md").write_text("# Stage 2\n")
+        self.commit("another intent is open")
+        spell = ceo.idle_spell(self.repo, self.snapshot(), time.time() + 3 * HALF)
+        self.assertEqual(spell["intents"], ["intents/stage-2.md"])
+
     def test_a_question_under_a_day_old_keeps_it_quiet(self):
         (self.repo / ".ceo").mkdir()
         ceo.wait_on(self.repo, "001-first", {"order": "orders/001-first.md", "title": "001-first",

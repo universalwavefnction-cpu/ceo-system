@@ -95,7 +95,9 @@ class OnTop(unittest.TestCase):
         sheet = seen["sheet"]
         self.assertEqual((sheet.count("data-top-order="), sheet.count("data-map-order=")), (4, 2), sheet)
         self.assertLess(sheet.index("data-map-order="), sheet.index("data-top-order="))
-        self.assertLess(sheet.index("data-top-order="), sheet.index("data-outside"))
+        self.assertLess(sheet.rindex('data-fold="intent:'), sheet.index('data-fold="on-top" data-drawn="shut">'), sheet)
+        self.assertTrue(all(sheet.index('data-fold="on-top"') < at < sheet.index("</details>", at) for at in [
+            n for n in range(len(sheet)) if sheet.startswith("data-top-order=", n)]), "an order on top is outside its closed fold")
         self.assertIn("None of them count in the percentage", sheet)
         self.assertIn("data-share", seen["card"])
         self.assertEqual(seen["card"].count('data-on-top="4">On top<b>+4 <small>more<'), 1, seen["card"])

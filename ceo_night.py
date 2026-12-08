@@ -159,7 +159,7 @@ def night(args, told):
         for name in ("repo", "tests", "replay"):
             unlock(folder / name)
         record["ended"] = now()
-        write_json(folder / "result.json", record)  # not night.json: NIGHT.json, on a disk blind to case
+        edit_record(folder / "result.json", lambda _: record)  # not night.json: NIGHT.json, on a disk blind to case
 
 def research(repo, args, told, record, folder, log, lock, starts, end):
     """The night's steps, kept in record: main as origin has it; its own tests; the model; the replay of each
@@ -176,7 +176,8 @@ def research(repo, args, told, record, folder, log, lock, starts, end):
     kept = []
     if tests:  # first, with no model: does a fresh clone pass its own tests, in a quarter of the night?
         bound = max(1, int(left() / 4))
-        exited = replayed(repo, commit, tests, folder / "tests", log, bound, record, lock, "night: tests")
+        with recording(repo, SUITE):  # never beside the door's check; the wait is no part of bound
+            exited = replayed(repo, commit, tests, folder / "tests", log, bound, record, lock, "night: tests")
         record["tests"] = {"command": tests, "exit": exited, **({"bound": bound} if exited is None else {})}
         found = tests_finding(record["tests"])
         if found:  # they fail, or do not finish: a finding already
@@ -204,7 +205,7 @@ def research(repo, args, told, record, folder, log, lock, starts, end):
         except OSError as err:
             record["reason"] = f"the model could not start: {err}"
     unlock(copy)
-    answer = read_json(path)
+    answer = read_answer(path)
     proposed = answer.get("findings") if isinstance(answer.get("findings"), list) else []
     record["summary"] = " ".join((keepable(answer.get("summary")) or "").split())
     if cmd is not None and not record["reason"] and not isinstance(answer.get("findings"), list):
@@ -223,7 +224,8 @@ def research(repo, args, told, record, folder, log, lock, starts, end):
             record["unproven"].append({**finding, "exit": None, "why": "no time was left to replay it"})
         else:  # each its share of the time left, of the places left, so that one that never ends leaves the rest
             share = max(1, int(left() / min(len(proposed) - index, most - len(kept))))
-            exited = replayed(repo, commit, finding["command"], folder / "replay", log, share, record, lock)
+            with recording(repo, SUITE):  # a finding's command may be the whole suite too
+                exited = replayed(repo, commit, finding["command"], folder / "replay", log, share, record, lock)
             if exited is None:
                 record["unproven"].append({**finding, "exit": None, "why": f"its replay ran past its {share} s"})
             else:

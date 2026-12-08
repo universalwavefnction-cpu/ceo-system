@@ -72,8 +72,9 @@ def keep_one(args, repo, name, cmd, log, env):
     loading it; --remove deletes it."""
     if sys.platform == "darwin":
         path = Path.home() / "Library" / "LaunchAgents" / f"ceo.{name}.plist"
+        # Interactive: otherwise launchd runs the tick, and every check it starts, below a terminal's priority.
         text = plistlib.dumps({"Label": f"ceo.{name}", "ProgramArguments": cmd, "KeepAlive": True,
-                               "RunAtLoad": True, "WorkingDirectory": str(repo),
+                               "RunAtLoad": True, "ProcessType": "Interactive", "WorkingDirectory": str(repo),
                                "EnvironmentVariables": env, "StandardOutPath": str(log),
                                "StandardErrorPath": str(log)}).decode()
         load = f"launchctl bootstrap gui/{os.getuid()} {shlex.quote(str(path))}"

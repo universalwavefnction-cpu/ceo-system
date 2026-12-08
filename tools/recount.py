@@ -5,9 +5,14 @@ fault in one counter must not be able to make both agree.
     tools/recount.py [--at <sha>]
 
 Run in a project's folder, it reads origin/main, else main, or the commit --at names, which must be on that main, and
-prints one JSON line: `main` the commit read, `at` the time, `stages` the stages the open intents' `## Map` draws, and
-`landed` of `all` the orders their plans need. It reads the folder's .ceo records and writes nothing. On any failure
-it says `recount: <why>` on stderr, prints nothing on stdout and exits 1. tools/fleet.py pull runs it beside the board.
+prints one JSON line: `main` the commit read, `at` the time, `live` the live intent (the open intent holding the first
+running stage, else the first ahead, else the last; "" with none), `stages` the stages its `## Map` draws, and `landed`
+of `all` the orders its plans need, a mapped line no listed order goes by counted too (0 with none); `how` the open
+intents' orders landed: by a merge the commit read or the folder's own main holds, else by hand, else as a picked mock;
+and `scopes`, each open intent's {signed, added, cut}: the orders it needed at the commit on main that last added it, by
+this count on that commit's tree, and those added and cut since, or null when git cannot name that commit (none, or a
+shallow boundary). It reads the folder's .ceo records and writes nothing. On any failure it says `recount: <why>` on
+stderr, prints nothing on stdout and exits 1. tools/fleet.py pull runs it beside the board.
 """
 import json
 import os
@@ -19,9 +24,10 @@ from functools import lru_cache
 from pathlib import Path
 
 PLAN = re.compile(r"plans/[^/\s]+\.md")
-LISTED = re.compile(r"^- (orders/[0-9]+-[a-z0-9-]+\.md)(?!\S)", re.M)
+LISTED = re.compile(r"^- (orders/[0-9]+-[a-z0-9-]+\.md)(?!\S)(?: after [0-9, ]*[0-9])?(?: — (\S.*))?", re.M)
 ORDER = re.compile(r"orders/([0-9]+)-[a-z0-9-]+\.md")
 HEADING = re.compile(r"^### ", re.M)
+HOW = ("merged", "by hand", "mock")  # the ways an order lands, the first that holds said
 
 
 class Wrong(Exception):
@@ -100,6 +106,14 @@ def record(path, marker=False):
     return found
 
 
+@lru_cache(maxsize=None)  # as record(); a record only an old tree asks for, and which holds none, is none, as the board reads it
+def loose(path, marker=False):
+    try:
+        return record(path, marker)
+    except Wrong:
+        return {}
+
+
 @lru_cache(maxsize=None)  # as record()
 def there(path):
     """Whether path exists; Path.exists answers False for one it may not look at, from Python 3.14 on."""
@@ -147,15 +161,17 @@ def reviewed(said, review):
                 and review.get("verdict") == "survives" and review.get("commit") == said["head"])
 
 
-def standing(own, files, reachable, ceo):
-    """"landed", "cut" or, still to land, "" for a family of orders; no family, as of an order not filed, is to land."""
-    landed, left, open_ = False, dict(own), []
+def standing(own, files, reachable, ceo, read):
+    """How a family of orders landed ("merged", else "by hand", else "mock"), "cut" or, still to land, ""; no family, as of
+    an order not filed, is to land. read reads its records."""
+    landed, left, open_ = set(), dict(own), []
     for path in own:
         slug = re.sub(r"[^a-z0-9]+", "-", Path(path).stem).strip("-")
-        said = [record(ceo / "runs" / slug / "result.json"), record(ceo / "swept" / slug, marker=True)]
+        said = [read(ceo / "runs" / slug / "result.json"), read(ceo / "swept" / slug, marker=True)]
         for kept in said:
-            landed |= lands(kept.get("merged"), reachable) or bool(kept.get("mocks") and kept.get("picked"))
-        landed |= there(ceo / "landed-by-hand" / slug)
+            landed |= {"merged"} if lands(kept.get("merged"), reachable) else set()
+            landed |= {"mock"} if kept.get("mocks") and kept.get("picked") else set()
+        landed |= {"by hand"} if there(ceo / "landed-by-hand" / slug) else set()
         if path[:-3] + ".cut" not in files:
             open_.append((said[0] or said[1], ceo / "runs" / slug / "review.json"))
     newest = ""
@@ -163,43 +179,128 @@ def standing(own, files, reachable, ceo):
         newest = min([one for one in left if left[one][1] not in left] or left, key=lambda one: (left[one][0], one))
         del left[newest]
     if landed or not newest or newest[:-3] + ".cut" not in files:
-        return "landed" if landed else ""
+        return next((way for way in HOW if way in landed), "")
     # A list, not a generator: every open round's review is read, so one that holds no record always refuses.
-    return "" if any([reviewed(said, record(review)) for said, review in open_]) else "cut"
+    return "" if any([reviewed(said, read(review)) for said, review in open_]) else "cut"
+
+
+def plain(words):
+    """words as a piece's name is compared: one space between them, no full stop at the end, no capitals."""
+    return " ".join(words.split()).rstrip(".").casefold()
+
+
+def titled(text):
+    """The first `# ` line outside a ``` fence, else "": a `#` line inside one is example text or a shell comment."""
+    fenced = False
+    for line in text.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(r"# \S", line):
+            return line[2:]
+    return ""
+
+
+def names(listed, files, filed):
+    """What a map may call the pieces of a plan's listed (order, sentence) lines: each sentence, and the title of every
+    order tied to one, its family's and those of each family one of them revises."""
+    found, ahead, seen = {plain(sentence) for _, sentence in listed}, [path for path, _ in listed], set()
+    while ahead:
+        for one in filed.get(ahead.pop(), {}):
+            if one in seen:
+                continue
+            seen.add(one)
+            older = re.search(r"^Revises: (orders/\S+\.md)\s*$", files[one].split("\n## ", 1)[0], re.M)
+            found.add(plain(titled(files[one])))
+            ahead += [older[1]] if older else []
+    return found
 
 
 def needs(text):
-    """The stages an intent draws and, plan line by plan line, (the plan, its `  - ` lines counted)."""
-    drawn, plans = re.search(r"^## Map[^\S\n]*$(.*?)(?=^## |\Z)", text, re.M | re.S), []
-    stages = HEADING.split(drawn[1])[1:] if drawn else []
-    for stage in stages:
-        under = None  # the plan line the next `  - ` lines belong to
+    """The stages an intent's `## Map` draws, each its plan lines in order, (the plan, its `  - ` lines)."""
+    drawn, found = re.search(r"^## Map[^\S\n]*$(.*?)(?=^## |\Z)", text, re.M | re.S), []
+    for stage in HEADING.split(drawn[1])[1:] if drawn else []:
+        under, plans = None, []  # the plan line the next `  - ` lines belong to
         for line in stage.split("\n")[1:]:
             if line.startswith("- "):
                 name = line[2:].partition(" — ")[0].strip()
-                under = [name, 0] if PLAN.fullmatch(name) else None
+                under = (name, []) if PLAN.fullmatch(name) else None
                 plans += [under] if under else []
             elif under and re.fullmatch(r"  - \S.*", line):
-                under[1] += 1
-    return len(stages), plans
+                under[1].append(line[4:])
+        found.append(plans)
+    return found
+
+
+def intent(text, files, reachable, ceo, read):
+    """An intent as files stand: each stage's state and how each order and mapped line it needs stands (a line no listed
+    order goes by is still to land, ""), on the board's rule written again. A plan not on main needs each of its pieces and
+    is unsettled; one on main is settled when it needs an order and each is landed or cut. A stage is running while a plan
+    on main in it is unsettled, ahead while any plan is or when it names none, else done."""
+    filed, kinds, states = families(files), [], []
+    for plans in needs(text):
+        unsettled = set()
+        for plan, pieces in plans:
+            if plan not in files:
+                kinds += [""] * len(pieces)
+                unsettled.add("ahead")
+                continue
+            listed = LISTED.findall(files[plan])
+            said = [standing(filed.get(path, {}), files, reachable, ceo, read) for path, _ in listed]
+            known = names(listed, files, filed)
+            owed = sum(plain(piece) not in known for piece in pieces)
+            if not (said and not owed and all(one in (*HOW, "cut") for one in said)):
+                unsettled.add("running")
+            kinds += said + [""] * owed
+        states.append("running" if "running" in unsettled else "ahead" if unsettled or not plans else "done")
+    return states, kinds
+
+
+def signing(path, main):
+    """The commit on main that last added path, else "": none did, or the one found bounds a shallow history, where git
+    shows every file as added."""
+    found = git("log", main, "--no-renames", "--diff-filter=A", "--format=%H", "--", path).decode().split()[:1]
+    shallow = Path(os.fsdecode(git("rev-parse", "--git-path", "shallow")).rstrip("\n"))
+    bounds = shallow.read_text(encoding="utf-8").split() if shallow.is_file() else []
+    return found[0] if found and found[0] not in bounds else ""
+
+
+def scope(path, kinds, main, reachable, ceo, trees):
+    """What an open intent needed when signed, by this count on the tree of the commit that signed it, and what was added
+    and cut since, so that signed + added - cut is what it needs now; None when that commit cannot be named. A record
+    that tree's count reads and which holds none is none: the count of now has refused one that it reads itself."""
+    sha = signing(path, main)
+    if not sha:
+        return None
+    files = trees[sha] if sha in trees else trees.setdefault(sha, tree(sha))
+    then = intent(files.get(path, ""), files, reachable, ceo, loose)[1]
+    signed, cut = len(then) - then.count("cut"), max(kinds.count("cut") - then.count("cut"), 0)
+    moved = len(kinds) - kinds.count("cut") - signed + cut
+    return dict(signed=signed, added=max(moved, 0), cut=cut + max(-moved, 0))
 
 
 def count(main, ceo):
     files = tree(main)
-    filed, reachable, stages, landed, every = families(files), set(git("rev-list", main).decode().split()), 0, 0, 0
-    for path, text in files.items():
+    # A merge lands when the commit counted or the folder's own main holds it: the tick pushes the folder's main later.
+    tips = [main, *filter(None, [commit("refs/heads/main")])]
+    reachable, opened, scopes, trees = set(git("rev-list", *tips).decode().split()), [], {}, {}
+    ways = dict.fromkeys(HOW, 0)
+    for path in sorted(files):
         if not re.fullmatch(r"intents/[^/]+\.md", path) or path[:-3] + ".closed" in files:
             continue
-        drawn, plans = needs(text)
-        stages += drawn
-        for plan, unfiled in plans:
-            if plan not in files:
-                every += unfiled
-                continue
-            said = [standing(filed.get(path, {}), files, reachable, ceo) for path in LISTED.findall(files[plan])]
-            landed += said.count("landed")
-            every += len(said) - said.count("cut")
-    return dict(stages=stages, landed=landed, all=every)
+        states, kinds = intent(files[path], files, reachable, ceo, record)
+        if states and all(one == "done" for one in states):
+            continue  # finished: each stage's plans settled, so it counts as closed
+        opened.append((path, states, kinds))
+        ways.update({way: ways[way] + kinds.count(way) for way in HOW})
+        scopes[path] = scope(path, kinds, main, reachable, ceo, trees)
+    # The live intent holds the current stage, over the open intents' stages in order: the first running, else the first
+    # ahead, else the last.
+    flat = [(one, state) for one in opened for state in one[1]]
+    held = next((one for one, state in flat if state == "running"), None) or next(
+        (one for one, state in flat if state == "ahead"), None) or (flat[-1][0] if flat else None)
+    path, states, kinds = held or ("", [], [])
+    return dict(live=path, stages=len(states), landed=sum(one in HOW for one in kinds), all=len(kinds) - kinds.count("cut"),
+                how=ways, scopes=scopes)
 
 
 def main(args):

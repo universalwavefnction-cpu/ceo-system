@@ -1,18 +1,25 @@
 from ceo_init import *  # Orders and plans as the kernel reads them: parsed, snapshotted, in families; which may start.
+from ceo_stage import ceo_merge_pending  # the CEO's yes, where a dependent's work may start
 SECTIONS = ("Goal", "Done when", "Not asked")
 UNREAD = "its blob cannot be read"
 FILED = re.compile(r"orders/[0-9]+-[a-z0-9-]+\.md")  # an order; any other file in orders/ never starts
 PICKS_LEFT = "mocks and spins left the kernel: the owner's picks run on a pick-sheet page outside it"
-
-def parse_order(text):
-    """Return title, test and worker; refuse bad orders."""
-    sections, current, fenced, title = {}, None, False, ""
+def order_title(text):
+    """The first '# ' line outside a code fence, else "": the one reading of an order's title."""
+    fenced = False
     for line in text.splitlines():
         # A '#' line inside a code fence is example text or a shell comment, not a heading.
         if line.startswith("```"):
             fenced = not fenced
-        if not (fenced or title) and re.match(r"# \S", line):
-            title = line[2:].strip()
+        elif not fenced and re.match(r"# \S", line):
+            return line[2:].strip()
+    return ""
+def parse_order(text):
+    """Return title, test and worker; refuse bad orders."""
+    sections, current, fenced, title = {}, None, False, order_title(text)
+    for line in text.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
         if not fenced and line.startswith("## "):
             current = line[3:].strip()
             sections[current] = []
@@ -37,6 +44,26 @@ def parse_order(text):
         raise Refused("the '## Worker' section must hold one line, a name under [workers] or a command")
     worker = worker[0] if worker else ""
     return title, blocks[0], worker
+def with_worker(text, name):
+    """The order text naming name on the Worker line parse_order() reads, found as it finds it: the last '## Worker'
+    heading outside a fence, however spaced; a text without one gains the section at its end, or before its last
+    heading outside a fence when parse_order() reads its end as fenced (a closing fence it does not count, indented)."""
+    lines, current, fenced, at, last = text.splitlines(keepends=True), None, False, [], None
+    for i, line in enumerate(lines):
+        if line.startswith("```"):
+            fenced = not fenced
+        if not fenced and line.startswith("## "):
+            current, last = line[3:].strip(), i
+            at = [] if current == "Worker" else at
+        elif current == "Worker" and line.strip().strip("`"):
+            at.append(i)
+    if not at and fenced and last is not None:
+        return "".join(lines[:last] + [f"## Worker\n{name}\n\n"] + lines[last:])
+    if not at:
+        return text + "\n" * (not text.endswith("\n")) + f"\n## Worker\n{name}\n"
+    for i in at:  # one line in a valid order; the rest of a line is its line ending
+        lines[i] = name + lines[i][len(lines[i].splitlines()[0]):]
+    return "".join(lines)
 def parse_plan(text, afters=None):
     """Read landing order and dependencies; omitted concurrency means one order at a time. Given afters, each filed
     plan's numbers and what they wait for, an after may name another plan's order, and no cycle may cross plans."""
@@ -120,21 +147,19 @@ def order_snapshot(repo, source=None, cache=None, disk=True, read=None):
         replaces = re.search(r"^REPLACES: (orders/[^\s]+\.md)\s*$", header, re.M)
         revises = re.search(r"^Revises: (orders/[^\s]+\.md)\s*$", header, re.M)
         round_ = re.search(r"^ROUND: ([0-9]+)\s*$", header, re.M)
-        # Read the result first: a sweep saves its receipt before removing the result.
-        result = read(ceo / "runs" / slug / "result.json")
-        swept = read(ceo / "swept" / slug)  # a legacy tombstone ends the order; a full retained result may still land
-        result = result or swept
+        # The result first, then the tombstone, read even beside a result: a sweep saves it before removing the result.
+        result = next(filter(None, [read(ceo / "runs" / slug / "result.json"), read(ceo / "swept" / slug)]), {})
         review = read(ceo / "runs" / slug / "review.json")
         picked = bool(result.get("mocks") and result.get("picked"))  # a mock the owner picked, from before mocks left
         orders[path] = dict(replaces=replaces[1] if replaces else "", round=int(round_[1]) if round_ else 1,
                             revises=revises[1] if revises else "", text=text, unread=raw is None,
-                            cut=bool(result.get("closed") or swept == {"merged": None})
-                            or str(Path(path).with_suffix(".cut")) in files or disk and file.with_suffix(".cut").exists(),
+                            cut=str(Path(path).with_suffix(".cut")) in files or disk and file.with_suffix(".cut").exists(),
                             merged=result.get("merged"), state=result.get("state", ""), picked=picked,
                             reviewed=bool(result.get("head") and not any(result.get(k) for k in ("merged", "attention", "cleared"))
                                           and review.get("verdict") == "survives"
                                           and review.get("commit") == result["head"]),
-                            complete=(ceo / "landed-by-hand" / slug).exists() or picked)
+                            complete=(ceo / "landed-by-hand" / slug).exists() or picked,  # the CEO's yes, on the order its run carries:
+                            yes=ceo_merge_pending(result) and result.get("head") or None, rides=(result.get("carries") or {}).get("order"))
     return orders
 def order_families(orders):
     """Connected components by number or REPLACES, with one latest round per component."""
@@ -165,6 +190,33 @@ def order_families(orders):
                       finished=bool(complete or orders[latest]["cut"] and not pending))
         families.update(dict.fromkeys(members, family))
     return families
+def parent_state(orders, families, path):
+    """A dependent's parent, path's order family, counted once however many plans list its rounds: ("merged"|"cut", None)
+    once finished, ("yes", what a dependent starting carries) while its latest round, not cut, holds the CEO's yes and the
+    order that round's run carries, if any, merged, else ("open", None)."""
+    family = families.get(path) or dict(finished=False, latest="")
+    latest, row = family["latest"], orders.get(family["latest"], {})
+    if family["finished"]: return "merged" if family["complete"] else "cut", None
+    rides = families.get(row.get("rides")) or {"complete": not row.get("rides")}
+    return ("yes", dict(order=latest, slug=slugify(Path(latest).stem), head=row["yes"])) if row.get("yes") and not row["cut"] and rides["complete"] else ("open", None)
+def received(repo):
+    """The slugs whose stop has a saved receipt for a decision that files a round, cuts or merges, or of {}: a stop a cut
+    or later start superseded. A wait grants one more interval and an ask waits on the owner; one unread, or naming no
+    decision, is none."""
+    receipts = (repo / ".ceo" / "decisions").glob("*/applied.json")
+    return {read_json(path.with_name("stall.json")).get("slug") for path in receipts
+            if (found := read_json(path, None)) == {}
+            or found and found.get("decision") in ("round", "revise", "cut", "merge")}
+def ended_on_origin(repo, upstream, theirs):
+    """The orders origin's main (upstream, in families theirs) ends whatever a folder with local changes shows: it runs
+    orders from origin and lags it. A round merged there ends the family, a join or the kernel's fix round (titled as
+    routines/fix.md titles it) filed there ends the runs before it, and a cut there ends a run the bug door moved here."""
+    for path, family in theirs.items():
+        latest, slug = family["latest"], slugify(Path(path).stem)
+        ended = latest != path and (re.search(r"-join-[0-9a-f]{7}\.md$", latest) or re.match(
+            r"# .*: round [0-9]+, its review's findings fixed$", upstream[latest]["text"], re.M))
+        if family["complete"] or ended or upstream[path]["cut"] and read_json(repo / ".ceo" / "runs" / slug / "result.json").get("moved"):
+            yield path
 def shared_numbers(orders):
     """STATUS.md lines: each first round a namesake holds back in one family, never run, cut or merged itself;
     a family has one first round of its own, so a second, however its later rounds link, is another order."""
@@ -179,12 +231,12 @@ def shared_numbers(orders):
                + ", ".join(f"`{p}`" for p in firsts if p != path) + ", so they are read as one order"
                + ("" if family["finished"] else f" whose latest is `{family['latest']}`") + ": renumber it")
 def order_active(repo, slug, source=None, for_merge=False, cache=None):
-    path = f"orders/{slug}.md"
+    # A run's record names its order file, whose name the slug may not spell; before any run, only the slug is known.
+    path = read_json(repo / ".ceo" / "runs" / slug / "result.json").get("order") or f"orders/{slug}.md"
     if source and not order_active(repo, slug, for_merge=for_merge):
         return False  # a run's pinned source may predate a later round's landing or cut
     orders = order_snapshot(repo, source, cache)
     return round_active(orders, order_families(orders), path, for_merge)
-
 def round_active(orders, families, path, for_merge=False):
     """order_active's verdict from one snapshot and its families, for a caller asking of many orders at once."""
     family = families.get(path)
@@ -220,6 +272,15 @@ def plan_snapshot(repo, source=None, cache=None, disk=True, home=None, read=None
     families, filed = order_families(rounds), added(repo, source or "HEAD", "orders", cache)
     active, orders = {(kind, slug) for kind, slug, _ in at_work(repo, read)}, {}
     mains = [rev(repo, "refs/heads/main"), source or rev(repo, "refs/remotes/origin/main")] if home is None else [home, source]  # home: both read once
+    # One walk and one batch answer every receipt: a git per order grows each reading with every order ever filed.
+    mains = list(filter(None, mains))  # rev-list refuses to be asked of none
+    reachable = set(git("rev-list", *mains, "--", cwd=repo).stdout.split()) if mains else set()
+    # A receipt may give only its commit's first digits, or capitals: git reads those, all in one process.
+    short = sorted({said for row in rounds.values() if isinstance(said := row["merged"], str)
+                    and re.fullmatch("[0-9a-fA-F]{4,64}", said) and said not in reachable})
+    if short:
+        found = git("cat-file", "--batch-check=%(objectname)", cwd=repo, input="".join(f"{said}^{{commit}}\n" for said in short))
+        reachable |= {said for said, full in zip(short, found.stdout.splitlines()) if full in reachable}
     for path, row in rounds.items():
         text, slug = row["text"], slugify(Path(path).stem)
         folder, invalid, capped = ceo / "runs" / slug, "", ""
@@ -236,9 +297,7 @@ def plan_snapshot(repo, source=None, cache=None, disk=True, home=None, read=None
                  "running" if ("run", slug) in active or held(ceo / "plan-starts" / slug) else "")
         # The door merges into origin's main, the source read; nobody pulls the folder's main at night.
         orders[path] = dict(row, valid=not invalid, invalid=invalid, capped=capped, phase=phase,
-                            merged=bool(row["merged"] and any(git("merge-base", "--is-ancestor", row["merged"], ref,
-                                                                 cwd=repo).returncode == 0
-                                                             for ref in filter(None, mains))),
+                            merged=isinstance(row["merged"], str) and row["merged"] in reachable,
                             started=run_recorded(repo, slug, read), waiting=read.there(ceo / "waiting" / f"{slug}.json"),
                             filed=filed.get(path) or (0 if source else (repo / path).stat().st_mtime))
     # A plan that cannot be read still holds the orders it lists, and what they wait for: none of them starts alone.
@@ -251,7 +310,8 @@ def plan_snapshot(repo, source=None, cache=None, disk=True, home=None, read=None
             plans[path] = parse_plan(text, afters)
         except Refused as why:
             plans[path] = dict(title=Path(path).stem, orders=[], limit=1, error=UNREAD if path in unread else str(why),
-                               listed=[one[0] for one in listing.findall(text)])
+                               listed=[one[0] for one in listing.findall(text)], sentences=re.findall(
+                                   r"^- orders/[0-9]+-[a-z0-9-]+\.md(?!\S)(?: after [0-9, ]*[0-9])? — (\S.*)", text, re.M))
     for path in orders if unread else ():
         if not families[path]["members"] & set(members):
             orders[path].update(valid=False, invalid=orders[path]["invalid"] or f"`{min(unread)}` may list it, and {UNREAD}")
@@ -271,27 +331,31 @@ def decide_plans(snapshot):
         phases[path] = "" if family["complete"] else next((orders[p]["phase"] for p in sorted(
             family["members"]) if orders[p]["phase"]), "")
         started[path] = family["finished"] or orders[latest]["started"]
-    states, candidates, unreadable, owners, used, targets = {}, [], [], {}, {}, {}
+    states, candidates, unreadable, owners, used, targets, carries, graph = {}, [], [], {}, {}, {}, {}, {}
+    for one in (one for plan in plans.values() for one in plan["orders"]): graph.setdefault(one["number"], set()).update(one["after"])
+    ancestry = functools.cache(lambda n: graph.get(n, set()).union(*map(ancestry, graph.get(n, ()))))  # by every plan listing it; parse_plan bars cycles
     for name, plan in plans.items():
         rows = plan["orders"]
         for path in plan.get("listed", ()):  # an unreadable plan owns what it lists, and offers none
             owners.setdefault(families[path]["latest"] if path in families else path, []).append(name)
         used[name] = sum(bool(phases.get(one["path"])) for one in rows)
-        ancestors = {}
         for one in rows:
-            number, path = one["number"], one["path"]
-            ancestors[number] = set(one["after"]).union(*(ancestors.get(n, ()) for n in one["after"]))
+            number, path, ancestors = one["number"], one["path"], ancestry(one["number"])
             # An order of another plan: every path a filed plan lists under its number, read or not.
-            before = [row for row in rows if row["number"] in ancestors[number]] + [dict(number=p[7:10], path=p) for p in
-                      snapshot["members"] if p[7:10] in ancestors[number] and all(p[7:10] != r["number"] for r in rows)]
+            before = [row for row in rows if row["number"] in ancestors] + [dict(number=p[7:10], path=p) for p in
+                      snapshot["members"] if p[7:10] in ancestors and all(p[7:10] != r["number"] for r in rows)]
             blocked = next((row["number"] for row in before if cut.get(row["path"])), "")
-            waiting = next((row["number"] for row in before if not merged.get(row["path"])), "")
+            # One unmerged order family before it, once by its latest round, holding the CEO's yes: it starts on that work (StartsAtYes).
+            unmerged = {families.get(row["path"], {}).get("latest", row["path"]) for row in before if not merged.get(row["path"])}
+            carry = parent_state(orders, families, *unmerged)[1] if len(unmerged) == 1 else None
+            waiting = "" if carry else next((row["number"] for row in before if not merged.get(row["path"])), "")
             own = orders.get(path, {})
             target = targets[name, path] = families[path]["latest"] if path in families else path
-            states[name, path] = ("cut" if own.get("cut") else "merged" if own.get("merged") else
-                                  own.get("phase") or own.get("state") or ("cut" if cut.get(path) else
-                                  "blocked by cut " + blocked if blocked else "not in orders/" if path not in orders
-                                  else "waiting for " + waiting if waiting else ""))
+            if carry and not blocked: carries[target] = carry
+            # Where its family stands comes before what its own round recorded: a merged or cut family ended it.
+            states[name, path] = ("cut" if own.get("cut") else "merged" if merged.get(path) else "cut" if cut.get(path) else
+                                  own.get("phase") or own.get("state") or ("blocked by cut " + blocked if blocked else
+                                  "not in orders/" if path not in orders else "waiting for " + waiting if waiting else ""))
             owners.setdefault(target, []).append(name)
             if (not (cut.get(path) or started.get(path) or phases.get(path)) and target in orders  # says why, due or not
                     and not orders[target].get("waiting") and not (orders[target]["valid"] and (blocked or waiting))):
@@ -321,7 +385,7 @@ def decide_plans(snapshot):
     capped = [path for path in dict.fromkeys([*(path for _, path in candidates), *alone])
               if orders[path].get("capped") and path not in invalid]
     return dict(start=starts, alone=[path for path in alone if path not in capped + invalid], capped=capped,
-                invalid=invalid, states=states, targets=targets, members=sorted(members))
+                invalid=invalid, states=states, targets=targets, members=sorted(members), carries=carries)
 def plan_lines(snapshot, decision, tried=None):
     """STATUS.md's ## Plans: each plan, each of its orders with its state, and why one eligible did not start (tried)."""
     for name, plan in snapshot["plans"].items():
@@ -379,7 +443,6 @@ def ran_before(repo, slug):
         if path.exists() and (path != ceo / "runs" / slug or run_recorded(repo, slug)):
             return f"this order has run before: {path.relative_to(repo)} exists"
     return f"this order has run before: its branch order/{slug} exists" if rev(repo, f"refs/heads/order/{slug}") else ""
-
 def at_work(repo, read=read_json):
     """(kind, slug, lock) of each run and review at work: its record is still to make, and
     a process holds its lock or, of a run, a process group it started lives."""

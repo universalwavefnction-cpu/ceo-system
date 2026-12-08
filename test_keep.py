@@ -59,6 +59,10 @@ class Keep(TickCase):
         super().setUp()
         self.stub.write_text(STUB)
 
+    def wait_for(self, check, what, timeout=300):
+        # A starved machine can take minutes to stop a run; a short clock would only guess its speed.
+        super().wait_for(check, what, timeout)
+
     def worker(self, mode):
         return self.model(mode, str(self.tmp), str(self.release))
 

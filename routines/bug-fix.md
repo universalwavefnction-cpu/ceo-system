@@ -8,6 +8,9 @@ as it is, and commit your work.
 
 Reviewer: check that `bugs/<n>/repro.sh` fails on `main` for the reported reason and passes with the fix.
 
+## Worker
+<worker>
+
 ## Done when
 ```bash
 set -e

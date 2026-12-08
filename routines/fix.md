@@ -16,8 +16,9 @@ Do this, in order:
    `<order>` whole: skip, remove or weaken no test, and change nothing only to make a command pass.
 3. Commit with explicit paths, and end with `git status --porcelain` printing nothing.
 
-The work itself is `<order>`'s, which that run followed: read it for what the work is. Reviewer: check the work as
-`<order>` asks, on this round's head, and that each finding above is fixed.
+The work itself is `<order>`'s, which that run followed: read it for what the work is. Reviewer: the review before
+this one read the work at <head> as `<order>` asks; check that each finding above is fixed and that what this round
+changed since <head> breaks nothing.
 <worker>
 ## Done when
 ```bash

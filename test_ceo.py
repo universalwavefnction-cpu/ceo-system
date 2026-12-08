@@ -282,22 +282,22 @@ class WholeRecords(unittest.TestCase):
         ceo_base.write_json(self.path, self.before)
 
     def test_overlapping_notes_publish_whole_records(self):
-        ready = threading.Barrier(2)
+        """Two notes at once take turns under the record lock (order 508): each publishes a whole record, and the
+        second is saved on the first's, so neither is lost."""
         replace = os.replace
 
-        def together(source, target):
-            self.assertEqual(ceo_base.read_json(self.path), self.before)
-            ready.wait(timeout=10)
+        def whole(source, target):
+            self.assertEqual(ceo_base.read_json(self.path), {**self.before, **ceo_base.read_json(self.path)})
             replace(source, target)
 
         updates = [{"shown": "Displayed ✓"}, {"joins": [self.before["head"]] * 30}]
-        with mock.patch.object(ceo_base.os, "replace", side_effect=together):
+        with mock.patch.object(ceo_base.os, "replace", side_effect=whole):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [pool.submit(ceo_base.note, self.repo, "901-record-write", **fields)
                            for fields in updates]
                 for future in futures:
                     future.result(timeout=20)
-        self.assertIn(ceo_base.read_json(self.path), [{**self.before, **fields} for fields in updates])
+        self.assertEqual(ceo_base.read_json(self.path), {**self.before, **updates[0], **updates[1]})
         self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_failed_publication_keeps_the_record_and_cleans_staging(self):

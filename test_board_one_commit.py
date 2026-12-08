@@ -94,8 +94,11 @@ class OneCommit(unittest.TestCase):
         self.assertEqual((found["wave"]["every"][0]["cut"], stages), (0, {"One": [("001", "queued")]}))
         self.git(repo, "add", "-A")
         self.git(repo, "commit", "-qm", "cut the order")
-        found, stages = self.board(repo)
-        self.assertEqual((found["wave"]["every"][0]["cut"], stages), (1, {"One": [("001", "cut")]}))
+        with self.assertRaises(ValueError):  # its one order cut, the intent is finished and no open one is left
+            self.board(repo)
+        [intent] = json.loads((self.tmp / f"{repo.name}.json").read_text())["maps"]
+        self.assertEqual((intent["open"], intent["closed"], [(row["number"], row["state"]) for row in intent["stages"][0]["orders"]]),
+                         (False, "finished", [("001", "cut")]))
 
     def test_a_plan_named_in_unicode_is_read_though_git_quotes_paths(self):
         repo = self.local()

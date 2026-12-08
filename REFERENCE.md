@@ -1,7 +1,7 @@
 # CEO kernel: the reference
 `ceo.py` (stdlib Python): filing, worktree build/order test, fresh PR review, merge to `main`. Models read `$CEO_HOME/OWNER.md`
 first (default `~/.ceo`, auto-made). `./gate.sh`: `test_*.py` 8 at once (`CEO_GATE_JOBS`), real git/procs/files, stub model/GitHub;
-logged-in `gh`: `ceo-kernel-door-test`; cap 5,450 lines. Order: `# Title`, `## Goal`, `## Done when` (one fenced `bash` block, red
+logged-in `gh`: `ceo-kernel-door-test`; cap 5,900 lines. Order: `# Title`, `## Goal`, `## Done when` (one fenced `bash` block, red
 before/green after), `## Not asked`. Filed in `orders/`, it runs; a sibling `.cut` stops it; writers: owner, bug door (owner/night
 bugs), or the CEO for rounds/revisions under `OWNER.md`. Families share a number or `REPLACES:`; that chain outranks `ROUND:`;
 a round filed after a cut starts too. `ceo.py idea "<words>"` appends verbatim to `IDEAS.md`, commits `Idea <n>` on main, pushes
@@ -43,7 +43,7 @@ Before `run`/`review`, `ceo.toml` floors require `disk_floor_gb` (20 GB, repo vo
 (5% vendor quota, printed by `quota_cmd.<vendor>`; `claude` unless `vendor.<program>` says otherwise). Refusal creates nothing,
 prints floor and numbers, exits 2; next pass retries. `ceo.py sweep [--dry-run]` (lists on dry run) removes all unchanged for two
 days: the worktrees, branches (`order/<slug>`, `-cut-<n>`, old spins) and `.ceo/` `runs`, `review`, `waiting` and locks of an
-order cut, closed on the owner's word, or merged, pulled and shown in `STATUS.md`, leaving `.ceo/swept/<slug>` so it never runs
+order cut (a bug's drop is its `.cut`) or merged, pulled and shown in `STATUS.md`, leaving `.ceo/swept/<slug>` so it never runs
 again; `.ceo/interrupted/*` and `.ceo/night/*`; the simple globs of `sweep.txt` (`~` too; NUL bytes and `**` loops unguarded; no
 pattern of the repository's or home's path), never the repository, a folder holding it, home, `.git` or `.ceo`; at once, every
 other `__pycache__`. Nothing alive goes; a dirty worktree stays, named in `Sweep: <time>, freed <n> GB` atop `STATUS.md`. During
@@ -68,7 +68,7 @@ in `.gitignore`, registers the repo, prints next steps and warns of another agen
 ## One run: `ceo.py run orders/<n>-<name>.md [--worker "<command>"] [--timeout <seconds>]`
 Malformed orders create nothing (one sentence, exit 2); valid ones get `.ceo/wt/<slug>`, branch `order/<slug>`, from last-seen
 `origin/main` (else `HEAD`); done-when must fail before the worker (the default, or `--worker`) reads the order on stdin, logging
-to `.ceo/runs/<slug>/worker.log`; 1800 s/phase or SIGTERM stops group/descendants (detached ones may survive). Failed checks
+to `.ceo/runs/<slug>/worker.log`; a phase's end, 1800 s or SIGTERM stops group/descendants (Linux: detached too). Failed checks
 (recovery too) rerun once below CPU-count one-minute load or after `recheck_wait` (300 s); `done_when_runs` keeps exits and last 40
 output lines in the result or interrupted record; `result.json` says `done` (0; branch pushed, PR opened as `pr`), `failed` (1;
 both checks failed), or `blocked`/`retry` (2); interrupted run/review leave no result (exit 2, or 143 at once) for recovery:
@@ -77,10 +77,10 @@ passing work becomes `done` (`recovered: true`), else all changes, untracked too
 the next run tells its worker, recording `resumed_from` as the newest kept branch. Limit: a cut during recovery's worktree removal
 can resume without a file kept on an older cut branch. An order with `## Mocks` or `## Spins` is refused: the owner's picks run on
 a pick-sheet page outside the kernel. `## Worker` (`orders/README.md`) overrides `--worker`, under its vendor's floors. In
-`ceo.toml`, `reviewers.<worker name>` overrides `--reviewer`, falling back to `reviewers.<vendor>`, then the worker. Same-vendor
+`ceo.toml`, `reviewers.<worker name>` overrides `--reviewer`, falling back to `reviewers.<vendor>`, then Sol. Same-vendor
 pairs are refused before starting (exit 2) unless `same_vendor_review = true`. `result.json`/`started` name the `worker`.
 `ceo.toml`'s `worker` replaces `claude(-auto) -p`; Codex, Gemini, vendors: HARNESSES.md.
-## Review and door (usage-limit blocks retry after login recovery; other API blocks retry next day)
+## Review and door (retries: usage limits on login recovery, other API blocks next day, replay-sandbox faults once it starts)
     python3 ceo.py review <order.md> [--reviewer "<cmd>"] [--timeout <s>]    python3 ceo.py door [--timeout <s>]
 A first run adding over 300 lines is refused unread (`adds <n> lines: split it`); tests, a `Cargo.lock`, Markdown, records and the
 machine-made data `ceo.toml` names, `[review]` `uncounted = ["data/lists/*.json"]` (`*` in one folder, `**` across), do not count.
@@ -88,13 +88,13 @@ Fresh reviewer (default worker): order/finished commit in its own clone; `REVIEW
 nonzero while true), counted only on clean-clone failure within Goal/Done when; other faults are summary ideas. `review.json`:
 `survives` if none counts, else `fails`; `blocked` if no readable answer or replay times out. `posted`: PR verdict: approve,
 request changes or comment. One door/repo merges oldest `survives` first, serially; `fails` and `blocked` never merge. Server PR:
-merged is cleared; closed needs attention. A clean clone joins main into the reviewed commit and runs done-when and `./gate.sh`. An
-atomic push of that merge to main and the PR branch leases both tips; main moved by `RECORDS` only: 3 re-pushes; else a retest. The
-server must allow these atomic updates. Order history is preserved; GitHub recognizes the PR head on main as merged. Anything on
-the branch but the reviewed commit or a join a door recorded needs attention. `result.json` records `merged`; worktree and branches
-go. Surviving reviews retry failed tests once in a later door, with no worker/review alive; `door_failures` records failures. A
-second makes `review.json` the door's own `fails` (`door`: both failures, then `door.log`'s last 40 lines indented), whose fix
-round below `round_cap` is `routines/door-fix.md`'s, filed. A CEO merge's failure or a conflict (`conflicts`) gets `attention`
-under `## Needs attention`; PR/worktree stay. After a merge tick pulls fetched `origin/main` `--ff-only` into the owner's folder
-only on `main`, with no changes except `STATUS.md` and `.ceo/`; otherwise `STATUS.md` says `main is N behind origin`;
-Ctrl-C/SIGTERM waits for the pull. Worktrees/copies omit `checkout.exclude`; git keeps them.
+merged is cleared; closed needs attention. A clean clone joins main into the reviewed commit and runs done-when and `./gate.sh`,
+each within `door_timeout` s (`ceo.toml`, 1800; ≤`--timeout`). An atomic push of that merge to main and the PR branch leases both
+tips; main moved by `RECORDS` only: 3 re-pushes; else a retest. The server must allow this. Order history stays; GitHub sees the PR
+head on main as merged. Anything on the branch but the reviewed commit or a join a door recorded needs attention. `result.json`
+records `merged`; worktree and branches go. Surviving reviews retry failed tests once in a later door, with no worker/review alive;
+`door_failures` records failures. A second makes `review.json` the door's own `fails` (`door`: both failures, then `door.log`'s
+last 40 lines indented), whose fix round below `round_cap` is `routines/door-fix.md`'s, filed. A CEO merge's failure or a conflict
+(`conflicts`) gets `attention` under `## Needs attention`; PR/worktree stay. After a merge tick pulls fetched `origin/main`
+`--ff-only` into the owner's folder only on `main`, with no changes except `STATUS.md` and `.ceo/`; otherwise `STATUS.md` says
+`main is N behind origin`; Ctrl-C/SIGTERM waits for the pull. Worktrees/copies omit `checkout.exclude`; git keeps them.

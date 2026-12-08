@@ -76,9 +76,14 @@ class ClosedRetention(TickCase):
                 folder = self.run_dir(slug)
                 folder.mkdir(parents=True)
                 result = folder / "result.json"
-                found = dict(order=order, state="failed", closed="dropped on its CEO's word")
+                found = dict(order=order, state="failed", moved="dropped on its CEO's word")
+                kept = {"merged": None, "failed": True}  # its .cut beside it: the sweep settles it as any cut run
                 if kind == "merged":
                     found = dict(order=order, state="done", merged=self.git("rev-parse", "HEAD"), cleared="earlier")
+                    kept = {"merged": found["merged"]}
+                else:
+                    self.commit_order(slug + ".cut", "dropped on its CEO's word.\n")
+                    age(self.repo / f"{order[:-3]}.cut")
                 ceo.write_json(result, found)
                 ready = self.repo / ".ceo/ready" / f"{slug}.json"
                 ready.parent.mkdir(exist_ok=True)
@@ -98,7 +103,7 @@ class ClosedRetention(TickCase):
                         other = self.ceo("sweep")
                         self.assertEqual(other.returncode, 0, other.stderr)
                         self.assertFalse(result.exists() or ready.exists(), other.stdout)
-                        self.assertEqual(read(receipt).get(kind), found[kind])
+                        self.assertEqual(read(receipt), kept)
                     return value
 
                 with patch.dict(os.environ, self.env), patch.object(ceo_orders, "read_json", sweep_after_read):
@@ -120,15 +125,17 @@ class ClosedRetention(TickCase):
                 self.commit_order(slug + ".md")
                 folder = self.run_dir(slug)
                 folder.mkdir(parents=True)
-                result = dict(order=order, state="failed", closed="dropped on its CEO's word")
+                result = dict(order=order, state="failed", moved="dropped on its CEO's word")
+                receipt = {"merged": None, "failed": True}  # its .cut beside it: the sweep settles it as any cut run
                 if kind == "merged":
                     result = dict(order=order, state="done", merged=self.git("rev-parse", "HEAD"), cleared="earlier")
+                    receipt = {"merged": result["merged"]}
+                else:
+                    self.commit_order(slug + ".cut", "dropped on its CEO's word.\n")
+                    age(self.repo / f"{order[:-3]}.cut")
                 ceo.write_json(folder / "result.json", result)
                 age(folder)
                 swept = self.repo / ".ceo/swept"
-                receipt = {"merged": result.get("merged")}
-                if kind == "closed":
-                    receipt["closed"] = result["closed"]
                 mkdir, interleaved = Path.mkdir, False
 
                 def finish_other_sweep(path, *args, **kwargs):
@@ -163,12 +170,14 @@ class ClosedRetention(TickCase):
         folder = self.run_dir(slug)
         folder.mkdir(parents=True)
         closed = "dropped on its CEO's word"
-        ceo.write_json(folder / "result.json", dict(order=order, state="failed", closed=closed))
+        self.commit_order(slug + ".cut", closed + ".\n")  # as the bug door cuts it
+        ceo.write_json(folder / "result.json", dict(order=order, state="failed", moved=closed))
         age(folder)
+        age(self.repo / f"{order[:-3]}.cut")
         done = self.ceo("sweep")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(folder.exists())
-        self.assertEqual(read_json(self.repo / ".ceo/swept" / slug).get("closed"), closed)
+        self.assertEqual(read_json(self.repo / ".ceo/swept" / slug), {"merged": None, "failed": True})
         for source in (None, "main"):
             with self.subTest(source=source):
                 snapshot = ceo.plan_snapshot(self.repo, source)

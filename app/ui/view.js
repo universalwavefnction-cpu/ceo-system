@@ -1,18 +1,23 @@
 // The CEO app's view: it draws what model.js returns and decides nothing. It reaches Rust only through
-// window.__TAURI__.core.invoke("feed"), and reads the board again every 30 seconds and whenever the window comes
+// window.__TAURI__.core.invoke: invoke("feed") reads the board, again every 30 seconds and whenever the window comes
 // back to the front. The wall of numbers is wall.js's, and a tap on a tile opens that CEO's plan over it (plan.js); the
-// theme follows the system's. A thumb goes to Rust as invoke("thumb", {line}), which adds that line to thumbs.jsonl.
+// theme follows the system's. A thumb goes to Rust as invoke("thumb", {line}), which adds that line to thumbs.jsonl. A
+// sheet's button types its message (talk.js) in that CEO's chat by invoke("chat_panes") and invoke("chat_type"), else
+// copies it by invoke("chat_copy"); nothing is sent, filed or signed: the owner presses Enter in the chat himself.
 import {ago, clock, day, model, thumbLine} from "./model.js";
 import {plan} from "./plan.js";
+import {message, route, said} from "./talk.js";
 import {desk, esc} from "./wall.js";
 
 const PULL = 30 * 1000;
 let shown = "all", tab = "desk", seen = null, asked = 0, drawn = null, box = null;
 const thumbs = new Map();  // each CEO's last saved thumb and what it says of it, while the app runs
+const talks = new Map();  // each CEO's line of what its last pressed button did, while the app runs
+const presses = new Map();  // each CEO's presses, numbered: only the newest one's line is kept
+const folds = new Map();  // each CEO's folds the owner opened or closed, by key, while the app runs: a redraw keeps them
 const dark = window.matchMedia("(prefers-color-scheme: dark)");
 
 const $ = id => document.getElementById(id);
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 async function load() {
   const mine = ++asked;
@@ -36,20 +41,22 @@ function draw() {
   const one = m.ceos.find(row => row.name === shown), was = document.querySelector("aside[data-view]");
   const same = was && was.dataset.view === shown, kept = $("scroll") ? $("scroll").scrollTop : 0, top = same ? was.scrollTop : 0;
   const focused = !one && document.activeElement?.closest("[data-ceo], [data-door]");  // a door the keyboard is on stays on it
-  $("main").innerHTML = desk(m, trouble(m), one ? plan(one, notes(one, now) + thumbed(one.name) + asks(one, now), !same) : "", tab);
+  $("main").innerHTML = desk(m, trouble(m), one ? plan(one, notes(one, now) + thumbed(one.name) + talked(one.name), !same, foldsOf(one.name)) : "", tab);
   $("scroll").scrollTop = kept;
   if (one) document.querySelector("aside[data-view]").scrollTop = top;
   if (focused) document.querySelector(focused.dataset.ceo === undefined ? "[data-door]" : `[data-ceo="${CSS.escape(focused.dataset.ceo)}"]`)?.focus();
 }
 
-// What waits for the owner, question by question, or one line that says nothing does.
-function asks(one, now) {
-  const asked = one.desk.asked;
-  return `<section class="r-asks" data-asks="${asked.length}"><h3>${asked.length ? `${plural(asked.length, "decision")} owed to you`
-    : "Nothing owed to you"}</h3>${asked.map(ask => `<div class="r-ask" data-ask="${esc(ask.slug)}"><b>${esc(ask.slug)}</b>
-      <span class="q">${esc(ask.question || "no question written")}</span>
-      <span class="since">${ask.since === null ? "" : `since ${ago(ask.since, now)}`}</span></div>`).join("")}</section>`;
-}
+const foldsOf = name => folds.get(name) || folds.set(name, new Map()).get(name);
+// A fold the owner opens or closes, kept by the key plan() draws it under (one inside an intent carries the intent's key).
+// A details drawn open fires toggle too: that one changes nothing unless the owner already set the fold.
+document.addEventListener("toggle", event => {
+  const fold = event.target, view = fold.closest?.("aside[data-view]");
+  if (!view || !fold.matches("details[data-fold]")) return;
+  const outer = fold.parentElement.closest("details[data-fold]"), mine = foldsOf(view.dataset.view);
+  const key = outer ? `${fold.dataset.fold}@${outer.dataset.fold}` : fold.dataset.fold;
+  if (fold.open !== (fold.dataset.drawn === "open") || mine.has(key)) mine.set(key, fold.open);
+}, true);
 
 // A notice above the totals when the board itself is missing or cannot be read.
 function trouble(m) {
@@ -100,6 +107,42 @@ function ask(name) {
   document.body.append(box);
   box.querySelector("textarea").focus();
 }
+// What the sheet says, under the thumbs, of the last button pressed for this CEO.
+const talked = name => talks.has(name) ? `<div class="note" data-talk-said>${esc(talks.get(name))}</div>` : "";
+const why = error => String((error && error.message) || error);
+// A button's message typed in that CEO's chat, found among herdr's panes; else, or when typing fails, copied.
+async function talk(name, kind, data) {
+  const text = message(kind, data), mine = (presses.get(name) || 0) + 1, host = drawn?.ceos.find(row => row.name === name)?.host ?? "";
+  if (!text) return;
+  presses.set(name, mine);
+  const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+  let routed = {session: null, target: null, found: []}, failure = "", typed = false, more = "";
+  try {
+    const panes = JSON.parse(await invoke("chat_panes"));
+    routed = route(panes, name);
+    failure = panes.error || "";
+  } catch (error) {
+    failure = why(error);
+  }
+  if (routed.session && !failure) {
+    try {
+      await invoke("chat_type", {session: routed.session, target: routed.target, text});
+      typed = true;
+    } catch (error) {
+      failure = why(error);
+    }
+  }
+  if (!typed) {
+    try {
+      await invoke("chat_copy", {text});
+    } catch (error) {
+      more = ` Could not copy it either: ${why(error).replace(/[\s.]+$/, "")}.`;
+    }
+  }
+  if (presses.get(name) !== mine) return;  // a later press is under way, and it says
+  talks.set(name, said(name, host, routed, failure) + more);
+  draw();
+}
 function unask() {
   box?.remove();
   box = null;
@@ -125,6 +168,8 @@ document.addEventListener("click", event => {
     const name = hand.closest("[data-thumbs]").dataset.thumbs;
     return hand.dataset.thumb === "up" ? thumb(name, "up", "") : ask(name);
   }
+  const button = event.target.closest("aside[data-view] [data-talk]");  // a sheet's button: never a tile, never a close
+  if (button) return talk(button.closest("aside[data-view]").dataset.view, button.dataset.talk, button.dataset);
   const tabbed = event.target.closest("[data-tab]");  // Desk or Jobs, in the header
   if (tabbed) {
     tab = tabbed.dataset.tab;

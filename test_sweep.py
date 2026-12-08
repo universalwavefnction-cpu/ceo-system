@@ -122,8 +122,10 @@ class Floors(TickCase):
         self.commit_order("073-alive.md")
         ceo = self.ceo_bg("run", "orders/073-alive.md", "--worker",
                           self.model("wait", str(self.tmp / "pid"), str(self.release)))
-        self.wait_for((self.tmp / "pid-073-alive").exists, "the worker started")
-        worker = int((self.tmp / "pid-073-alive").read_text())
+        pid = self.tmp / "pid-073-alive"
+        # The worker creates the file before its number lands in it.
+        self.wait_for(lambda: pid.exists() and pid.read_text(), "the worker started")
+        worker = int(pid.read_text())
         self.floors(f"disk_floor_gb = {self.above()}\nram_floor_gb = 100000\n")
         self.tick()
         self.assertTrue(alive(worker), "a floor stopped a run alive")
@@ -470,26 +472,28 @@ class Sweep(SweepCase):
         age(self.run_dir("100-behind"))
         self.assertIn("ceo: removed .ceo/runs/100-behind, ", self.sweep())  # pulled
 
-    def test_a_line_status_has_not_shown_yet_keeps_its_record_until_it_is_shown(self):
+    def test_a_settled_familys_stop_not_yet_shown_is_never_written_and_its_record_goes(self):
         self.run_done("102-unshown")
         review = self.ceo("review", "orders/102-unshown.md", "--reviewer", self.model("endless"), "--timeout=1")
         self.assertEqual(review.returncode, 2, review.stderr)  # blocked, by hand: no tick yet
-        (self.repo / "orders" / "102-unshown.cut").touch()  # and cut by the CEO
+        (self.repo / "orders" / "102-unshown.cut").touch()  # and cut by the CEO: its family has settled
         self.commit_all("cut")
         mine = [self.run_dir("102-unshown"), self.repo / ".ceo" / "wt" / "102-unshown",
                 self.repo / "orders" / "102-unshown.cut"]
         for path in mine:
             age(path)
         self.assertNotIn("102-unshown", self.sweep())
-        self.assertTrue(self.run_dir("102-unshown").is_dir(), "a record was swept before its line showed")
+        self.assertTrue(self.run_dir("102-unshown").is_dir(), "a record was swept before the tick read it")
         self.tick()
         said = f"- `orders/102-unshown.md` the review is blocked: {self.read('102-unshown', 'review.json')['reason']}"
-        self.assertIn(said, self.status())
+        self.assertNotIn(said, self.status(), "a settled family's stop was written into Held")
+        self.assertEqual(self.read("102-unshown", "review.json").get("shown"), said, "the unwritten stop was not marked shown")
         self.assertFalse(mine[1].exists(), "the tick kept the clean, saved cut checkout")
         for path in (mine[0], mine[2]):
             age(path)
         self.assertIn("ceo: removed .ceo/runs/102-unshown, ", self.sweep())
-        self.assertIn(said, self.status(), "the line went with its record")
+        self.assertFalse(self.run_dir("102-unshown").exists(), "the settled stop's record stayed")
+        self.assertNotIn(said, self.status())
 
     def test_a_line_that_fails_is_one_line_and_the_tick_sweeps_the_rest(self):
         locked, build = self.repo / "locked", self.repo / "build"

@@ -65,8 +65,6 @@ export function howOld(ms) {
 }
 
 export const day = at => new Date(at).toLocaleDateString("en-GB", {day: "numeric", month: "short"});
-export const weekday = at => new Date(at).toLocaleDateString("en-GB", {weekday: "short", day: "numeric", month: "short"})
-  .replace(",", "");
 export const clock = at => new Date(at).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
 
 // An order's Status word: the first that holds.
@@ -120,7 +118,7 @@ const proofOf = line => {
 
 // A signed intent's own words (board.maps `words`): split at blank lines and at each line opening with one of its keys,
 // each part's lines joined by one space; a paragraph opening with no key has the key "".
-const KEYED = /^(Outcome|Why|Proof|Limits|Wake me|Ends|Cut): /;
+const KEYED = /^(Problem|Reframing|Outcome|Why|Proof|Limits|Wake me|Ends|Cut): /;
 function wordsOf(said) {
   const parts = [];
   let open = null;  // the part a wrapped line continues
@@ -133,56 +131,67 @@ function wordsOf(said) {
   return parts;
 }
 
-// A CEO's map: the share of the orders its open intents need that have landed, and every order by stage. Null when the
-// file has no maps, no open intent, or no stage; with no order left to land (a cut order is no need) its share is null.
-// Landed is state "landed" alone.
-function mapOf(maps, now) {
-  const intents = list(maps).filter(intent => object(intent) && intent.open === true).map(intent => ({
-    title: text(intent.title) || text(intent.intent), path: text(intent.intent), words: wordsOf(intent.words),
+const WAITS = /\b(await\w*|confirm\w*|your yes)\b/i;
+// What changed since signing (board.maps `scope`): whole counts, else null.
+const scopeOf = said => (object(said) && ["signed", "added", "cut"].every(key => Number.isInteger(said[key]) && said[key] >= 0)
+  ? {signed: said.signed, added: said.added, cut: said.cut} : null);
+// A CEO's map: the share of the orders its live intent needs that have landed, and every open intent's orders by stage.
+// Null with no maps, open intent or stage; with no order left to land (a cut order is no need) its share is null. Landed
+// is state "landed" alone. A finished intent is listed apart and counts in no number.
+function mapOf(maps, now, pace) {
+  const kept = list(maps).filter(object);
+  const intents = kept.filter(intent => intent.open === true).map(intent => ({
+    title: text(intent.title) || text(intent.intent), path: text(intent.intent), words: wordsOf(intent.words), scope: scopeOf(intent.scope),
     stages: list(intent.stages).filter(object).map(stage => ({title: text(stage.title),
-      state: known(stage.state, STAGE_STATES), orders: list(stage.orders).filter(object).map(row => ({
+      state: known(stage.state, STAGE_STATES), sized: stage.sized !== false, orders: list(stage.orders).filter(object).map(row => ({
         number: text(row.number), title: text(row.title) || text(row.number), state: known(row.state, ORDER_STATES),
         plan: text(row.plan), merged_at: utc(row.merged_at)})), proven: known(stage.proven, PROVEN),
       proof: list(stage.proof).filter(object).map(proofOf)}))}));
+  const finished = kept.filter(one => one.open === false && one.closed === "finished")
+    .map(one => ({path: text(one.intent), title: text(one.title) || text(one.intent)}));
   // Every stage of every open intent is numbered from 1, and one is current: the first running, else the first ahead,
-  // else the last. The dial's line names that stage, and the room marks it.
+  // else the last. The dial's line names that stage, and the room marks it. The open intent holding it is live.
   const stages = intents.flatMap(intent => intent.stages);
   stages.forEach((stage, at) => Object.assign(stage, {no: at + 1, current: false}));
   const current = stages.find(stage => stage.state === "running") || stages.find(stage => stage.state === "ahead")
     || stages[stages.length - 1];
-  if (current) current.current = true;
-  // Built apart from proven: each stage's orders landed of those it needs, as the whole map counts them.
+  if (!current) return null;
+  current.current = true;
+  const live = intents.find(intent => intent.stages.includes(current));
+  intents.forEach(intent => intent.live = intent === live);
+  // Built apart from proven: each stage's orders landed of those it needs, as the number counts them.
+  // A stage waits for the owner's yes: not done, its orders planned and none filed, and its title says it waits for him.
   stages.forEach(stage => {
     const needs = stage.orders.filter(row => row.state !== "cut");
     stage.built = {landed: needs.filter(row => row.state === "landed").length, all: needs.length};
+    stage.waits = stage.state !== "done" && stage.orders.length > 0 && stage.orders.every(row => row.state === "not filed")
+      && WAITS.test(stage.title);
   });
-  const need = intents.flatMap(intent => intent.stages.flatMap(stage => stage.orders)).filter(row => row.state !== "cut");
-  const landed = need.filter(row => row.state === "landed").length, passed = stages.filter(stage => stage.proven === "passed").length;
-  const estimate = estimateOf(need, stages, now);
+  const needed = all => all.flatMap(stage => stage.orders).filter(row => row.state !== "cut");
+  const need = needed(live.stages), landed = need.filter(row => row.state === "landed").length;
+  const passed = stages.filter(stage => stage.proven === "passed").length, estimate = estimateOf(need, current, pace, now);
   // Proven: the stages whose proof passed of all the plan's stages (one drawing no proof line is never passed), rounded down.
-  return stages.length ? {percent: need.length ? Math.floor(100 * landed / need.length) : null, landed, all: need.length,
-    intents, estimate, proven: {passed, stages: stages.length, percent: Math.floor(100 * passed / stages.length)}} : null;
+  return {percent: need.length ? Math.floor(100 * landed / need.length) : null, landed, all: need.length, live: live.path,
+    unsized: live.stages.filter(stage => !stage.sized).length, intents, finished, estimate,
+    proven: {passed, stages: stages.length, percent: Math.floor(100 * passed / stages.length)}};
 }
 
-// When a map should be done, always an estimate (the ring demo's rule): p the orders of the map landed with a merge time
-// in the 7 days up to now, n the orders left; done in ⌈7·n ÷ (k·p)⌉ days from now, k = 1 for the date and 0.65 for the
-// date it could slip to. A stage's date takes n as the orders left up to and with it. Under 2 landed there is no rate.
-const WEEK = 7 * DAY, PACED = 2, NO_RATE = "fewer than 2 orders landed in the last 7 days";
-function estimateOf(need, stages, now) {
-  const left = need.filter(row => row.state !== "landed").length;
-  const pace = need.filter(row => row.state === "landed" && row.merged_at !== null && row.merged_at <= now
-    && now - row.merged_at <= WEEK).length;
-  const after = (n, k) => now + Math.ceil(700 * n / (k * pace)) * DAY;  // k in hundredths, so the sum stays whole
-  let upTo = 0;
-  for (const stage of stages) {
-    upTo += stage.built.all - stage.built.landed;
-    stage.due = stage.state === "done" ? "done" : pace >= PACED ? `~${day(after(upTo, 100))}` : "";
-  }
-  if (!left) return {state: "landed", at: null, slip: null, says: "All landed", left, pace};
-  if (pace < PACED) return {state: "none", at: null, slip: null, says: "No estimate yet", why: NO_RATE, left, pace};
-  const at = after(left, 100), slip = after(left, 65);
-  return {state: "dated", at, slip, says: `done by ~${day(at)}`, finish: weekday(at), slips: day(slip), left, pace,
-    how: `An estimate: ${plural(left, "order")} left ÷ ${(pace / 7).toFixed(1)} landed a day over the last 7 days.`};
+// When the live intent should be done, always an estimate: p the orders this machine merged in the 7 days up to its
+// status file's time (board.py's pace), n the orders left; from ⌈7·n ÷ p⌉ to ⌈7·n ÷ (0.65·p)⌉ days from now, its
+// current stage's range alike. With no pace or under 2 merged there is none; the rows' merge times never make one.
+function estimateOf(need, stage, pace, now) {
+  const p = object(pace) && Number.isInteger(pace.merged_7d) && pace.merged_7d >= 0 && typeof pace.host === "string"
+    ? pace.merged_7d : null, host = p === null ? "" : pace.host, perDay = p === null ? null : p / 7;
+  const range = n => (n && p >= 2 ? {from: now + Math.ceil(7 * n / p) * DAY, to: now + Math.ceil(700 * n / (65 * p)) * DAY}
+    : {from: null, to: null});
+  const days = one => (day(one.from) === day(one.to) ? day(one.from) : `${day(one.from)} – ${day(one.to)}`);
+  const left = need.filter(row => row.state !== "landed").length, todo = stage.built.all - stage.built.landed;
+  const got = {left, ...range(left), host, perDay, stage: {title: stage.title, left: todo, ...range(todo)}};
+  if (p === null || p < 2) return {...got, state: "none", says: "No estimate yet", why: p === null
+    ? "the board does not say what this machine merged" : `fewer than 2 orders merged on ${host} in the last 7 days`};
+  if (!left) return {...got, state: "landed", says: "All landed"};
+  return {...got, state: "dated", says: `done ${days(got)}`, days: days(got), stage: {...got.stage, days: todo ? days(got.stage) : ""},
+    how: `An estimate: ${plural(left, "order")} left in this intent ÷ ${perDay.toFixed(1)} merged a day on ${host} over the last 7 days.`};
 }
 
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;  // a commit's full name
@@ -193,22 +202,26 @@ const whole = maps => Array.isArray(maps) && maps.every(intent => object(intent)
     && Array.isArray(stage.orders) && stage.orders.every(row => object(row) && ORDER_STATES.includes(row.state)))));
 
 // Whether the plan's share is vouched for: the second counter (tools/recount.py, put on the file by the pull) agrees or
-// disagrees with the board's count, or `none` and why. Only a map that reads whole and a recount of the commit the file
-// names, of whole counts, at a time that reads, are compared; all three counts equal alone are `agree`.
+// disagrees with the board's count of the live intent, or `none` and why. Only a map that reads whole and a recount of the
+// commit the file names, of whole counts and a live intent, at a time that reads, are compared; all four equal is `agree`.
+const COUNTS = ["stages", "landed", "all"];
 function checkOf(one, map) {
   const said = object(one.check) ? one.check : null, main = text(one.main), at = said && utc(said.at);
-  const board = map ? {stages: map.proven.stages, landed: map.landed, all: map.all} : {stages: 0, landed: 0, all: 0};
-  const keys = Object.keys(board), counted = said && keys.every(key => Number.isInteger(said[key]) && said[key] >= 0);
-  const recount = counted ? Object.fromEntries(keys.map(key => [key, said[key]])) : null;
+  const board = map ? {live: map.live, stages: map.intents.find(intent => intent.live).stages.length, landed: map.landed,
+    all: map.all} : {live: "", stages: 0, landed: 0, all: 0};
+  const counted = said && COUNTS.every(key => Number.isInteger(said[key]) && said[key] >= 0);
+  const named = counted && typeof said.live === "string";
+  const recount = named ? Object.fromEntries(Object.keys(board).map(key => [key, said[key]])) : null;
   const why = !said ? "the file holds no recount" : own(said, "why") ? text(said.why) || "the recount failed"
-    : !counted ? "the recount's counts cannot be read" : !COMMIT.test(main) ? "the file names no commit"
-    : !whole(one.maps) ? "the file's own map cannot be read"
+    : !counted ? "the recount's counts cannot be read" : !named ? "the recount names no live intent"
+    : !COMMIT.test(main) ? "the file names no commit" : !whole(one.maps) ? "the file's own map cannot be read"
     : said.main !== main ? "the recount read another commit" : at === null ? "the recount names no time" : "";
   if (why) return {state: "none", why, at, board, recount};
-  const same = keys.every(key => board[key] === recount[key]);
-  return {state: same ? "agree" : "disagree", at, board, recount, why: same ? ""
-    : `the board counts ${board.landed} of ${board.all}, ${plural(board.stages, "stage")}; the recount ${recount.landed} of ${
-      recount.all}, ${plural(recount.stages, "stage")}`};
+  const same = Object.keys(board).every(key => board[key] === recount[key]);
+  const says = n => `${n.landed} of ${n.all}, ${plural(n.stages, "stage")}${board.live === recount.live ? "" : ` of ${
+    n.live || "no live intent"}`}`;
+  return {state: same ? "agree" : "disagree", at, board, recount, why: same ? "" : `the board counts ${says(board)}; the recount ${
+    says(recount)}`};
 }
 
 // Whether a last tick stamped then is within QUIET of now, either way.
@@ -253,13 +266,15 @@ function ceo(one, file, now, rules) {
     return {number: text(order.number), title: text(order.title) || text(order.number) || text(latest), latest,
       status: said, question: said === "Needs you" ? text(row.question) : "", since, merged_at: utc(order.merged_at)};
   });
-  const map = mapOf(one.maps, now), all = list(one.status.rows).filter(object);
+  const map = mapOf(one.maps, now, one.pace), all = list(one.status.rows).filter(object);
   // The orders on top (board.py `on_top`): still to land and on no open intent's map, so they never move the share.
   const top = list(one.on_top).filter(object).map(row => ({number: text(row.number), title: text(row.title) || text(row.number),
     state: known(row.state, ORDER_STATES)}));
   const owed = all.filter(row => row.state === "waiting");
   const desk = {owed: owed.length, asked: owed.map(row => ({slug: text(row.slug), question: text(row.question),
-      since: utc(row.since)})), oldest: latest(owed.map(row => utc(row.since)), Math.min),
+      since: utc(row.since), pick: typeof row.pick === "string" ? row.pick : null,
+      why_yours: typeof row.why_yours === "string" ? row.why_yours : null, held: text(row.held),
+      also: list(row.also).filter(path => typeof path === "string")})), oldest: latest(owed.map(row => utc(row.since)), Math.min),
     moved: latest([...all.map(row => utc(row.since)), ...orders.map(order => order.merged_at),
       ...(online ? agents.filter(object).map(agent => utc(agent.started)) : [])]),
     held: orders.filter(order => HELD.includes(order.status)).length};
@@ -411,18 +426,12 @@ export function model(feed, now, rules = RULES) {
     .sort((a, b) => WEAKEST.indexOf(a.look) - WEAKEST.indexOf(b.look));
   const left = awake.filter(one => !one.reached && one.map !== null).map(one => one.name);
   const passed = pool(map => map.proven.passed), stages = pool(map => map.proven.stages);
-  // The finish on top: the reached plans' latest estimated finish, whose CEO is last, and how many have no estimate yet.
-  const last = plans.filter(one => one.map.estimate.state === "dated")
-    .reduce((was, one) => (was && was.map.estimate.at >= one.map.estimate.at ? was : one), null);
-  const finish = {at: last && last.map.estimate.at, ceo: last && last.name, day: last ? last.map.estimate.finish : "",
-    slips: last ? last.map.estimate.slips : "", undated: plans.filter(one => one.map.estimate.state === "none").length,
-    done: plans.length > 0 && plans.every(one => one.map.estimate.state === "landed")};
   return {dir: object(feed) ? text(feed.dir) : "", error: object(feed) ? text(feed.error) : "the feed is no JSON object",
     feed: {at: newest, stale: newest === null || now - newest > QUIET}, ceos, unreadable, drawers: drawers(feed, now),
     jobs: jobGroups(ceos),
     fleet: {plans: plans.length, landed: pool(map => map.landed), all,
       percent: all ? Math.floor(100 * pool(map => map.landed) / all) : null,
-      proven: {passed, stages, percent: stages ? Math.floor(100 * passed / stages) : null}, finish, look, left, unvouched,
+      proven: {passed, stages, percent: stages ? Math.floor(100 * passed / stages) : null}, look, left, unvouched,
       work: awake.reduce((total, one) => total + one.doing.length, 0), asks: awake.reduce((total, one) => total + one.desk.owed, 0),
       top: awake.reduce((total, one) => total + one.top.length, 0),
       oldest: latest(awake.filter(one => one.reached).map(one => one.age)),

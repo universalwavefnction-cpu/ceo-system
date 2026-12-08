@@ -1,7 +1,18 @@
 from ceo_review import *  # A worker's run: started and watched; settled after a cut.
 # The owner's words, told to a worker after the order text when its run starts from kept work.
 RESUMED = "Earlier work on this order was cut off; your branch starts from it. Read git log and git status first."
-
+def parent_reading(repo, keep=(), base=None, hold=None):
+    """The one reading of a dependent's parent, at the decision to start, the run's start and the rebuild pass: origin's main
+    fetched now, or base, the main its caller just fetched, its orders and records read under .ceo/shared.lock, which the door
+    holds as it marks a yes tried or a piece merged; hold, that lock as the caller opened it, stays held until the caller
+    closes it. A cut in the folder counts. f(order, head carried): parent_state(), or ("landed", None); None: main unread."""
+    ref = "refs/remotes/origin/main" if origin(repo) else "refs/heads/main"
+    if not base and (origin(repo) and not main_fetched(repo, *keep) or not (base := rev(repo, ref))): return None
+    with contextlib.nullcontext(hold) if hold else open(repo / ".ceo" / "shared.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        orders = order_snapshot(repo, base)
+    families = order_families(orders)
+    return lambda order, head=None: ("landed", None) if head and on(repo, head, base) else parent_state(orders, families, order)
 def run(args, told):
     order, raw, title, done_when, repo, slug, wt, run_dir = prepare(args.order, args.source)
     if not FILED.fullmatch(order.relative_to(repo).as_posix()):  # where a file lives is its only authority
@@ -32,32 +43,40 @@ def run(args, told):
     # main as last seen, so that its pull request holds no unpushed commit of the owner's.
     found = cuts(repo, slug)
     resumed = f"order/{slug}-cut-{found[-1]}" if found else None
-    base = (rev(repo, f"refs/heads/{resumed}") if resumed else rev(repo, args.source) if args.source else rev(repo, "refs/remotes/origin/main") or rev(repo, "HEAD"))
-    first = not (again or resumed or re.search(r"^REPLACES:", raw.decode("utf-8").split("\n## ", 1)[0], re.M))
-    previous = read_json(locks / f"{slug}.json")
-    # What recovery needs if this process dies: the test as it ran, where to look for the living,
-    # and where the run began, to tell whether its worker left any work.
-    meta = {"order": str(order.relative_to(repo)), "title": title, "started": started, "boot": boot(), "done_when": done_when, "groups": [], "base": base,
-            "resumed_from": resumed, "source": args.source}
-    if previous.get("dry_run") and (again or first and previous.get("cleared") and previous.get("base") == base
-                                    and previous["dry_run"].get("base") == base and previous.get("done_when") == done_when):
-        meta["dry_run"] = previous["dry_run"]
-    write_json(locks / f"{slug}.json", meta)
-    def started_group(group):
-        meta["groups"].append(group)
+    parent = getattr(args, "carries", None)  # the run whose yes it starts on: its parent read again once admitted, by the order that run's record holds,
+    with open(repo / ".ceo" / "shared.lock", "a") if parent else contextlib.nullcontext() as hold:  # under the lock held until its worktree exists:
+        state, carried = ((reading := parent_reading(repo, (lock,), hold=hold)) and reading(read_json(repo / ".ceo" / "runs" / parent / "result.json").get("order")) or ("unread", None)) if parent else ("yes", None)
+        if state != "yes": raise Refused(f"the run it starts on, {parent}, holds no CEO's yes now: its order merged, was cut or waits, or origin's main cannot be read")  # a yes spent meanwhile stops it
+        previous = read_json(locks / f"{slug}.json")  # a resumed run carries what its kept branch holds, a retried one what it carried
+        carried = last.get("carries") if again else next((one for one in (carried, previous.get("carries")) if one and not git(
+            "merge-base", "--is-ancestor", one["head"], f"refs/heads/{resumed}", cwd=repo).returncode), None) if resumed else carried
+        base = (rev(repo, f"refs/heads/{resumed}") if resumed else carried["head"] if carried else rev(repo, args.source) if args.source else rev(repo, "refs/remotes/origin/main") or rev(repo, "HEAD"))
+        first = not (again or resumed or re.search(r"^REPLACES:", raw.decode("utf-8").split("\n## ", 1)[0], re.M))
+        if again:  # it runs in the worktree its first try made, which began at that base, not at the main of this pass
+            base = previous.get("base") or base
+        # What recovery needs if this process dies: the test as it ran, where to look for the living,
+        # and where the run began, to tell whether its worker left any work.
+        meta = {"order": str(order.relative_to(repo)), "title": title, "started": started, "boot": boot(), "done_when": done_when, "groups": [], "base": base,
+                "resumed_from": resumed, "source": args.source, **({"carries": carried} if carried else {})}
+        if previous.get("dry_run") and (again or first and previous.get("cleared") and previous.get("base") == base
+                                        and previous["dry_run"].get("base") == base and previous.get("done_when") == done_when):
+            meta["dry_run"] = previous["dry_run"]
         write_json(locks / f"{slug}.json", meta)
-    if not again:
-        # --no-track: no upstream, whose write to .git/config two runs starting at once race for.
-        made = worktree(repo, wt, base, "--no-track", "-b", f"order/{slug}", lock=lock)
-        if made.returncode:
-            raise Refused(f"git could not create the worktree: {made.stderr.strip()}")
+        def started_group(group):
+            meta["groups"].append(group)
+            write_json(locks / f"{slug}.json", meta)
+        if not again:
+            # --no-track: no upstream, whose write to .git/config two runs starting at once race for.
+            made = worktree(repo, wt, base, "--no-track", "-b", f"order/{slug}", lock=lock)
+            if made.returncode:
+                raise Refused(f"git could not create the worktree: {made.stderr.strip()}")
     run_dir.mkdir(parents=True, exist_ok=True)
     log_path = run_dir / "worker.log"
     # Paths are repo-relative so a recorded run compares across machines.
     result = {"order": str(order.relative_to(repo)), "title": title, "state": "blocked", "reason": "",
               "worker": worker, "worker_exit": None, "survivors": [], "done_when_exit": None, "done_when_runs": [],
               "head": None, "worktree": str(wt.relative_to(repo)), "started": started, "ended": None, "log": str(log_path.relative_to(repo)),
-              "retries": last.get("retries", []), "resumed_from": resumed, "source": args.source}
+              "retries": last.get("retries", []), "resumed_from": resumed, "source": args.source, **({"carries": carried} if carried else {})}
     if "dry_run" in meta:
         result["dry_run"] = meta["dry_run"]
     bounded, why, cannot = {"keep": tuple(fd for fd in (lock, share) if fd is not None), "started": started_group}, "", ""
@@ -79,7 +98,7 @@ def run(args, told):
                     return result
             else:
                 mark(log, "done-when, before the worker: it must fail")
-                before = run_bounded(["bash", "-c", done_when], wt, log, args.timeout, result["survivors"], **bounded)
+                before = run_bounded(["bash", "-c", done_when], wt, log, args.timeout, result["survivors"], env=check_environment(), **bounded)
             if before == 0 and not again:  # once it failed, work it holds is work done, not nothing
                 result["done_when_exit"] = 0
                 if first:
@@ -124,7 +143,7 @@ def run(args, told):
             if result["done_when_exit"] != 0 and why:  # failing after an api error is no verdict
                 result["reason"] = retry(result, "state", "worker", why)
             elif result["state"] == "failed" and not result["reason"] and cannot:
-                result["reason"] = result["attention"] = ("its order is written wrong: its worker says its done-when "
+                result["reason"] = result["attention"] = (f"{WRITTEN_WRONG} its worker says its done-when "
                                                           f"cannot pass: {cannot}")
         return result
     except Stopped:
@@ -141,12 +160,11 @@ def run(args, told):
             if result["state"] == "done":
                 ensure_pr(repo, slug, result)
             result["ended"] = now()
-            write_json(run_dir / "result.json", result)
+            edit_record(run_dir / "result.json", lambda _: result)
             # An api error is no result, as a review's is no verdict.
             if result["state"] != "retry":
                 event(repo, result["state"], slug, f"{title}: " + {"done": "built, and its test passes.",
                     "failed": result["reason"] or "its test does not pass."}.get(result["state"], f"blocked: {result['reason'].rstrip('.')}."))
-
 def recover(repo, timeout):
     """Settle every run that was cut off: no result.json and no process of it alive. Yield
     (slug, what was done). A run started without a lock, by an older kernel, is never touched."""
@@ -168,7 +186,6 @@ def recover(repo, timeout):
             yield slug, f"could not be settled: {err}"
         finally:
             os.close(lock)
-
 def settle(repo, slug, meta, lock, timeout):
     """Keep a cut-off run's finished work as done; else keep all its worker left on branches of their
     own, then a record of it, and clear it to run again. Passing but uncommitted work stays failed in its worktree."""
@@ -205,12 +222,12 @@ def settle(repo, slug, meta, lock, timeout):
             "worker": meta.get("worker"), "worker_exit": None, "survivors": [], "done_when_exit": passed, **checked,
             "head": head, "worktree": str(wt.relative_to(repo)), "started": meta.get("started"),
             "ended": now(), "log": str((run_dir / "worker.log").relative_to(repo)), "recovered": True,
-            "resumed_from": meta.get("resumed_from"), "source": meta.get("source")}
+            "resumed_from": meta.get("resumed_from"), "source": meta.get("source"), **({"carries": meta["carries"]} if meta.get("carries") else {})}
         if "dry_run" in meta:
             result["dry_run"] = meta["dry_run"]
         if checked.get("uncommitted"):
             result.update(state="failed", reason="the worker left uncommitted changes or its git status could not be read")
-        write_json(run_dir / "result.json", result)
+        edit_record(run_dir / "result.json", lambda _: result)
         return f"{result['state']}: its worktree is kept"
     # Each line of work its worker left gets a branch of its own before anything is removed: its
     # worktree's HEAD, which holds every change by now, and its branch, which a detached HEAD leaves
@@ -251,7 +268,6 @@ def settle(repo, slug, meta, lock, timeout):
     told = (f"its work is kept on {kept[-1]}, which its next run starts from" + "".join(f", and on {name}" for name in kept[:-1])
             if kept else "cleared, so it can run again")
     return f"{told}: its record is {record.relative_to(repo)}"
-
 def wip(wt, lock):
     """Commit every change in the worktree, untracked files included, as one commit; return why that
     failed, or "" once nothing is left uncommitted. Hooks are skipped: they judge finished work."""

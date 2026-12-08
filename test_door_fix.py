@@ -1,7 +1,8 @@
-"""Gate failures get fix rounds unless unchanged tests also fail on main. Real Git and the kernel's gate run
-in scratch projects; only the models and GitHub are stand-ins."""
+"""Gate failures get fix rounds unless unchanged tests also fail on main, where each is set aside with a bug and
+the piece merges. Real Git and the kernel's gate run in scratch projects; only the models and GitHub are stand-ins."""
 import json
 import os
+import shlex
 import shutil
 from unittest import mock
 
@@ -36,9 +37,12 @@ elif mode == "baseline":
 
 
 class DoorBaseline(DoorCase):
-    def prepare(self, healthy=False, worker="own", *args):
+    def prepare(self, healthy=False, worker="own", *args, twin=False):
         self.stub.write_text(STUB)
         shutil.copy(KERNEL / "gate.sh", self.repo)
+        for n in "12" if twin else "":  # two more files red on main, named alike but for a digit
+            (self.repo / f"test_clock{n}.py").write_text("import unittest\n\nclass Clock(unittest.TestCase):\n"
+                                                        "    def test_tick(self):\n        self.fail('twin fault')\n")
         (self.repo / "clock_state.py").write_text(f"healthy = {healthy}\nother = True\n")
         (self.repo / "test_clock.py").write_text(
             "import unittest\nfrom clock_state import healthy, other\n\n"
@@ -52,51 +56,107 @@ class DoorBaseline(DoorCase):
         self.assertEqual(self.ceo("run", f"orders/{self.slug}.md", "--worker", self.model(worker, *args)).returncode, 0)
         self.assertEqual(self.ceo("review", f"orders/{self.slug}.md", "--reviewer", self.model("clean")).returncode, 0)
 
-    def checked(self, baseline):
-        before = self.read(self.slug, "review.json")
+    def checked(self):
+        """Both door tries failed the order on its own failure: its review fails and its round is filed."""
         for _ in range(2):
             door = self.door()
             self.assertIn(door.returncode, (1, 2), door.stdout + door.stderr)
         with mock.patch.dict(os.environ, self.env):
             ceo.fix_moves(self.repo)
         result, review = self.read(self.slug), self.read(self.slug, "review.json")
-        self.assertEqual(bool(self.on_origin("main:orders/074-round-2.md")), not baseline)
+        self.assertTrue(self.on_origin("main:orders/074-round-2.md"))
         self.assertFalse(result.get("merged"))
         self.assertEqual(self.server()[0]["state"], "OPEN")
-        if baseline:
-            self.assertIn(f"main {self.base} already fails", door.stdout)
-            self.assertEqual(review, before)
-            self.assertNotIn("door_failures", result)
-            self.assertNotIn("attention", result)
-            self.assertEqual(self.main(), self.base)
-            proof = (self.run_dir(self.slug) / "door-main.log").read_text()
-            self.assertIn(self.base, proof)
-            self.assertIn("FAIL: test_clock", proof)
-        else:
-            self.assertEqual(review["verdict"], "fails")
-            self.assertEqual(len(result["door_failures"]), 2)
+        self.assertEqual(review["verdict"], "fails")
+        self.assertEqual(len(result["door_failures"]), 2)
 
-    def test_main_failure_defers_without_a_round_and_retries_when_main_is_repaired(self):
-        self.prepare()
-        self.checked(baseline=True)
-        (self.repo / "clock_state.py").write_text("healthy = True\nother = True\n")
-        self.commit_all("repair main")
+    def test_a_test_red_on_main_too_is_set_aside_with_a_bug_and_each_piece_merges(self):
+        self.prepare()  # main's test_clock fails, and the order leaves it unchanged
+        show = lambda path: self.git("--git-dir", str(self.origin), "show", f"main:{path}")
+        listed = lambda folder: self.git("--git-dir", str(self.origin), "ls-tree", "--name-only", "main", f"{folder}/").split()
+        bugs = lambda: [one for one in listed("bugs") if one.endswith(".md")]
         door = self.door()
         self.assertEqual(door.returncode, 0, door.stdout + door.stderr)
-        self.assertTrue(self.read(self.slug).get("cleared"))
+        result = self.read(self.slug)
+        self.assertTrue(result.get("merged") and result.get("cleared"), result)
+        self.assertEqual(("door_failures" in result, "attention" in result), (False, False), result)
+        self.assertEqual(self.server()[0]["state"], "MERGED")
+        self.assertFalse(self.on_origin("main:orders/074-round-2.md"))
+        proof = (self.run_dir(self.slug) / "door-main.log").read_text()
+        self.assertIn(self.base, proof)
+        self.assertIn("FAIL: test_clock", proof)
+        self.assertEqual(len(bugs()), 1, bugs())
+        text, n = show(bugs()[0]), bugs()[0][len("bugs/"):-len(".md")]
+        for named in ("test_clock", "Clock.test_clock", self.slug, self.base, "door-main.log"):
+            self.assertIn(named, text)
+        self.assertTrue([one for one in listed("orders") if one.endswith(f"-bug-{n}-reproduce.md")], listed("orders"))
+        second = "090-also"
+        self.commit_order(f"{second}.md", order_text(f"test -f {second}.txt"))
+        self.assertEqual(self.ceo("run", f"orders/{second}.md", "--worker", self.model("own")).returncode, 0)
+        self.assertEqual(self.ceo("review", f"orders/{second}.md", "--reviewer", self.model("clean")).returncode, 0)
+        door = self.door()
+        self.assertEqual(door.returncode, 0, door.stdout + door.stderr)
+        self.assertTrue(self.read(second).get("merged"), self.read(second))
+        self.assertEqual(bugs(), [f"bugs/{n}.md"], "a second bug was filed")
+        self.assertGreater(len(show(f"bugs/{n}.md")), len(text), "the second piece's report was not added to the bug")
+        self.assertIn(f"Bug {n}: reported again", self.git("--git-dir", str(self.origin), "log", "--format=%s", "main"))
+
+    def test_a_piece_cut_while_its_gate_fails_as_main_does_files_no_bug(self):
+        self.prepare()  # main's test_clock fails, and the joined gate cuts the order as it starts: each bug would land on main
+        cut, gate = self.repo / "orders" / f"{self.slug}.cut", self.repo / "gate.sh"
+        gate.write_text(gate.read_text().replace("#!/bin/sh\n", f"#!/bin/sh\ntouch {shlex.quote(str(cut))} || exit 1\n", 1))
+        self.commit_all("a gate that cuts the order it checks")
+        before, branch = self.main(), f"refs/heads/order/{self.slug}"
+        previous, door = self.on_origin(branch), self.door()
+        said = door.stdout + door.stderr
+        self.assertEqual(door.returncode, 2, said)
+        self.assertIn(f"ceo: refused: orders/{self.slug}.md: merged is no move of the blueprint from cut/none.\n", door.stderr)
+        self.assertEqual((self.moved(before), self.on_origin(branch), self.server()[0]["state"]), ([], previous, "OPEN"), said)
+        self.assertIn("already fails the same unchanged tests", (self.run_dir(self.slug) / "door.log").read_text())
+        again = self.door()
+        self.assertEqual((again.returncode, self.main()), (0, before), again.stdout + again.stderr)
+
+    def test_a_piece_cut_on_origin_while_its_gate_fails_as_main_does_files_no_bug(self):
+        self.prepare()  # main's test_clock fails, and the joined gate pushes the order's cut from another checkout
+        other, gate = self.tmp / "cutter", self.repo / "gate.sh"
+        push = f"git -C {shlex.quote(str(other))} push -q origin main || exit 3\n"
+        gate.write_text(gate.read_text().replace("#!/bin/sh\n", "#!/bin/sh\n" + push, 1))
+        self.commit_all("a gate that cuts the order it checks, on origin")
+        self.git("clone", "-q", "--branch", "main", str(self.origin), str(other))
+        (other / "orders" / f"{self.slug}.cut").touch()
+        self.git("-C", str(other), "add", f"orders/{self.slug}.cut")
+        self.git("-C", str(other), "commit", "-qm", "the owner cuts the order")
+        cut, branch = self.git("-C", str(other), "rev-parse", "HEAD"), f"refs/heads/order/{self.slug}"
+        previous, door = self.on_origin(branch), self.door()
+        said = door.stdout + door.stderr
+        self.assertEqual(door.returncode, 2, said)  # the bug, built on origin's main, met the cut there
+        self.assertIn(f"ceo: refused: orders/{self.slug}.md: merged is no move of the blueprint from cut/none.\n", door.stderr)
+        self.assertEqual((self.main(), self.on_origin(branch), self.server()[0]["state"]), (cut, previous, "OPEN"), said)
+        self.assertIn("already fails the same unchanged tests", (self.run_dir(self.slug) / "door.log").read_text())
+
+    def test_two_files_red_on_main_named_alike_get_a_bug_each(self):
+        self.prepare(twin=True)
+        door = self.door()
+        self.assertEqual(door.returncode, 0, door.stdout + door.stderr)
+        self.assertTrue(self.read(self.slug).get("merged"), self.read(self.slug))
+        listed = self.git("--git-dir", str(self.origin), "ls-tree", "--name-only", "main", "bugs/").split()
+        bugs = [self.git("--git-dir", str(self.origin), "show", f"main:{one}") for one in listed if one.endswith(".md")]
+        names = ("test_clock ", "test_clock1 ", "test_clock2 ")
+        self.assertEqual(sorted(name for text in bugs for name in names if f"{name}fails on main" in text), list(names), bugs)
+        self.assertEqual(len(bugs), 3, bugs)
 
     def test_an_unchanged_test_failing_only_with_the_order_still_gets_its_round(self):
         self.prepare(True, "baseline", "healthy = False\nother = True\n")
-        self.checked(baseline=False)
+        self.checked()
 
     def test_a_changed_test_is_not_excused_by_main_failing_it(self):
         self.prepare(False, "baseline", "test")
-        self.checked(baseline=False)
+        self.checked()
         self.assertFalse((self.run_dir(self.slug) / "door-main.log").exists())
 
     def test_a_new_failure_beside_mains_failure_still_gets_its_round(self):
         self.prepare(False, "baseline", "healthy = False\nother = False\n")
-        self.checked(baseline=False)
+        self.checked()
 
 
 class DoorFix(Project):

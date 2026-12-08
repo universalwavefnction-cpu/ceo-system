@@ -3,11 +3,13 @@ import copy
 import json
 import os
 import random
+import shlex
 import signal
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from ceo import Refused, claim, crew, decide_plans, held, parse_plan, plan_snapshot, wait_on
 from test_ceo import order_text
@@ -232,7 +234,7 @@ class Plans(TickCase):
         self.assertEqual(decision()["states"]["plans/steps.md", C], "blocked by cut 001")
         self.idle_tick()
         status = (self.repo / "STATUS.md").read_text()
-        self.assertIn(f"`{A}` — Build A. — cut", status)
+        self.assertIn(f"`{A}` — Build A. — merged", status)  # a round of its family merged: that reads before a later cut
         self.assertIn(f"`{C}` — Build C. — blocked by cut 001", status)
 
     def test_parallel_limit_counts_runs_and_reviews_and_remembers_launch_intent(self):
@@ -492,12 +494,21 @@ class Crew(unittest.TestCase):
         self.conf.write_text("same_vendor_review = true\n" + self.conf.read_text())
         self.assertEqual(crew(self.repo, self.named("astra")), ("astra-cmd", "sol-cmd"))
 
-    def test_without_either_reviewer_mapping_the_worker_is_the_fallback(self):
-        self.conf.write_text('[workers]\nastra = "astra-cmd"\n[vendor]\nastra-cmd = "openai"\n')
-        with self.assertRaisesRegex(Refused, "both of the vendor openai"):
-            crew(self.repo, self.named("astra"))
-        self.conf.write_text("same_vendor_review = true\n" + self.conf.read_text())
-        self.assertEqual(crew(self.repo, self.named("astra")), ("astra-cmd", "astra-cmd"))
+    def test_without_either_reviewer_mapping_sol_is_the_fallback_never_the_worker(self):
+        home = self.repo / "home"
+        sol = home / "bin" / "sol"
+        sol.parent.mkdir(parents=True)
+        self.conf.write_text('[workers]\nastra = "astra-cmd"\nopus = "opus-cmd"\n[vendor]\nastra-cmd = "openai"\n')
+        with patch.dict(os.environ, CEO_HOME=str(home)):
+            with self.assertRaisesRegex(Refused, "Sol.*is missing"):
+                crew(self.repo, self.named("opus"))
+            sol.write_text("#!/bin/sh\n")
+            sol.chmod(0o755)
+            self.assertEqual(crew(self.repo, self.named("opus")), ("opus-cmd", shlex.quote(str(sol))))
+            with self.assertRaisesRegex(Refused, "both of the vendor openai"):
+                crew(self.repo, self.named("astra"))
+            self.conf.write_text("same_vendor_review = true\n" + self.conf.read_text())
+            self.assertEqual(crew(self.repo, self.named("astra")), ("astra-cmd", shlex.quote(str(sol))))
 
 
 class Documentation(unittest.TestCase):

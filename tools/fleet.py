@@ -218,6 +218,7 @@ def recount(entry, main, limit):
     try:
         found = json.loads(out.decode("utf-8"))
         counts = {key: found[key] for key in ("main", "at", "stages", "landed", "all")}
+        counts.update({"live": found["live"]} if "live" in found else {})  # the live intent, which an old kernel names not
     except (ValueError, RecursionError, KeyError, TypeError):
         return dict(why="the recount printed no counts")
     if any(type(counts[key]) is not int or counts[key] < 0 for key in ("stages", "landed", "all")):

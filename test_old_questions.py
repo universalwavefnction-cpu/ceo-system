@@ -2,6 +2,7 @@ import json, re, time, unittest
 from datetime import datetime, timezone
 from unittest import mock
 import board
+import ceo_asks
 import ceo
 import ceo_decisions as decisions
 import ceo_status
@@ -140,7 +141,7 @@ class Old(TickCase):
     def test_the_owners_lines_under_the_title_outlive_the_rows_asking_for_his_word(self):
         self.ask("023-rows", 600, asked("Which way?"))
         status = self.repo / "STATUS.md"
-        rows = ["## Waiting for your word", "- `orders/023-rows.md` 023-rows: Which way? "
+        rows = ["## Waiting for your word", f"- `orders/023-rows.md` 023-rows: Which way? ({ceo_asks.OLD}) "
                 "`python3 ceo.py answer 023-rows <choice> [--comment \"<text>\"]`", "  - answer", "  - cut"]
         def lines():  # STATUS.md but the health, free and sweep lines written under its title
             return [line for line in status.read_text().splitlines() if not line.startswith(("Health: ", "Free: disk ", "Job: the clean-up "))]
@@ -190,7 +191,8 @@ class Short(TickCase):
     def decided(self, whole):
         """A real decider whose CEO asks the owner whole; the decision's folder and key."""
         self.commit_order("001-stopped.md", TEXT)
-        (answer := self.tmp / "answer.json").write_text(json.dumps(dict(decision="ask", reason="red", question=whole)))
+        (answer := self.tmp / "answer.json").write_text(json.dumps(dict(decision="ask", reason="red", question=whole, pick="Go on.",
+                                                                 why_yours="The signed intent is silent on it.")))
         stub(self, "print(open(sys.argv[1]).read())", answer)
         self.git("add", "-A")
         self.git("commit", "-qm", "a CEO that asks")

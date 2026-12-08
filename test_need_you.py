@@ -59,7 +59,8 @@ class NeedYou(TickCase):
             ceo.write_json(run / "result.json", result := {"order": f"orders/{slug}.md", "title": f"Bug {n}: a script",
                                                           "state": "failed", "ended": ceo.now()})
             ceo.cannot(self.repo, slug, n, result)
-        ask = lambda question: f"print(json.dumps({{'decision': 'ask', 'reason': 'Two customers want opposite totals.', 'question': {question!r}}}))"
+        ask = lambda question: (f"print(json.dumps({{'decision': 'ask', 'reason': 'Two customers want opposite totals.', 'question': {question!r}, "
+                                f"'pick': 'The short total.', 'why_yours': 'The signed intent names no total.'}}))")
         self.decide("001-asked", ask("Which total do the customers see?"))
         self.decide("002-timed-out", "time.sleep(60)", timeout=3)  # the kernel's: it could not apply a CEO's answer
         self.decide("003-echo", ask("How should this stop proceed: ship the short total or the long one?"))
@@ -140,12 +141,14 @@ class SecondRevision(TickCase):
         self.assertEqual(self.apply("first", self.revise)["decision"], "ask")
         self.answered(owner=False)  # its CEO answers the kernel's question
         self.assertIn("a second revised order needs the owner", self.apply("again", self.revise)["reason"])
-        asked = json.dumps(dict(decision="ask", reason="It needs a second revision.", question="May 002 be revised again?"))
+        asked = json.dumps(dict(decision="ask", reason="It needs a second revision.", question="May 002 be revised again?",
+                                pick="Revise it once more.", why_yours="The signed intent allows one revision only."))
         self.assertEqual(self.apply("asked", asked)["decision"], "ask")
         self.answered(owner=True)  # the owner answers his CEO's question
         self.assertEqual(self.apply("approved", self.revise)["decision"], "revise")
 
 
+ASKED = {"pick": "Keep the first.", "why_yours": "The signed intent names neither."}
 TERMS = "The signed plan covers " + ", ".join(f"deliverable {n:03d}" for n in range(300))  # clipped, all that is left
 
 
@@ -154,7 +157,7 @@ class Edges(TickCase):
         """The entry and the waiting row of the stop since of order 001, decided by answer."""
         stall = dict(slug="001-stop", since=since, last_progress=1, state="failed", last_log="")
         with patch.dict(os.environ, self.env):
-            entry = decisions.apply(self.repo, stall, json.dumps(answer))
+            entry = decisions.apply(self.repo, stall, json.dumps({**ASKED, **answer}))  # a whole ask, if it is one
         return entry, ceo.read_json(self.repo / ".ceo" / "waiting" / "001-stop.json")
 
     def test_a_failed_draft_gate_of_many_lines_or_a_clipped_length_goes_to_the_ceo(self):

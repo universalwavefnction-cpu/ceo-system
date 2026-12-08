@@ -42,7 +42,7 @@ class ReadingAge(unittest.TestCase):
         if done.returncode:
             raise AssertionError(done.stderr)
         cls.found = json.loads(done.stdout)
-        cls.checked = dict(main=cls.found["main"], stages=1, landed=0, all=1)  # a second count that agrees
+        cls.checked = dict(main=cls.found["main"], live="intents/live.md", stages=1, landed=0, all=1)  # a second count that agrees
 
     def show(self, ages, rules=None, spans=(), **more):
         """What the rules and the wall make of one file per name, read ages[name] seconds before now (None: no stamp);

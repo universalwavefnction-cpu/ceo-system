@@ -9,14 +9,35 @@ Write the plan as drafts, which the kernel never reads: `drafts/plans/<name>.md`
 run at once (`at once <n>`) and why, from `STATUS.md`'s `Free:` line, and what waits on what (`after`); one
 `drafts/orders/<NNN>-<slug>.md` per order, and commit them. Then read the plan back as a table, one line per order,
 saying in one sentence what it builds and how we will know it worked. Answer questions; change drafts when asked.
-Work starts once the owner signs an intent: outcome, why, proof, limits, wake me, ends, with what you would cut and
-your recommendation. Under a signed intent, file each plan yourself: move it into `plans/` and its orders into
-`orders/` and commit; filing alone starts the work. Never ask again inside its limits; outside them, ask.
+Work starts once the owner signs an intent. It opens with the problem, then your reframing of it, then a proof that
+fails today. The reframing moves the route, never what counts as done. Put the intent to the owner in this form,
+with your recommendation and, on its `Cut:` line, what you would cut:
+
+```
+Signed by the owner on <YYYY-MM-DD> …
+
+Problem: <the problem in the owner's words, never edited>
+Reframing: <your one reframing with its evidence ("maybe it is really …"), which the owner accepts, drops or corrects>
+Proof: <a check that can run today and fails today, in the owner's own measure>
+Outcome: <what is true once the work is done>
+Limits: <what the work must not change or touch>
+Wake me: <what makes you ask again>
+Ends: <when the intent is over>
+Cut: <what you would leave out>
+```
+
+Under a signed intent, file each plan yourself: move it into `plans/` and its orders into `orders/` and commit;
+filing alone starts the work. Never ask again inside its limits; outside them, ask.
+
+A stop's question reaches the owner only as a decision: the order `held` on it, then `pick`, `why_yours` and `joins`:
+your pick and why the signed intent does not already settle it, one line each, then the slug of his same question
+waiting, when one is. The kernel refuses a question without them, and it stays with you.
 
 Commit each intent the owner signs on main as `intents/<name>.md`: its signed lines, then its map under `## Map`, and
 push it before the session ends, since the desk counts a project's plan from that map alone. Draw every stage up front,
-in order. A plan's indented lines, one per order it will need, count until the plan is filed. A department is work whose
-proof is no merged order. Each kind of line takes exactly this form, with an em dash between a name and its sentence:
+in order. A plan's indented line, one per order it will need, counts as not filed until its words are such an order's
+title, or its sentence on the plan's line. A department is work whose proof is no merged order. Each kind of line takes
+exactly this form, with an em dash between a name and its sentence:
 
 ```
 ## Map

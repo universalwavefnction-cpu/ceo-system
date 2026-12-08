@@ -1,5 +1,7 @@
 from ceo_workspace import *  # What the owner reads and answers: STATUS.md, waiting rows and choices, attention, stalls.
 from ceo_activity import run_activity
+import ceo_asks  # a CEO's question to the owner: its pick, its reason and those joining it
+from ceo_stage import ceo_merge_pending  # the CEO's yes, read with where a piece stands
 STAMPS = {"tick": re.compile("Last tick: "), "health": re.compile("Health: "),
           "free": re.compile("Free: disk "), "behind": re.compile(r"main is \d+ behind origin$"),
           "sweep": re.compile("Job: the clean-up "), "night": re.compile("Job: the bug hunt "),
@@ -8,9 +10,9 @@ OLDER = {"sweep": re.compile(r"^Sweep: (?=\S+, freed )"), "night": re.compile("N
 NEEDS = "## Held"
 ANEW = re.compile(r"- `[^`]+` (?:is filed and cannot start: |lists `[^`]+`, which is not in orders/)")  # each pass's own
 UNSTARTED = re.compile(r"- `[^`]+` is eligible and not started: ")  # each stall watch's own: the alarm, on the stall clock
+WATCHED = re.compile(UNSTARTED.pattern + r"|- `[^`]+` (?:held|stalled) since ")  # and its stops, from the records alone: a row whose record is gone is no stop
 BELL_SINCE = datetime(2026, 10, 25, tzinfo=timezone.utc).timestamp()  # older stops ring no bell: no first-pass burst
-DECIDE_CHOICES = [{"pick": "answer", "text": "answer", "ask": "Your answer, for the CEO:"},
-                  {"pick": "cut", "text": "cut"}]
+DECIDE_CHOICES = [{"pick": "answer", "text": "answer", "ask": "Your answer, for the CEO:"}, {"pick": "cut", "text": "cut"}]
 CUT = re.compile(r" \[\d+ more lines left out(?:; the whole text: `[^`]*`)?\]\Z")  # clipped()'s notice
 REFUSED, UNAPPLIED = "CEO answer refused", "CEO decision could not be applied"  # the first is quoted back to the CEO
 def wait_on(repo, slug, row, where=""):
@@ -27,12 +29,12 @@ def clipped(text, where=""):
     return f"{shown} [{left} more lines left out" + f"; the whole text: `{where}`" * bool(where) + "]"
 def asks_owner(row):
     """Whether a waiting row, or a decisions.md ask, asks the owner: one that asks does, but a bug's, a branch to reconcile
-    and a question in the kernel's own words that only says its reason again, which are its CEO's to answer."""
+    a question in the kernel's own words that only says its reason again and one that joins another, its CEO's to answer."""
     said = " ".join(said.split()) if isinstance(said := row.get("detail", row.get("reason")), str) else ""  # none: no echo
     echo = re.fullmatch(r"How should this stop proceed(?:: (.*))?\?", str(row.get("question")), re.S)
     why = echo and ("CEO process interrupted" if echo[1] is None else echo[1])
     kernel = echo and said and said in [" ".join((mark + why).split()) for mark in ("", REFUSED + ": ", UNAPPLIED + ": ")]
-    return bool(asked_choices(row)) and row.get("asks_owner", not (row.get("bug") or row.get("pr_handoff") or kernel))
+    return bool(asked_choices(row)) and row.get("asks_owner", not (row.get("bug") or row.get("pr_handoff") or row.get("joins") or kernel))
 def waiting_row(path, read=read_json):
     """The waiting row at path, or {}; one cut before rows said whom they ask is judged from its decision's whole receipt."""
     row = dict(read(path))
@@ -48,23 +50,17 @@ def waiting_rows(repo, ceo=False):
             return datetime.fromisoformat(read_json(path).get("time")).timestamp()
         return float("-inf")
     return sorted((path for path in (repo / ".ceo" / "waiting").glob("*.json") if asked_choices(found := waiting_row(path))
-                   and asks_owner(found) != ceo),
-                  key=lambda path: (instant(path), path.name))
+                   and asks_owner(found) != ceo), key=lambda path: (instant(path), path.name))
 def asked_choices(waiting):
     """Return well-formed choices, or the standard choices for a CEO decision predating them."""
     found = waiting.get("choices") or (DECIDE_CHOICES if waiting.get("decision") else [])
     return found if isinstance(found, list) and all(isinstance(one, dict) and "pick" in one and "text" in one
                                                    for one in found) else []
-def ceo_merge_pending(result):
-    override = result.get("ceo_merge") or {}
-    return bool(override and override.get("head") == result.get("head")
-                and not override.get("tried") and not result.get("merged"))
 def attention_lines(repo):
     """(record, line) for unseen run/review attention and nights not recorded on main or pushed."""
     for path in sorted(path for name in RECORD.values() for path in (repo / ".ceo" / "runs").glob(f"*/{name}")):
         found = read_json(path)
-        kind = {"result.json": found.get("attention") and "attention",
-                "review.json": found.get("verdict")}.get(path.name)
+        kind = {"result.json": found.get("attention") and "attention", "review.json": found.get("verdict")}.get(path.name)
         what = {"attention": f"is held: {found.get('attention')}",
                 "blocked": f"the review is blocked: {found.get('reason')}",
                 "retry": f"the review waits for a retry: {found.get('reason')}"}.get(kind)
@@ -91,6 +87,7 @@ def choices(path):
     waiting = read_json(path)
     word = ("<n>", "detail") if waiting.get("bug") else ("<choice>", "text")
     question = " ".join(str(clipped(waiting.get("question"), f".ceo/waiting/{path.name}")).split())
+    question += ceo_asks.said(path.stem, {one.stem: read_json(one) for one in path.parent.glob("*.json")}, asks_owner(waiting_row(path)))
     return [f"- `{waiting.get('order')}` {waiting.get('title')}: {question} "
             f"`python3 ceo.py answer {path.stem} {word[0]} [--comment \"<{word[1]}>\"]`",  # a word that is the choice
             *(f"  - {one['pick']}. {one['text']}" if str(one["pick"]) != one["text"] else f"  - {one['text']}"
@@ -135,15 +132,14 @@ def unstarted(repo):
             yield path.stem, found, stall
 def stall_snapshot(repo, ready=None):
     """Read file/event progress and observe CPU deltas; ready maps slugs to readiness timestamps."""
-    ceo, rows, source = repo / ".ceo", {}, rev(repo, "refs/remotes/origin/main")
-    # The orders here, and those only origin's main holds, which a folder with local changes runs from there.
+    ceo, rows, source, own = repo / ".ceo", {}, rev(repo, "refs/remotes/origin/main"), {}
+    # Orders here and only on origin's main. With an origin a round's family is origin's, as the tick reads it, and one
+    # origin lacks is its own: no file only the folder holds links, promotes or ends a round. A family ending a row ends
+    # it once the folder reads it alike or a decision on its stop that files, cuts or merges has its receipt.
     upstream = order_snapshot(repo, source) if source else {}
     local, theirs = order_snapshot(repo), order_families(upstream)
-    orders, families = {**upstream, **local}, {**theirs, **order_families(local)}
-    # Unpublished links cannot borrow another origin family's cut or merge to silence an unresolved stop.
-    for path, family in theirs.items():
-        if families[path]["members"] - family["members"]:
-            families[path] = family
+    orders, mine, answered = {**upstream, **local}, order_families(local), received(repo)
+    families = {p: theirs.get(p) or order_families({p: row})[p] for p, row in orders.items()} if source else mine
     activity, working = run_activity(repo), {slug for _, slug, _ in at_work(repo)}  # a live run or review: no stall
     for path in orders:
         order = repo / path
@@ -152,11 +148,11 @@ def stall_snapshot(repo, ready=None):
         family = families[path]
         result = read_json(ceo / "runs" / slug / "result.json")
         rows[slug] = {"ready": began, "last_progress": max(began or 0, activity.get(slug, 0)), "state": "ready" if began is not None else "filed",
-                      "merged": bool(result.get("merged")), "cut": orders[path]["cut"],
-                      "waiting": ceo_merge_pending(result) or (ceo / "waiting" / f"{slug}.json").exists(), "last_log": "",
-                      "inactive": family["finished"] or family["latest"] != path, "alive": slug in working}
-        rows[slug]["waiting"] |= not run_recorded(repo, slug) and any(
-            slugify(Path(p).stem) in activity for p in family["members"] if p != path)
+                      "merged": bool(result.get("merged")), "last_log": "", "alive": slug in working}
+        own[path] = {"cut": orders[path]["cut"], "inactive": (family["finished"] or family["latest"] != path)
+                     and (mine.get(path) == family or slug in answered), "waiting": ceo_merge_pending(result) or "carries" in result and parent_state(orders, families, result["carries"].get("order"))[0] in ("yes", "open")
+                     or (ceo / "waiting" / f"{slug}.json").exists() or not run_recorded(repo, slug)
+                     and any(slugify(Path(p).stem) in activity for p in family["members"] if p != path)}
         row, states = rows[slug], []
         roots = [ceo / "runs" / slug, ceo / "review" / slug, ceo / "review" / f"{slug}.replay"]
         # os.walk passes over a folder removed while it walks, as a reviewer's own tests remove their temporary ones.
@@ -184,17 +180,12 @@ def stall_snapshot(repo, ready=None):
             row["merged"] |= seen.get("event") == "merged"
     for path, family in families.items():
         if any(rows[slugify(Path(p).stem)]["merged"] for p in family["members"]):
-            rows[slugify(Path(path).stem)]["inactive"] = True
-    # A folder with local changes runs orders from origin and lags it: a round merged there ends the family, a join or
-    # the kernel's fix round (titled as routines/fix.md titles it) filed there ends the runs before it, and a cut there
-    # ends a run the bug door noted closed here; another cut or the CEO's round there waits for its decision's receipt.
-    for path, family in theirs.items():  # none with no origin
-        latest, slug = family["latest"], slugify(Path(path).stem)
-        ended = latest != path and (re.search(r"-join-[0-9a-f]{7}\.md$", latest) or re.match(
-            r"# .*: round [0-9]+, its review's findings fixed$", upstream[latest]["text"], re.M))
-        closed = upstream[path]["cut"] and read_json(ceo / "runs" / slug / "result.json").get("closed")
-        if path in orders and (family["complete"] or ended or closed):
-            rows[slug]["inactive"] = True
+            own[path]["inactive"] = True
+    for path in ended_on_origin(repo, upstream, theirs):  # none with no origin
+        own[path]["inactive"] = True
+    for path, flags in own.items():  # files of one slug share its records and row: it ends only where each one ends it
+        row = rows[slugify(Path(path).stem)]
+        row.update({key: row.get(key, True) and flag for key, flag in flags.items()})
     log = ceo / "tick.log"
     if log.is_file():
         names = re.compile(r"(?<![\w-])(" + "|".join(map(re.escape, sorted(rows, key=len, reverse=True)))
@@ -211,11 +202,10 @@ def stalled(snapshot, at, stall_minutes=45):
             and at - snapshot["last_progress"] > stall_minutes * 60)
 def stall_line(record):
     progress = datetime.fromtimestamp(record["last_progress"], timezone.utc).isoformat()
-    return (f"- `{record['slug']}` held since {record['since']}; "
-            f"last progress {progress} ({record['state']}).")
+    return f"- `{record['slug']}` held since {record['since']}; last progress {progress} ({record['state']})."
 def record_stalls(repo, snapshot, at, stall_minutes=45):
     """Record each stop once; a new progress timestamp releases it, even with a zero-minute clock."""
-    folder, removed = repo / ".ceo" / "stalls", []
+    folder, removed, dropped = repo / ".ceo" / "stalls", [], []
     folder.mkdir(parents=True, exist_ok=True)
     for slug in sorted(set(snapshot) | {path.stem for path in folder.glob("*.json")}):
         path, row = folder / f"{slug}.json", snapshot.get(slug)
@@ -223,17 +213,20 @@ def record_stalls(repo, snapshot, at, stall_minutes=45):
         stopped = row is not None and stalled(row, at, stall_minutes)
         if old:
             if not stopped or row["last_progress"] > old["last_progress"]:
-                path.unlink()
+                dropped.append((path, slug))  # its record goes after STATUS.md drops its row: an interrupted pass retries from the record
                 removed.append(stall_line(old))
-                event(repo, "moving", slug, f"{slug}: moving again.")
         elif stopped:
             record = {"slug": slug, "since": datetime.fromtimestamp(at, timezone.utc).isoformat(),
-                      "last_progress": row["last_progress"],
-                      "state": row["state"], "last_log": row["last_log"]}
+                      "last_progress": row["last_progress"], "state": row["state"], "last_log": row["last_log"]}
             write_json(path, record)
             event(repo, "stalled", slug, f"{slug}: held; last progress {record['last_progress']}.")
-    stuck = [f"- `{slug}` is eligible and not started: {str(found['reason']).rstrip('.')}." for slug, found, _ in unstarted(repo)]
-    stamp(repo, [stall_line(read_json(path)) for path in sorted(folder.glob("*.json"))] + stuck, remove=removed, anew=UNSTARTED)
+    gone = [path for path, _ in dropped]  # and its alarm leaves Held in this pass, not the next
+    stuck = [f"- `{slug}` is eligible and not started: {str(found['reason']).rstrip('.')}." for slug, found, _ in unstarted(repo)
+             if folder / f"{slug}.json" not in gone]
+    stamp(repo, [stall_line(read_json(path)) for path in sorted(folder.glob("*.json")) if path not in gone] + stuck, remove=removed, anew=WATCHED)
+    for path, slug in dropped:
+        path.unlink(missing_ok=True)
+        event(repo, "moving", slug, f"{slug}: moving again.")
 def watch_stalls(repo):
     minutes = settings(repo).get("stall_minutes", 45)
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not 0 <= minutes < float("inf"):
@@ -283,8 +276,9 @@ def unmapped(repo, snap=None, seen=None, read=None):
                          " in a commit, and never edit the lines above `## Map`"
                          + ("" if MAPPED.fullmatch(plan) else "; no card counts a name with a space, so rename it first"))
 def idle_spell(repo, snapshot, at):
-    """An open intent with nothing alive, stalled, asked within a day, run or filed for 30 minutes: the spell, else None."""
-    main, _, intents, _ = open_intents(repo)
+    """An open intent, none the board marks finished, with nothing alive, stalled, asked within a day, run or filed for 30 minutes: the spell, else None."""
+    import board  # not at the top: board imports this chain
+    main, _, intents, home = open_intents(repo)
     if not intents or any(row["alive"] or stalled(row, float("inf")) for row in snapshot.values()) or any(
             held(path) for path in (repo / ".ceo" / "locks").glob("*.lock")):
         return None
@@ -297,7 +291,7 @@ def idle_spell(repo, snapshot, at):
     for seen in events(repo)[0]:  # a cut, a wait or a question moves nothing here
         with contextlib.suppress(ValueError, TypeError, KeyError):
             last += [datetime.fromisoformat(seen["time"]).timestamp()] * (seen["event"] in ("started", "done", "failed", "merged"))
-    if at - (last := max(last)) <= 30 * 60:
+    if at - (last := max(last)) <= 30 * 60 or not (intents := board.unfinished(repo, main, home, intents)):
         return None
     since, shown = datetime.fromtimestamp(last, timezone.utc).isoformat(timespec="minutes"), ", ".join(f"`{one}`" for one in intents)
     return {"slug": "idle", "state": "idle", "since": since, "last_progress": last, "intents": intents,
@@ -310,8 +304,7 @@ def ring(repo, snapshot, at=None):
                 and row["state"] in ("failed", "fails", "blocked", "diverges")
                 and BELL_SINCE <= row["state_time"] and at - row["state_time"] > 30 * 60):
             since = datetime.fromtimestamp(row["state_time"], timezone.utc).isoformat(timespec="minutes")
-            rung.append((f"attention {slug} {int(row['state_time'])}",
-                         f"`{slug}` is held since {since}: {row['state']}"))
+            rung.append((f"attention {slug} {int(row['state_time'])}", f"`{slug}` is held since {since}: {row['state']}"))
     if spell := idle_spell(repo, snapshot, at):  # once, 30 minutes after its CEO was woken, or after it began
         woken = ceo / "decisions" / identity(spell) / "stall.json"
         if at - (woken.stat().st_mtime if woken.exists() else spell["last_progress"] + 30 * 60) > 30 * 60:
@@ -340,18 +333,31 @@ def older(line):
     """line as a kernel before the owner's seven words wrote it."""
     return (line.replace(" held since ", " stalled since ").replace("no held order is", "no stalled order is")
             .replace(" not started: `ROUND: ", " not started: ROUND: ").replace("` exceeds `round_cap` ", " exceeds round_cap "))
+def in_held(lines):
+    """Whether each line is in Held, the kernel's: from its heading, or an older kernel's, to the next heading."""
+    inside = False
+    return [inside := line in (NEEDS, "## Needs attention") or inside and not line.startswith("## ") for line in lines]
+class StatusLine(str):
+    """A line of STATUS.md, compared as its text, and the end it was written with: the owner's is kept byte for byte."""
+    def __new__(cls, piece):
+        line = super().__new__(cls, piece.rstrip("\r\n"))
+        line.end = piece[len(line):]
+        return line
 def stamp(repo, attention_=(), sections=None, remove=(), anew=None, **top):
-    """Replace kernel top lines and named sections (empty removes them), then append unseen attention lines."""
+    """Replace kernel top lines and named sections (empty removes them), then add attention lines Held lacks. Lines
+    are removed from Held and the top block alone: every other line is the owner's, kept whatever it looks like."""
     path, gone = repo / "STATUS.md", {*remove, *map(older, [*remove, *attention_])}  # an older kernel's line goes too
-    was = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    # Bytes split at CR and LF alone: text would also split a line of the owner's at U+2028 and its like.
+    was = [StatusLine(piece.decode("utf-8")) for piece in path.read_bytes().splitlines(keepends=True)] if path.exists() else []
+    eol = "\r\n" if was and was[0].end == "\r\n" else "\n"  # a line the kernel writes ends as the file's first does
     block = int(bool(was) and was[0].startswith("# "))  # the kernel's top lines: today's and an older kernel's alone
     while block < len(was) and any(kind.match(was[block]) for kind in (*STAMPS.values(), *OLDER.values())):
         block += 1
     # An older kernel's heading and clean-up line take today's words, even on a tick that runs no clean-up.
     lines = [NEEDS if old == "## Needs attention" else OLDER["sweep"].sub("Job: the clean-up at ", old) if at < block else old
-             for at, old in enumerate(was) if old not in gone
-             and not any(STAMPS[kind].match(old) or at < block and kind in OLDER and OLDER[kind].match(old) for kind in top)
-             and not (anew and anew.match(old) and old not in attention_)]  # anew: those of its kind are only these
+             for (at, old), kernels in zip(enumerate(was), in_held(was))
+             if not any(at < block and (STAMPS[kind].match(old) or kind in OLDER and OLDER[kind].match(old)) for kind in top)
+             and not (kernels and (old in gone or anew and anew.match(old) and old not in attention_))]  # anew: Held's of its kind are only these
     for heading in sections or ():
         if heading in lines:  # the last rows: heading, rows and the empty line before
             at = end = lines.index(heading)
@@ -366,41 +372,15 @@ def stamp(repo, attention_=(), sections=None, remove=(), anew=None, **top):
     # An empty line closes the rows, so the owner's line below them is never taken for one of them.
     lines[at:at] = rows + ([""] if rows and at < len(lines) and lines[at] else [])
     for new in attention_:
-        if new not in lines:
-            if NEEDS not in lines:
-                lines += ["", NEEDS]
+        if new not in [line for line, kernels in zip(lines, in_held(lines)) if kernels]:  # the owner's copy elsewhere is his
+            if NEEDS not in lines:  # last; but an unended last line stays so, and Held goes above all the owner wrote,
+                unended = bool(lines) and not getattr(lines[-1], "end", eol)  # where no fence of his can be open
+                to = next((i for i in range(at + len(rows), len(lines)) if unended and lines[i]), len(lines))
+                closed = [NEEDS, ""] + ["## Notes", ""] * (to < len(lines) and not lines[to].startswith("## "))  # ends Held
+                lines[to:to] = ["", NEEDS] if to == len(lines) else [""] * bool(to and lines[to - 1]) + closed
             lines.insert(lines.index(NEEDS) + 1, new)
-    write_whole(path, "\n".join(lines) + "\n")
-def write_return(repo, snapshot, running):
-    """Rewrite the 40-line return screen each pass; exclude it and its temp file in this checkout only."""
-    exclude = repo / git("rev-parse", "--git-path", "info/exclude", cwd=repo).stdout.strip()
-    if b"/RETURN.md" not in (exclude.read_bytes().splitlines() if exclude.is_file() else []):
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        with open(exclude, "ab") as out:  # the owner's lines kept byte for byte; write_whole's own name, too
-            out.write(b"\n/RETURN.md\n/.RETURN.md.tmp\n")
-    families, plans = order_families(snapshot["orders"]), []
-    for name, plan in snapshot["plans"].items():
-        found = [families.get(one["path"], {}) for one in plan["orders"]]
-        if plan.get("error"):
-            plans.append(f"- `{name}` {plan['title']}: {plan['error']}")
-        elif not all(family.get("finished") for family in found):
-            plans.append(f"- `{name}` {plan['title']}: {sum(bool(family.get('complete')) for family in found)} "
-                         f"of {len(found)} orders merged")
-    asks = [lines[0] + (" (" + "; ".join(line.strip()[2:] for line in lines[1:]) + ")") * bool(lines[1:])
-            for lines in map(choices, waiting_rows(repo))]
-    stuck = [f"- `{slug}` is eligible and not started since {str(found.get('since'))[:16]}: {found.get('reason')}"
-             for slug, found, _ in unstarted(repo)]
-    bugs = [f"- `{path.relative_to(repo)}`" for path in sorted((repo / "bugs").glob("*.md"))
-            if not re.search(r"^## Closed$", path.read_text(encoding="utf-8", errors="replace"), re.M)]
-    happened = [f"- {str(one.get('time'))[:16]} {'held' if one.get('event') == 'stalled' else one.get('event')} {one.get('slug') or '-'}: {one.get('sentence')}"
-                for one in events(repo)[0][::-1][:7]]
-    dev = settings(repo).get("dev_url")
-    links = [f"- dev: {dev}"] * bool(dev)
-    word = ("needs you" if asks else "working" if running else "held" if stuck else
-            "done" if snapshot["plans"] and not plans else "idle")
-    text = [f"# {repo.name}: {word}", f"Written {now()}; STATUS.md holds every line."]
-    for heading, found, most in (("## Plans", plans, 6), ("## Waiting for your word", asks, 8), (NEEDS, stuck, 2),
-                                 ("## Open bugs", bugs, 3), ("## What happened, newest first", happened, 7),
-                                 ("## Links", links, 2)):
-        text += [heading, *found[:most]] + [f"- and {len(found) - most} more"] * (len(found) > most) if found else []
-    write_whole(repo / "RETURN.md", "\n".join(text) + "\n")
+    pieces = []
+    for at, line in enumerate(lines, 1):
+        piece = line + (getattr(line, "end", eol) or eol * (at < len(lines)))  # a last line left unended stays so
+        pieces.append("\r" if piece == "\n" and pieces and pieces[-1].endswith("\r") else piece)  # LF would make it CRLF
+    write_whole(path, "".join(pieces))

@@ -169,7 +169,7 @@ class Keeper(KeepAliveCase):
         plist = plistlib.loads(agent.read_bytes())
         log = str(self.repo / ".ceo" / "tick.log")
         self.assertEqual(plist, {
-            "Label": f"ceo.{self.name}", "KeepAlive": True, "RunAtLoad": True,
+            "Label": f"ceo.{self.name}", "KeepAlive": True, "RunAtLoad": True, "ProcessType": "Interactive",
             "ProgramArguments": [sys.executable, str(CEO), "tick", f"--worker={worker}",
                                  f"--reviewer={reviewer}", "--every=30.0", "--timeout=900"],
             "WorkingDirectory": str(self.repo), "StandardOutPath": log, "StandardErrorPath": log,
@@ -291,6 +291,21 @@ class Retry(KeepAliveCase):
         self.wait_for(lambda: self.settled("080-flaky") and not held(
             self.repo / ".ceo" / "locks" / "door.lock"), "the final tick's door ended")
 
+    def test_a_retry_keeps_the_base_its_worktree_began_at_when_main_moves_between_the_tries(self):
+        self.file("082-moved")
+        flaky = self.model("flaky", str(self.calls), str(self.golden))
+        self.assertEqual(self.tick("--worker", flaky), "ceo: started the run of orders/082-moved.md\n")
+        self.wait_for(lambda: self.ended("082-moved", "run", bool), "the first run ended")
+        lock = self.repo / ".ceo" / "locks" / "082-moved.json"
+        base = json.loads(lock.read_text())["base"]
+        (self.repo / "notes.txt").write_text("main moves\n")
+        self.commit_all("main moves between the tries")
+        self.assertNotEqual(self.git("rev-parse", "origin/main"), base)
+        self.assertEqual(self.tick("--worker", flaky), "ceo: started the run of orders/082-moved.md\n")
+        self.wait_for(lambda: self.ended("082-moved", "run", lambda found: found["state"] == "done"),
+                      "the run was made again")
+        self.assertEqual(json.loads(lock.read_text())["base"], base)  # the worktree never moved off it
+
     def test_three_retries_a_day_then_the_record_is_blocked_with_its_reason(self):
         self.file("081-dead")
         work = ("--worker", self.model("dead", str(self.calls), str(self.golden)))
@@ -405,7 +420,8 @@ class Login(KeepAliveCase):
     def test_a_hold_on_every_start_written_by_hand_holds_the_door_too(self):
         with open(self.repo / "ceo.toml", "a") as conf:
             conf.write("same_vendor_review = true\n"
-                       f"[workers]\nstub = {json.dumps(self.model('own'))}\n")
+                       f"[workers]\nstub = {json.dumps(self.model('own'))}\n"
+                       f"[reviewers]\nclaude = {json.dumps(self.model('clean'))}\n")
         self.commit_all("workers")
         self.reviewed("201-ready")
         self.file_named("202-stub", "stub")

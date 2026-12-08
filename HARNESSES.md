@@ -60,10 +60,10 @@ openai = "gemini --yolo"
 ## Vendors and cross-vendor review
 
 A program's vendor is `vendor.<program>` in `ceo.toml`, named by the command's first word without its folder;
-without it, `codex` is `openai`, `gemini` is `google`, and every other program `claude`. A wrapper with a
+without it, `codex` and `sol` are `openai`, `gemini` is `google`, and every other program `claude`. A wrapper with a
 name of its own, such as `codex-auto`, needs its line: `vendor.codex-auto = "openai"`. An order whose
-`## Worker` names a worker is reviewed by `reviewers.<worker name>`, else `reviewers.<vendor>`, else by the
-worker itself, and a reviewer of the worker's own vendor is refused before anything starts unless
+`## Worker` names a worker is reviewed by `reviewers.<worker name>`, else `reviewers.<vendor>`, else by Sol
+(`$CEO_HOME/bin/sol`; refused if it is missing), and a reviewer of the worker's own vendor is refused before anything starts unless
 `same_vendor_review = true`; so each block maps every vendor it builds with to another. An order with no
 `## Worker` is reviewed by `--reviewer`, else by `worker`, with no vendor check.
 

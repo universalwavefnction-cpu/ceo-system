@@ -97,6 +97,32 @@ class Clone(unittest.TestCase):
                                           "refs/remotes/origin/main", cwd=copy).returncode, 1)
                 self.assertEqual(self.git("remote", cwd=copy), "")
 
+    def test_independent_copy_keeps_main_reachable_only_through_a_tracking_ref(self):
+        fetched = self.fetched_main()
+        self.assertEqual(self.git("for-each-ref", "--contains", fetched, "refs/heads/"), "")
+        worktree = self.tmp / "worktree"
+        self.git("worktree", "add", "-q", "--detach", str(worktree), self.stale)
+        copies = []
+        for source in (self.repo, worktree):
+            with self.subTest(source=source.name):
+                before = self.git("show-ref", cwd=source)
+                copy = self.tmp / (source.name + "-copy")
+                self.assertEqual(workspace.clone(source, self.stale, copy, self.lock, independent=True), "")
+                self.assert_detached(copy, self.stale)
+                self.assertEqual(self.git("remote", cwd=copy), "")
+                self.assertFalse((copy / ".git/objects/info/alternates").exists())
+                for ref in ("refs/heads/main", "refs/remotes/origin/main"):
+                    self.assertEqual(self.git("rev-parse", ref, cwd=copy), fetched)
+                self.assertEqual(self.git("show-ref", cwd=source), before)
+                self.assertEqual(self.git("status", "--porcelain", cwd=source), "")
+                copies.append(copy)
+        self.repo.rename(self.tmp / "source-away")
+        for copy in copies:
+            self.assertEqual(self.git("show", "HEAD:base.txt", cwd=copy), "base.txt")
+            for base in ("main", "origin/main"):
+                self.assertEqual(self.git("show", f"{base}:merged-by-another-order.txt", cwd=copy),
+                                 "merged-by-another-order.txt")
+
     def test_door_keeps_the_origin_refs_even_when_the_folder_fetched_an_older_main(self):
         fetched = self.fetched_main()
         head = self.order_head(fetched)

@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "The main window may be dragged by its sidebar and toolbar; the app's own feed command needs no entry here",
+  "description": "The main window may be dragged by its sidebar and toolbar; the app's own commands (feed, thumb and the chat ones) need no entry here",
   "windows": ["main"],
   "permissions": ["core:window:allow-start-dragging"]
 }

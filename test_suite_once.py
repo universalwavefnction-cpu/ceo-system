@@ -1,7 +1,10 @@
 """The whole suite once per order, at the door: real ticks, workers, reviewers and doors in scratch projects whose
 gate.sh is this kernel's own. Only the models are stand-ins, test_door's stub, and its fake gh."""
+import json
+import shlex
 import shutil
 import subprocess
+import sys
 
 from ceo import bug_order, held, read_json
 from test_ceo import order_text
@@ -37,8 +40,34 @@ class Project(DoorCase):
 
 
 class SuiteOnce(Project):
+    def test_the_authenticated_gate_runs_after_done_when_skipped_a_test(self):
+        ran = self.tmp / "authenticated-test-ran"
+        (self.repo / "test_auth.py").write_text(
+            "import os, unittest\nfrom pathlib import Path\n"
+            "class Auth(unittest.TestCase):\n"
+            "    @unittest.skipUnless(os.environ.get('GH_TOKEN'), 'missing synthetic auth marker')\n"
+            "    def test_authenticated(self):\n"
+            f"        Path({str(ran)!r}).touch()\n")
+        slug = "052-authenticated"
+        self.reviewed(slug, done_when=f"test -f {slug}.txt && ./gate.sh")
+        self.env["GH_TOKEN"] = "synthetic-auth-marker"
+        done = self.door()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.read(slug).get("cleared"))
+        self.assertTrue(ran.exists(), "the authenticated gate reused a run that skipped its test")
+        log = (self.run_dir(slug) / "door.log").read_text()
+        self.assertIn("OK (skipped=1)", log)
+        self.assertNotIn("not run again", log)
+        self.assertEqual(len(self.lines(self.green)), 1)
+
     def test_a_bug_fix_order_runs_the_suite_once_at_the_door(self):
         slug = "050-a-fix"  # not the bug door's name for it: no report of a bug moves with it
+        reviewer = self.tmp / "codex"
+        reviewer.write_text(f"#!{sys.executable}\n{self.stub.read_text()}")
+        reviewer.chmod(0o755)
+        with (self.repo / "ceo.toml").open("a") as conf:
+            conf.write(f'[workers]\nsonnet = {json.dumps(self.model("own"))}\n'
+                       f'[reviewers]\nclaude = {json.dumps(shlex.join([str(reviewer), "clean"]))}\n')
         (self.repo / "bugs" / "1").mkdir(parents=True)
         (self.repo / "bugs" / "1" / "repro.sh").write_text(f"test -f {slug}.txt\n")
         self.commit_all("bug 1: a script that fails on main")
@@ -74,3 +103,42 @@ class Record(Project):
         self.assertEqual([self.gate_run(), self.gate_run()], [False, False])
         self.assertEqual(self.lines(self.seen), [str(self.repo)] * 4)
         self.assertEqual(self.lines(self.green), [key])
+
+    def test_a_skipped_test_is_not_recorded_until_it_runs(self):
+        self.green = self.tmp / "gate-green"
+        self.env.pop("GH_TOKEN", None)
+        (self.repo / "test_auth.py").write_text(
+            "import os, unittest\nclass Auth(unittest.TestCase):\n"
+            "    @unittest.skipUnless(os.environ.get('GH_TOKEN'), 'missing synthetic auth marker')\n"
+            "    def test_authenticated(self): pass\n")
+        self.commit_all("credential-dependent test")
+        self.assertEqual([self.gate_run(), self.gate_run()], [False, False])
+        self.assertEqual(self.lines(self.green), [])
+        self.env["GH_TOKEN"] = "synthetic-auth-marker"
+        self.assertEqual([self.gate_run(), self.gate_run()], [False, True])
+        self.assertEqual(len(self.lines(self.seen)), 3)
+        self.assertEqual(len(self.lines(self.green)), 1)
+
+    def test_a_github_retry_does_not_hide_another_skip_in_its_file(self):
+        self.green = self.tmp / "gate-green"
+        ran = self.tmp / "github-ran"
+        (self.repo / "test_door.py").write_text(
+            "import unittest\nfrom pathlib import Path\n"
+            "class Other(unittest.TestCase):\n"
+            "    @unittest.skip('unavailable fixture')\n"
+            "    def test_skipped(self): pass\n"
+            "class RealGitHub(unittest.TestCase):\n"
+            "    def test_retry(self):\n"
+            f"        ran = Path({str(ran)!r})\n"
+            "        if not ran.exists():\n"
+            "            ran.touch()\n"
+            "            self.fail('transient fixture failure')\n")
+        fake = self.tmp / "sleep-bin"
+        fake.mkdir()
+        (fake / "sleep").write_text("#!/bin/sh\nexit 0\n")
+        (fake / "sleep").chmod(0o755)
+        self.env["PATH"] = str(fake) + ":" + self.env["PATH"]
+        self.commit_all("retry with another skipped test")
+        self.assertFalse(self.gate_run())
+        self.assertTrue(ran.exists())
+        self.assertEqual(self.lines(self.green), [])

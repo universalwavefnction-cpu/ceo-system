@@ -403,14 +403,14 @@ class Families(TickCase):
         self.assertEqual(self.wait_for_run("001-round-2")["state"], "done")
         self.assertEqual(self.read("001-first")["state"], "failed")
 
-    def test_plan_rows_keep_the_failed_rounds_state_after_its_replacement_merges(self):
+    def test_plan_rows_read_merged_after_a_failed_rounds_replacement_merges(self):
         original = self.round("001-first")
         self.plan([original])
         self.result("001-first", state="failed")
         self.round("001-round-2", 2, "001-first")
         self.result("001-round-2", state="done", merged=self.git("rev-parse", "main"))
         decision = ceo.decide_plans(ceo.plan_snapshot(self.repo))
-        self.assertEqual(decision["states"]["plans/steps.md", original], "failed")
+        self.assertEqual(decision["states"]["plans/steps.md", original], "merged")  # where its family stands, not its own failure
         self.assertEqual(decision["start"], [])
 
     def test_latest_clock_begins_at_the_first_pass_that_finds_it_eligible_then_stalls(self):

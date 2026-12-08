@@ -1,4 +1,4 @@
-from ceo_door import *  # The agents at work: who runs and what each does, how one starts, the login probe.
+from ceo_train import *  # The agents at work: who runs and what each does, how one starts, the login probe.
 PROBE, FRESH = b"Reply with the single word ok.\n", 600  # the login probe, and its seconds of trust
 # An agent's phase, named by the first words of the kernel's last mark in its log; before one, setup.
 PHASES = (("worker starts", "model"), ("reviewer starts", "model"), ("done-when", "done-when"), ("replay", "replay"),
@@ -6,35 +6,45 @@ PHASES = (("worker starts", "model"), ("reviewer starts", "model"), ("done-when"
           ("door: push", "push"), ("night: tests", "tests"), ("researcher starts", "model"))
 TAIL = 2 * 2**20  # bytes of a log, from its end, searched for its newest line of text
 LOGIN_LIMIT = re.compile(r"\b(?:session|weekly|usage) limit\b|usage_limit_reached", re.I)
-
 def heal(repo):
-    """Retry unreadable reviews; API blocks wait a day, or for login recovery after limit/auth errors."""
+    """Retry unreadable blocks older kernels left; API blocks wait a day, or for login recovery after limit/auth
+    errors. A capped unreadable or missing answer waits the day: what its agent said last is no login's state.
+    A replay that could not start is retried once the sandbox starts, each retry one of the day's three."""
+    sandbox = functools.cache(lambda: replay_box.starts(repo / ".ceo"))  # one try a pass, only if a block needs it
     for path in sorted((repo / ".ceo" / "runs").glob("*/review.json")):
         found = read_json(path)
         if (found.get("verdict") == "blocked" and found.get("reason") == UNREADABLE_REVIEW
                 and order_active(repo, path.parent.name)):
-            write_json(path, {**found, "verdict": "retry"})
+            edit_record(path, lambda record: {**record, "verdict": "retry"} if record.get("verdict") == found.get("verdict") else None)
+            continue
+        reason = str(found.get("reason"))
+        if (found.get("verdict") == "blocked" and reason.startswith(NO_REPLAY)
+                and sum(when[:10] == now()[:10] for when in found.get("retries") or ()) < 3
+                and order_active(repo, path.parent.name) and sandbox()):
+            why = f"the replay sandbox starts again, so the next pass runs the review again: {reason}"
+            edit_record(path, lambda record: {**record, "verdict": "retry", "reason": why,
+                                              "retries": [*(record.get("retries") or []), now()]}
+                        if (record.get("verdict"), record.get("reason")) == ("blocked", reason) else None)
             continue
         blocked = api_blocked(repo, found)
         if not blocked:
             continue
         next_day = blocked[0] < now()[:10]
-        recoverable = re.search(r"\b(?:session|weekly|usage) limit\b|usage_limit_reached|"
-                                r"\b(?:auth(?:entication|orization)?|unauthorized|refresh(?:ed|ing)?|401)\b", blocked[1], re.I)
+        recoverable = not blocked[1].startswith((UNREADABLE_REVIEW, "it exited ")) and re.search(
+            r"\b(?:session|weekly|usage) limit\b|usage_limit_reached|"
+            r"\b(?:auth(?:entication|orization)?|unauthorized|refresh(?:ed|ing)?|401)\b", blocked[1], re.I)
         if next_day or recoverable and login_recovered(
                 repo, found.get("reviewer"), found.get("ended") or found["retries"][-1]):
             when = "next day's first pass" if next_day else "login now answers and the next pass"
-            write_json(path, {**found, "verdict": "retry", "reason": (
-                f"the reviewer met an api error after three retries on {blocked[0]}, so the "
-                f"{when} makes it again: {blocked[1]}")})
-
+            why = f"the reviewer met an api error after three retries on {blocked[0]}, so the {when} makes it again: {blocked[1]}"
+            edit_record(path, lambda record: {**record, "verdict": "retry", "reason": why}
+                        if record.get("verdict") == found.get("verdict") else None)
 def sees_project(folder, repo):
     """Whether a probe started in folder would read a project: it lies in this repository, CEO_HOME or $HOME, or
     below any .git or CLAUDE.md, which the CLI would load as that project's."""
     folder = folder.resolve()
     return (any(folder.is_relative_to(own.resolve()) for own in (repo, home(), Path.home()))
             or any(os.path.exists(up / marker) for up in (folder, *folder.parents) for marker in (".git", "CLAUDE.md")))
-
 def probe_folder(repo):
     """A context of the folder a probe runs in: one for all this user's probes, in every project, so that each
     reads the prefix another cached; private, emptied first and never removed, for another probe may be in it.
@@ -59,7 +69,6 @@ def probe_folder(repo):
                 if not any(path.iterdir()):
                     return contextlib.nullcontext(path)
     return tempfile.TemporaryDirectory(dir=temp)
-
 def probe(repo, model):
     """Why one turn of model, started clean as a worker in an empty folder, does not answer: "" when it
     answers, None when it is no agent CLI, for only an agent CLI has a login (a script is never probed)."""
@@ -81,14 +90,12 @@ def probe(repo, model):
             why = next((line.strip() for line in reversed(log.read().decode("utf-8", "replace").splitlines())
                         if not line.lstrip().startswith("{") and LOGIN_LIMIT.search(line)), "")
         return why or (f"it exited {code}" if code else "")
-
 def login_of(model):
     """The program whose login model uses: the commands of one program share it, whatever their flags."""
     try:
         return Path(shlex.split(model)[0]).name
     except (ValueError, IndexError):
         return model
-
 def healthy(repo, need=None, answers=True):
     """False while a login probe of need's program failed in the last ten minutes, or while a hand-written
     '*' entry holds every start; without need, false for any fresh failure. need is probed unless its probe,
@@ -105,6 +112,11 @@ def healthy(repo, need=None, answers=True):
         if why is not None:
             seen[need] = [time.time(), why]
             write_json(path, seen)
+            down, at = read_json(spells := repo / ".ceo" / "outage.json"), int(seen[need][0])  # each program with no answer
+            was = down.pop(login_of(need), {})  # a failure an hour or more after the newest begins another spell
+            since = was["since"] if at - was.get("last", 0) < 3600 else at
+            if why: down[login_of(need)] = dict(since=since, last=at, why=re.split(r"(?<=[.!?]) ", why)[0][:200])
+            if why or was: write_json(spells, down)
         elif (program := login_of(need)) not in text_of(unprobed).splitlines():
             with open(repo / ".ceo" / "tick.log", "ab") as log:  # said, then kept: a crash between says it twice
                 mark(log, f"{program} has no login probe, so a failed login shows only as its runs failing")
@@ -117,14 +129,12 @@ def healthy(repo, need=None, answers=True):
             print(f"ceo: {said}", flush=True)
             event(repo, "login", "", said)
     return not failed & {login_of(need), "*"} if need else not failed
-
 def login_health(repo):
     """Fresh probe failures: ordinary failures take precedence over spent logins, whose reset words stay."""
     failed = [why for when, why in read_json(repo / ".ceo" / "login.json").values()
               if time.time() - when < FRESH and why]
     return "LOGIN FAILED" if any(not LOGIN_LIMIT.search(why) for why in failed) else (
         "Login spent: " + "; ".join(dict.fromkeys(failed)) if failed else "login ok")
-
 def login_recovered(repo, model, since):
     """A successful probe or real answer of this model after its failure; one cached before it proves nothing."""
     if model and healthy(repo, model):
@@ -136,11 +146,11 @@ def login_recovered(repo, model, since):
                 return answered >= failed.timestamp() + (not failed.microsecond)
             return not why and when > failed.timestamp()
     return False
-
-def start(repo, kind, order, args, children, busy, slug, source=None, planned=False, cache=None):
+def start(repo, kind, order, args, children, busy, slug, source=None, planned=False, cache=None, carries=None, after=""):
     """Start a run, review, door or night in a session of its own, to outlive this tick; held by a
-    failed login of its program or '*', while the worker an order names would share its reviewer's vendor, or while
-    a run before it left its worktree or branch. Return why not, "" once started, or None: not its round, or capped."""
+    failed login of its program or '*', while the worker an order names would share its reviewer's vendor, while
+    a run before it left its worktree or branch, or by after, the memory a waiting review takes first.
+    Return why not, "" once started, or None: not its round, or capped."""
     model = {"run": args.worker, "review": args.reviewer or args.worker, "night": args.worker}.get(kind)
     if kind in ("run", "review"):  # the worker an order names, or its reviewer, is the one probed
         if not order_active(repo, slug, source, cache=cache):
@@ -173,6 +183,7 @@ def start(repo, kind, order, args, children, busy, slug, source=None, planned=Fa
            *(["--timeout", str(args.timeout)] if kind != "night" else [])]
     if source:
         cmd += ["--source", source]
+    if carries and kind == "run": cmd += ["--carries", carries]  # the run whose CEO's yes it starts on, whose head is its base
     if model is not None:
         cmd += ["--model" if kind == "night" else f"--{ROLE.get(kind, 'worker')}", model]
     if kind == "run":  # a floor's refusal, or what a run before it left, is said here, as the reason it did not start
@@ -184,6 +195,7 @@ def start(repo, kind, order, args, children, busy, slug, source=None, planned=Fa
             print(f"ceo: not started: {order.relative_to(repo)}: {why}.", flush=True)
             return str(why)
     try:  # the machine's memory, decided here and handed down: a refused start spawns no child
+        if after: raise Refused(after)
         share = None if kind == "door" else draw(repo, kind, slug)
     except Refused as why:
         print(f"ceo: not started: the {kind}" + (f" of {order.relative_to(repo)}" if order else "") + f": {why}.",
@@ -206,7 +218,6 @@ def start(repo, kind, order, args, children, busy, slug, source=None, planned=Fa
         busy.add((kind, slug))
     print(f"ceo: started the {kind}" + (f" of {order.relative_to(repo)}" if order else ""), flush=True)
     return ""
-
 def logs_of(repo, kind, stem, since):
     """(role, slug, logs) of an agent at work: a run's worker log; a review's
     own; for a lock of no order, the door's, the newest log of its name written since it began, whose run
@@ -221,7 +232,6 @@ def logs_of(repo, kind, stem, since):
     newest = sorted((path.stat().st_mtime, path) for path in where.glob(f"*/{stem}.log"))[-1:]
     logs = [path for when, path in newest if when >= since]
     return stem, logs[0].parent.name if logs and where == runs else None, logs
-
 def agents(repo, read=read_json):
     """One row for each live agent of repo, the longest at work first: its role, order, when
     it began and for how long, its phase by the kernel's last mark in its log, the newest line of text
@@ -258,7 +268,6 @@ def agents(repo, read=read_json):
                          "elapsed": elapsed, "phase": phase, "line": line, "pid": pid,
                          "sentence": head + (f": {line}" if line else "")})
     return sorted(rows, key=lambda row: -row["elapsed"])
-
 def told(log, since):
     """(the kernel's last mark in log, the newest line of text after it), read from its end: of the model's
     stream-json only what it wrote as text, never a tool call, its result or other JSON. A log last written
@@ -283,7 +292,6 @@ def told(log, since):
                 return mark, ""
     except (OSError, ValueError):  # no log yet, or an empty one, which cannot be mapped
         return "", ""
-
 def said(raw):
     """What one line of a log says to the owner, or "": a plain line, or the text of an assistant message
     of the model's stream-json; never a mark of the kernel's, a tool call or other JSON."""
@@ -295,7 +303,6 @@ def said(raw):
                                        if block.get("type") == "text"))
         return ""
     return "" if raw.startswith(b"== ceo ") else words(raw.decode("utf-8", "replace"))
-
 def words(text):
     """The last line of prose in text, as one clean line of at most 200 characters, or "": it has a word in
     it and is no JSON and no code fence, so text that ends in JSON printed pretty shows the line before."""
@@ -304,7 +311,6 @@ def words(text):
         if re.search(r"\w", line) and not line.startswith("```") and not json_text(line):
             return line if len(line) <= 200 else line[:199] + "…"
     return ""
-
 def json_text(line):
     """True when line is JSON, an object cut short, or a line of JSON printed pretty: a member of an
     object ("key": value) or a value of an array, with its comma."""
@@ -317,7 +323,6 @@ def json_text(line):
     except ValueError:
         return False
     return True
-
 def lasted(seconds):
     """A duration as the owner reads it: 40 s, 58 min, 2 h 5 min."""
     hours, minutes = divmod(seconds // 60, 60)
