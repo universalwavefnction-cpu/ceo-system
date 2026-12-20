@@ -106,7 +106,9 @@ def dream(path, model=None, timeout=1800, due=False):
                 undo.pop_all()  # pass at a time looks at the shelf and writes it, just before its page, still as judged:
                 return 0, f"{said}; applied {applied}"  # never a lone link, and one whose page does not land undoes it
         branch = f"dream/{slugify(Path(page).stem if page else where.name)}-{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}"
-        git("update-ref", f"refs/heads/{branch}", commit, cwd=repo)
+        if (made := git("update-ref", f"refs/heads/{branch}", commit, "", cwd=repo)).returncode:  # never claim a branch
+            raise Refused(f"{said}; not applied, for {why or 'the notes moved meanwhile'}, and not held either: the branch "
+                          f"{branch} could not be made ({made.stderr.strip() or made.returncode}), so nothing changed")
         return 3, f"{said}; held for the owner's word as the branch {branch}, for {why or 'the notes moved meanwhile'}"
     finally:
         shutil.rmtree(copy, ignore_errors=True)

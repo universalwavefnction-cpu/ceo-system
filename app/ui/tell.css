@@ -1,0 +1,30 @@
+/* The owner's one line to a CEO under the column's list, its chooser and its thread (tell.js): the mock's sizes
+   (design/2026-12-16-calm-column, lean.css and shared.css), front.css's tokens, the mock's own white washes. */
+.give .line { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 53px 0 7px; border-radius: 999px; min-width: 0;
+  background: rgba(255, 255, 255, .8); box-shadow: 0 0 0 .5px rgba(32, 28, 64, .14), inset 0 1px 0 #fff, var(--lift-lo); }
+.give .line button.to { flex: none; height: 36px; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px; border-radius: 999px;
+  font-size: 13px; font-weight: 650; color: var(--ink); background: rgba(32, 28, 64, .06); white-space: nowrap; }
+.give .line button.to[aria-expanded="true"] { background: #fff; } .give .line button.to i { font-style: normal; font-size: 9px; color: var(--ink-3); }
+.give input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none; font: 15px var(--font); color: var(--ink);
+  user-select: text; -webkit-user-select: text; }
+.give input::placeholder { color: var(--ink-3); } .front .give input:focus-visible { outline: 0; }
+.say { position: relative; } .give.send { position: absolute; right: 7px; top: 8px; }
+.give .kbd { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--ink); color: #fff;
+  font-size: 14px; box-shadow: none; }
+.chooser { position: absolute; left: 0; bottom: 64px; width: 300px; padding: 6px; border-radius: 16px; background: #fffdfd; z-index: 6;
+  box-shadow: 0 0 0 .5px rgba(32, 28, 64, .14), 0 18px 40px -18px rgba(32, 28, 64, .45); }
+.front .ch { display: grid; grid-template-columns: 20px minmax(0, 1fr) 14px; align-items: center; column-gap: 9px; width: 100%; height: 31px;
+  padding: 0 10px; border-radius: 9px; font-size: 13px; color: var(--ink); }
+.ch:hover { background: rgba(32, 28, 64, .05); } .ch .cl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ch i { font-style: normal; font-size: 12px; color: var(--ink); visibility: hidden; }
+.ch[aria-checked="true"] i { visibility: visible; } .ch[aria-checked="true"] .cl { font-weight: 650; }
+.cg { margin: 8px 10px 3px; font-size: 10px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); }
+.col.talking .plist { max-height: 226px; } .talk { max-width: 510px; margin-top: 2px; }
+.th .who { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; font-size: 11.5px; font-weight: 550; color: var(--ink-3); }
+.who i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-2); } .who[data-asleep] i { background: none; box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+.me { align-self: flex-end; max-width: 78%; padding: 7px 13px; border-radius: 16px 16px 4px 16px; background: rgba(255, 255, 255, .78);
+  box-shadow: inset 0 0 0 1px var(--hair); font-size: 13px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.rcv, .terr { align-self: flex-end; margin-top: -4px; font-size: 11.5px; color: var(--ink-3); } .terr { font-size: 12px; color: var(--you-ink); }
+.it { display: grid; grid-template-columns: 50px minmax(0, 1fr); column-gap: 8px; font-size: 13px; line-height: 1.5; color: var(--ink); }
+.it b { font-size: 10.5px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); padding-top: 2px; }
+.it span { white-space: pre-wrap; overflow-wrap: anywhere; } .thread { display: flex; flex-direction: column; gap: 9px; min-width: 0; }

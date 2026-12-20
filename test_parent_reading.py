@@ -189,7 +189,7 @@ class Spent(test_depot.Scene):
             str(self.tmp / name) for name in ("rebuild-arm", "rebuild-fired")), shlex.quote
         Path(arm).touch()  # the recording's own fetch of origin's main: a new round of the parent reaches origin first
         git = self.tmp / "hooks" / "git"
-        git.write_text(f'#!/bin/sh\ncase " $* " in *" fetch -q origin main "*)\n  if test -f {word(arm)}; then\n    mv {word(arm)} '
+        git.write_text(f'#!/bin/sh\ncase " $* " in *" fetch -q origin main "*|*" fetch -q origin +refs/heads/main:refs/remotes/origin/main "*)\n  if test -f {word(arm)}; then\n    mv {word(arm)} '
                        f'{word(fired)}\n    {shlex.join(push)} >/dev/null 2>&1 || exit 78\n  fi;;\nesac\n' + git.read_text().split("\n", 1)[1])
         said = self.decided(idle=True)
         self.assertTrue(Path(fired).exists() and self.on_origin("refs/heads/main:orders/981-round-2.md"), said)

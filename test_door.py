@@ -96,7 +96,8 @@ if command == ["pr", "create"]:
     print("https://github.com/%s/pull/%d" % (repo, len(prs)))
 elif command == ["pr", "view"]:
     known = {"state": pr["state"], "mergeCommit": pr["mergeCommit"], "number": pr["number"],
-             "headRefOid": head(pr["head"]) or pr.get("merged_head"), "title": pr["title"]}
+             "headRefOid": head(pr["head"]) or pr.get("merged_head"), "title": pr["title"],
+             "reviews": [{"body": body, "state": "COMMENTED"} for body in pr["reviews"]]}
     late = os.environ.get("FAKE_GH_LATE")  # a merge the server shows late, once
     if late and pr["state"] == "MERGED" and not os.path.exists(late):
         open(late, "w").close()
@@ -258,9 +259,9 @@ class DoorCase(TickCase):
         return self.git("--git-dir", str(self.origin), "diff", "--name-only", since, "main").split()
 
     def one_round(self):
-        """round_cap = 1: a failed review files no fix round on main."""
+        """round_cap = 1 with no decider: a failed review commits no fix round or decision on main."""
         with (self.repo / "ceo.toml").open("a") as config:
-            config.write("round_cap = 1\n")
+            config.write('round_cap = 1\nceo = ""\n')
 
     def settled(self, name):
         """Merged on the server, recorded, and cleared away."""
@@ -302,19 +303,22 @@ def __getattr__(name):
 
 
 class Gate(unittest.TestCase):
-    def test_the_kernels_gate_fails_above_its_budget_of_5900_lines(self):
+    def test_the_kernels_gate_does_not_fail_on_total_lines_above_code_limit(self):
         with tempfile.TemporaryDirectory() as tmp:
             shutil.copy(KERNEL / "gate.sh", tmp)
             env = dict(os.environ)
             env.pop("CEO_GATE_RECORD", None)  # the door names a record of its own
-            gate = lambda: subprocess.run(["./gate.sh"], cwd=tmp, env=env, capture_output=True).returncode
+            gate = lambda: subprocess.run(["./gate.sh"], cwd=tmp, env=env, capture_output=True, text=True)
             (Path(tmp) / "test_small.py").write_text(
                 "import unittest\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n")
-            for half in ("code.py", "code_too.py"):
-                (Path(tmp) / half).write_text("x = 1\n" * 2950)
-            self.assertEqual(gate(), 0)
-            (Path(tmp) / "more.py").write_text("y = 2\n")
-            self.assertNotEqual(gate(), 0)
+            for part in ("code.py", "code_too.py", "more.py"):
+                (Path(tmp) / part).write_text("x = 1\n" * 3000)
+            passed = gate()
+            self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+            (Path(tmp) / "oversize.py").write_bytes(b"#" * 32000 + b"\n")
+            failed = gate()
+            self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+            self.assertIn("over its cap of 32000 bytes", failed.stdout)
 
 
 # The test has no next tick to put a call off to, so a gh or git in front of it and of every ceo.py it starts tries

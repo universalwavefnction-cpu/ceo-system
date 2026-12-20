@@ -111,8 +111,10 @@ class Ticks(TickCase):
                             ("below the RAM floor: disk 90.0 GB free (floor 20 GB), RAM 1.0 GB free (floor 4 GB)", 1),
                             ("the claude quota is at 1 %, under its floor of 5 %", 1),
                             ("the machine is swapping: macOS memory pressure is warn", 1),
+                            ("the machine's load is high: one-minute load 8.00 (cap 8)", 1),
                             ("the machine's memory budget is spent: its agents hold 8 of 8 GB", 1),
                             ("the claude quota cannot be read: exit 1", 0), ("a floor in ceo.toml is not a number", 0),
+                            ("load_cap in ceo.toml must be a nonnegative number", 0),
                             ("the login of claude failed in the last ten minutes, or a '*' entry holds every start", 0),
                             ("this order has run before: its branch order/001-x exists", 0)):
             self.assertEqual(bool(ceo.FLOOR.match(said)), bool(floor), said)

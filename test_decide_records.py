@@ -7,7 +7,7 @@ from pathlib import Path
 
 import ceo
 import ceo_decisions as decisions
-from test_ceo import order_text
+from test_ceo import CEILING_GATE, order_text
 
 AT = '2026-10-12T12:00:00+00:00'
 ORDER = 'orders/001-stopped.md'
@@ -22,10 +22,13 @@ printf '%s\n' 'C:\cache' | grep -Eq 'C:\\cache'
 """
 
 
-def answer(kind, **more):
-    return json.dumps(dict(decision=kind, reason='The test needs a different implementation.',
-                           order=order_text('test -f better', title='Better'), question='Which approach should continue?',
-                           pick='Keep the first approach.', why_yours='The signed intent names neither approach.', **more))
+def answer(decision, **more):
+    return json.dumps({
+        'decision': decision, 'reason': 'The test needs a different implementation.',
+        'order': order_text('test -f better', title='Better'), 'question': 'Which approach should continue?',
+        'pick': 'Keep the first approach.', 'why_yours': 'The signed intent names neither approach.',
+        'kind': 'taste', 'shows': 'drafts/mocks/approach.png', **more,
+    })
 
 
 def files():
@@ -52,6 +55,9 @@ class Generated(unittest.TestCase):
         for key in ('accepts', 'head'):
             missing = {k: v for k, v in entry.items() if k != key}
             self.assertEqual(decisions.entries('- ' + json.dumps(missing)), [])
+        errors = []  # bug 234: intent prose and a broken record are no records, each reported; the tick logs each once
+        prose = '- Visitors find the hours.\n- ' + json.dumps(entry) + '\n- {"id": "x"\n'
+        self.assertEqual((decisions.entries(prose, report=errors.append), [e.split(':')[1] for e in errors]), ([entry], ['1', '3']))
         invalid = []
         for name in records:
             invalid.append((f'no {name}', {k: v for k, v in records.items() if k != name}))
@@ -89,7 +95,7 @@ class Generated(unittest.TestCase):
         covered = set()
         for seed in range(360):
             rng = random.Random(seed)
-            kind = rng.choice(('round', 'revise', 'cut', 'ask', 'wait', 'broken', 'bad-order', 'second-revision'))
+            kind = rng.choice(('round', 'revise', 'cut', 'ask', 'wait', 'broken', 'bad-order', 'fourth-revision'))
             covered.add(kind)
             cap = rng.randrange(1, 7)
             for round_ in range(1, cap + 3):
@@ -103,12 +109,14 @@ class Generated(unittest.TestCase):
                                       '{"decision":"ask","reason":"x","question":7}'))
                 if kind == 'bad-order':
                     raw = json.dumps(dict(decision='round', reason='retry', order='not an order'))
-                if kind == 'second-revision':
-                    snapshot[ORDER] = snapshot[ORDER].replace('ROUND:', 'Revises: orders/000-older.md\nROUND:')
+                if kind == 'fourth-revision':
+                    snapshot['orders/000-rev1.md'] = TEXT.replace('ROUND:', 'Revises: orders/000-orig.md\nROUND:')
+                    snapshot['orders/000-rev2.md'] = TEXT.replace('ROUND:', 'Revises: orders/000-rev1.md\nROUND:')
+                    snapshot[ORDER] = snapshot[ORDER].replace('ROUND:', 'Revises: orders/000-rev2.md\nROUND:')
                     raw = answer('revise')
                 saved = dict(snapshot)
                 result, writes = decisions.transform(raw, snapshot, STALL, cap, AT)
-                want = 'ask' if kind in ('broken', 'bad-order', 'second-revision') or kind == 'round' and round_ >= cap else kind
+                want = 'ask' if kind in ('broken', 'bad-order', 'fourth-revision') or kind == 'round' and round_ >= cap else kind
                 self.assertEqual(result['decision'], want, (seed, round_, result))
                 self.assertEqual(snapshot, saved, 'the pure function mutated its input')
                 self.assertEqual(len(decisions.entries(writes['decisions.md'])), 1)
@@ -141,6 +149,46 @@ class Generated(unittest.TestCase):
                 self.assertEqual((repeated, more), (result, {}))
         self.assertEqual(len(covered), 8)
 
+    def test_the_journal_keeps_its_newest_lines_under_a_project_ceiling(self):  # bug 242
+        rows = [dict(id=str(n), order=ORDER, decision='cut', reason=str(n)) for n in range(250)]
+        text = '# Decisions\n'
+        for row in rows:
+            text = decisions.journal(text, row)
+        self.assertEqual(len(text.splitlines()), 200)
+        self.assertTrue(text.startswith('# Decisions\n- '))
+        self.assertEqual(decisions.entries(text), rows[-199:])
+
+    def test_a_cut_on_main_retires_committed_archives_and_leaves_main_under_the_ceiling(self):  # bug 242
+        import os, subprocess, tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as scratch, patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
+                GIT_CONFIG_NOSYSTEM='1', CEO_HOME=f'{scratch}/ceo', TMPDIR=scratch), patch.object(tempfile, 'tempdir', scratch):
+            repo = Path(scratch, 'project')
+            run = lambda *args: ceo.git(*args, cwd=repo, check=True).stdout
+            repo.mkdir()
+            run('init', '-q', '-b', 'main', '--template=')
+            (repo / '.gitignore').write_text('.ceo/\n')
+            (repo / 'ceo.toml').write_text('test_cmd = "./gate.sh"\n')
+            (repo / 'gate.sh').write_text(CEILING_GATE)
+            (repo / 'gate.sh').chmod(0o755)
+            (repo / 'orders').mkdir()
+            (repo / ORDER).write_text(TEXT)
+            (repo / 'drafts/dropped/old').mkdir(parents=True)
+            for path in ('drafts/dropped/brief.md', 'drafts/dropped/old/brief.md'):
+                (repo / path).write_text('Supporting detail.\n' * 600)
+            run('add', '-A')
+            run('commit', '-qm', 'Main with kernel archives over the ceiling')
+            (repo / 'drafts/dropped/local.md').write_text('Not committed.\n')
+            red = subprocess.run(['./gate.sh'], cwd=repo, capture_output=True, text=True)
+            self.assertEqual(red.returncode, 42, red)
+            entry = decisions.apply(repo, STALL, json.dumps(dict(decision='cut', reason='Superseded.')), timeout=30)
+            self.assertEqual((entry['decision'], entry['reason']), ('cut', 'Superseded.'))
+            self.assertEqual(run('ls-tree', '-r', '--name-only', 'main', '--', 'drafts'), '')
+            self.assertEqual(run('show', 'main~1:drafts/dropped/old/brief.md'), 'Supporting detail.\n' * 600)
+            self.assertEqual((repo / 'drafts/dropped/local.md').read_text(), 'Not committed.\n')
+            green = subprocess.run(['./gate.sh'], cwd=repo, capture_output=True, text=True)
+            self.assertEqual((green.returncode, green.stdout), (0, ''), green)
+
     def test_unrelated_draft_plan_does_not_prevent_revision(self):
         result, writes = decisions.transform(answer('revise'), {**files(), 'plans/draft.md': '# Undecided'}, STALL, 3, AT)
         self.assertEqual(result['decision'], 'revise')
@@ -155,6 +203,11 @@ class Generated(unittest.TestCase):
         self.assertEqual(result['decision'], 'revise')
         self.assertEqual(writes['plans/work.md'], PLAN.replace(ORDER, 'orders/010-better.md').replace('after 001', 'after 010'))
         snapshot[ORDER] = TEXT.replace('ROUND:', 'Revises: orders/000-old.md\nROUND:')
+        result, writes = decisions.transform(answer('revise'), snapshot, stall, 3, AT)
+        self.assertEqual(result['decision'], 'revise')
+        snapshot['orders/000-rev1.md'] = TEXT.replace('ROUND:', 'Revises: orders/000-old.md\nROUND:')
+        snapshot['orders/000-rev2.md'] = TEXT.replace('ROUND:', 'Revises: orders/000-rev1.md\nROUND:')
+        snapshot[ORDER] = TEXT.replace('ROUND:', 'Revises: orders/000-rev2.md\nROUND:')
         result, writes = decisions.transform(answer('revise'), snapshot, stall, 3, AT)
         self.assertEqual(result['decision'], 'ask')
         self.assertEqual(set(writes), {'decisions.md'})

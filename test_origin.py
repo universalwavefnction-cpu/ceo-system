@@ -268,5 +268,56 @@ class Origin(TickCase):
         self.assertTrue(all((self.repo / draft).is_file() for draft in drafts))
         self.assertEqual(self.git("ls-tree", "--name-only", "refs/remotes/origin/main", drafts[0]), drafts[0])
 
+    def test_origin_cut_prevents_review_after_fetch_in_direct_cli_and_when_fetch_fails(self):
+        base = self.publish("041-cut", "042-mv-cut", "043-active")
+        self.git("fetch", "-q", "origin", "main")
+        self.git("merge", "--ff-only", "origin/main")
+        locks = self.repo / ".ceo" / "locks"
+        self.addCleanup(self.wait_for, lambda: not any(ceo.held(p) for p in locks.glob("*")), "children ended")
+        for slug in ("041-cut", "042-mv-cut", "043-active"):
+            built = self.ceo("run", f"orders/{slug}.md", "--source", base, "--worker", self.model("record"))
+            self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        # Cut one order beside its .md and another via git mv, only on origin: the folder stays at base.
+        (self.other / "orders" / "041-cut.cut").write_text("Cut on origin.\n")
+        self.git("-C", str(self.other), "mv", "orders/042-mv-cut.md", "orders/042-mv-cut.cut")
+        self.git("-C", str(self.other), "add", "-A")
+        self.git("-C", str(self.other), "commit", "-qm", "cut two orders on origin")
+        self.git("-C", str(self.other), "push", "-q", "origin", "main")
+        cut = self.git("-C", str(self.other), "rev-parse", "HEAD")
+        self.assertEqual((self.git("rev-parse", "origin/main"), self.git("rev-parse", "HEAD")), (base, base))
+        self.assertFalse(any((self.repo / "orders" / f"{s}.cut").exists() for s in ("041-cut", "042-mv-cut")))
+        said = self.tick("--reviewer", self.model("clean"))
+        self.assertEqual(self.git("rev-parse", "origin/main"), cut)
+        self.assertIn("started the review of orders/043-active.md", said)
+        self.assertNotIn("started the run", said)
+        for slug in ("041-cut", "042-mv-cut"):
+            self.assertNotIn(f"started the review of orders/{slug}.md", said)
+        self.wait_for(lambda: (self.run_dir("043-active") / "review.json").exists()
+                      and not ceo.held(locks / "043-active.review"), "active order reviewed")
+        self.assertEqual(self.read("043-active", "review.json")["verdict"], "survives")
+        for slug in ("041-cut", "042-mv-cut"):
+            self.assertFalse((self.run_dir(slug) / "review.json").exists(), slug)
+            for extra in (("--source", base), ()):
+                refused = self.ceo("review", f"orders/{slug}.md", *extra, "--reviewer", self.model("clean"))
+                self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+                self.assertFalse((self.run_dir(slug) / "review.json").exists(), (slug, extra))
+        # Even when a later fetch fails, cuts on origin/main as last fetched still block reviews.
+        ceo.note(self.repo, "043-active", cleared=ceo.now())
+        self.commit_order("044-offline.md")
+        built = self.ceo("run", "orders/044-offline.md", "--worker", self.model("build"))
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        self.git("remote", "set-url", "origin", str(self.tmp / "missing-origin.git"))
+        said = self.tick("--reviewer", self.model("clean"))
+        self.assertIn("origin fetch failed", self.status())
+        self.assertIn("started the review of orders/044-offline.md", said)
+        self.assertNotIn("started the run", said)
+        for slug in ("041-cut", "042-mv-cut"):
+            self.assertNotIn(f"started the review of orders/{slug}.md", said)
+        self.wait_for(lambda: (self.run_dir("044-offline") / "review.json").exists()
+                      and not ceo.held(locks / "044-offline.review"), "offline active order reviewed")
+        self.assertEqual(self.read("044-offline", "review.json")["verdict"], "survives")
+        for slug in ("041-cut", "042-mv-cut"):
+            self.assertFalse((self.run_dir(slug) / "review.json").exists(), slug)
+
 if __name__ == "__main__":
     unittest.main()

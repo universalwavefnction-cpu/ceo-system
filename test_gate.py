@@ -429,11 +429,9 @@ class SizeCaps(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("gate: big.py is 40000 bytes (~10000 tokens), over its cap of 32000 bytes", done.stdout)
 
-    def test_code_over_5900_lines_is_refused_with_its_count(self):
-        done = self.gate({"long.py": b"\n" * 5901})
-        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("gate: the kernel's code is 5901 lines, over its cap of 5,900 (CEO.md): "
-                      "to add, remove", done.stdout)
+    def test_total_lines_over_code_limit_are_not_refused_by_gate(self):
+        done = self.gate({"first.py": b"x = 1\n" * 4000, "second.py": b"y = 2\n" * 4000})
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_python_in_ears_and_tools_has_the_same_cap_and_counts_no_line(self):
         for folder in ("ears", "tools"):

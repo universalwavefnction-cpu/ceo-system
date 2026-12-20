@@ -56,9 +56,10 @@ def history(commit, first):
 
 
 def section(start, end, head, *tables):
-    """The lines --passes prints: head, then a table for each of builder, plan and week."""
+    """The lines --passes prints: head, then a table for each of builder, plan, week and reviewer (empty with no
+    .ceo/reviews.jsonl)."""
     out = [f"First-review pass, {start} to {end}: {head}"]
-    for name, rows in zip(("builder", "plan", "week"), tables):
+    for name, rows in zip(("builder", "plan", "week", "reviewer"), (*tables, [])[:4]):
         out += ["", f"| {name} | first-review pass | cut |", "|---|---|---|", *(f"| {row} |" for row in rows)]
     return "".join(f"{line}\n" for line in out)
 

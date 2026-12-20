@@ -88,7 +88,7 @@ class NightCase(BugCase):
         here = datetime.now(timezone(timedelta(hours=hours)))
         start, end = here + timedelta(minutes=starts), here + timedelta(minutes=ends)
         (self.repo / "ceo.toml").write_text(
-            f'disk_floor_gb = 0\nram_floor_gb = 0\nnight = "{start:%H:%M}-{end:%H:%M}"\n')
+            f'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nnight = "{start:%H:%M}-{end:%H:%M}"\n')
         return f"{end:%Y-%m-%d}"
 
     def model_for(self, brief, *more):

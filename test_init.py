@@ -363,7 +363,7 @@ class Init(unittest.TestCase):
         self.assertEqual(self.committed(), FILES)
         # The first order, with the floors at zero: the machine's free space is not under test here.
         with open(self.repo / "ceo.toml", "a") as conf:
-            conf.write("disk_floor_gb = 0\nram_floor_gb = 0\n")
+            conf.write("disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\n")
         (self.repo / "orders" / "001-first.md").write_text(FIRST)
         self.git("add", "-A")
         self.git("commit", "-qm", "the first order")
@@ -411,7 +411,7 @@ class Init(unittest.TestCase):
             repo = self.tmp / name
             self.git("init", "-q", "-b", "main", str(repo), cwd=self.tmp)
             (repo / ".gitignore").write_text(".ceo/\n")
-            (repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n')
+            (repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n')
             (repo / "orders").mkdir()
             if init:
                 (repo / "orders" / "README.md").write_bytes((KERNEL / "orders" / "README.md").read_bytes())

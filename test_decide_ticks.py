@@ -76,7 +76,7 @@ class RealTicks(TickCase):
 
     def configure(self, mode):
         command = self.model(mode, str(self.ready), str(self.release), str(self.payload), str(self.count), str(self.captured))
-        (self.repo / 'ceo.toml').write_text('disk_floor_gb = 0\nram_floor_gb = 0\nnight = ""\ncleaner = ""\nstall_minutes = 1\nceo = ' + json.dumps(command) + '\n')
+        (self.repo / 'ceo.toml').write_text('disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nnight = ""\ncleaner = ""\nstall_minutes = 1\nceo = ' + json.dumps(command) + '\n')
 
     def age(self):
         # Keep the order stalled: eligible since, and its records untouched since, old (whole, as the ISO time
@@ -206,6 +206,18 @@ class RealTicks(TickCase):
                 decisions.apply(self.repo, self.stall, answer('cut'))
         self.assertFalse((self.repo / '.ceo/waiting/001-stopped.json').exists())
         self.assertFalse((self.repo / 'decisions.md').exists())
+        # The answer the decider printed stays beside its stop with no receipt: the next pass applies it, unasked.
+        self.age()
+        folder = self.repo / '.ceo/decisions' / decisions.identity(self.stall)
+        folder.mkdir(parents=True)
+        ceo.write_json(folder / 'stall.json', self.stall)
+        (folder / 'DECISION.json').write_text(answer('cut') + '\n')
+        self.idle_tick()
+        self.wait_for(lambda: (folder / 'applied.json').exists(), 'the kept answer applied on the next pass')
+        self.assertEqual(ceo.read_json(folder / 'applied.json')['decision'], 'cut')
+        self.assertFalse(self.count.exists(), 'the decider was asked again for the answer it gave')
+        self.assertEqual(decisions.entries(self.git('show', 'main:decisions.md'))[0]['decision'], 'cut')
+        self.assertTrue((self.repo / 'orders/001-stopped.cut').exists())
 
     def test_ask(self):
         self.launch('ask')

@@ -1,12 +1,18 @@
 """The whole suite once per order, at the door: real ticks, workers, reviewers and doors in scratch projects whose
 gate.sh is this kernel's own. Only the models are stand-ins, test_door's stub, and its fake gh."""
 import json
+import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
 
-from ceo import bug_order, held, read_json
+from ceo import bug_order, claim, held, read_json
 from test_ceo import order_text
 from test_door import KERNEL, DoorCase
 
@@ -142,3 +148,132 @@ class Record(Project):
         self.assertFalse(self.gate_run())
         self.assertTrue(ran.exists())
         self.assertEqual(self.lines(self.green), [])
+
+
+class HostSuiteLock(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+        self.home = self.tmp / "ceo"
+        self.spans = self.tmp / "spans"
+        self.ready = self.tmp / "ready"
+        self.release = self.tmp / "release"
+
+    def project(self, cls=DoorCase):
+        case = cls("setUp")
+        case.setUp()
+        self.addCleanup(lambda: self.assertTrue(case.doCleanups(), "scratch cleanup failed"))
+        self.addCleanup(self.release.touch)
+        case.env["CEO_HOME"] = str(self.home)
+        return case
+
+    def gate_holding(self, name):
+        q = shlex.quote
+        return (f"echo {q(name + ' start')} >> {q(str(self.spans))}\n"
+                f"touch {q(str(self.ready))}\n"
+                f"while [ ! -e {q(str(self.release))} ]; do sleep 0.05; done\n"
+                f"echo {q(name + ' end')} >> {q(str(self.spans))}")
+
+    def gate_logging(self, name):
+        q = shlex.quote
+        return (f"echo {q(name + ' start')} >> {q(str(self.spans))}\n"
+                f"echo {q(name + ' end')} >> {q(str(self.spans))}")
+
+    def wait_door_waiting(self, case, proc, before):
+        lock = case.repo / ".ceo" / "locks" / "door.lock"
+        case.wait_for(
+            lambda: proc.poll() is not None or (
+                lock.exists() and lock.stat().st_size > 0
+                and any(call["args"][:2] == ["pr", "view"] for call in case.calls()[before:])),
+            "door reached couple()", 60)
+
+    def test_two_projects_sharing_ceo_home_serialize_their_doors_without_overlapping_gates(self):
+        first, second = self.project(), self.project()
+        first.gate(self.gate_holding("first"))
+        second.gate(self.gate_logging("second"))
+        first.reviewed("060-first")
+        second.reviewed("061-second")
+        one = first.ceo_bg("door")
+        first.wait_for(lambda: self.ready.exists() or one.poll() is not None, "first gate held", 60)
+        self.assertTrue(self.ready.exists() and one.poll() is None)
+        self.assertTrue(held(self.home / "suite.lock"))
+        before = len(second.calls())
+        two = second.ceo_bg("door")
+        self.wait_door_waiting(second, two, before)
+        time.sleep(0.4)
+        self.assertIsNone(two.poll(), "second door exited while host suite lock was held")
+        self.assertEqual(self.spans.read_text().splitlines(), ["first start"])
+        self.release.touch()
+        out1, err1 = one.communicate(timeout=120)
+        out2, err2 = two.communicate(timeout=120)
+        self.assertEqual(one.returncode, 0, out1 + err1)
+        self.assertEqual(two.returncode, 0, out2 + err2)
+        self.assertTrue(first.settled("060-first"))
+        self.assertTrue(second.settled("061-second"))
+        self.assertEqual(self.spans.read_text().splitlines(),
+                         ["first start", "first end", "second start", "second end"])
+        self.assertFalse((first.repo / ".ceo" / "suite.lock").exists())
+        self.assertFalse((second.repo / ".ceo" / "suite.lock").exists())
+
+    def test_another_projects_night_and_door_sharing_ceo_home_do_not_overlap(self):
+        import test_night
+
+        night_case, door_case = self.project(test_night.NightCase), self.project()
+        night_case.gate(self.gate_holding("night"))
+        night_case.answering()
+        date = night_case.night_at(-12)
+        door_case.gate(self.gate_logging("door"))
+        door_case.reviewed("062-door")
+        night = night_case.ceo_bg("night", "--model", night_case.model_for(night_case.tmp / "brief"))
+        night_case.wait_for(lambda: self.ready.exists() or night.poll() is not None, "night gate held", 60)
+        self.assertTrue(self.ready.exists() and night.poll() is None)
+        self.assertTrue(held(self.home / "suite.lock"))
+        before = len(door_case.calls())
+        door = door_case.ceo_bg("door")
+        self.wait_door_waiting(door_case, door, before)
+        time.sleep(0.4)
+        self.assertIsNone(door.poll(), "door exited while another project's night held the suite lock")
+        self.assertEqual(self.spans.read_text().splitlines(), ["night start"])
+        self.release.touch()
+        out1, err1 = night.communicate(timeout=120)
+        out2, err2 = door.communicate(timeout=120)
+        self.assertEqual(night.returncode, 0, out1 + err1)
+        self.assertEqual(door.returncode, 0, out2 + err2)
+        self.assertTrue(door_case.settled("062-door"))
+        self.assertEqual(read_json(night_case.repo / ".ceo" / "night" / date / "result.json").get("tests"),
+                         {"command": "./gate.sh", "exit": 0})
+        self.assertEqual(self.spans.read_text().splitlines(),
+                         ["night start", "night end", "door start", "door end"])
+
+    def test_a_door_waiting_on_the_host_suite_lock_stops_cleanly_on_sigterm(self):
+        case = self.project()
+        case.gate("")
+        case.reviewed("063-sigterm")
+        lock = claim(self.home / "suite.lock")
+        self.assertIsNotNone(lock)
+        closed = False
+
+        def unlock():
+            nonlocal closed
+            if not closed:
+                closed = True
+                os.close(lock)
+
+        self.addCleanup(unlock)
+        before = len(case.calls())
+        door = case.ceo_bg("door")
+        self.wait_door_waiting(case, door, before)
+        time.sleep(0.3)
+        self.assertIsNone(door.poll())
+        self.assertFalse(case.marks.exists())
+        door.send_signal(signal.SIGTERM)
+        out, err = door.communicate(timeout=30)
+        self.assertEqual(door.returncode, 2, out + err)
+        self.assertIn("interrupted by SIGTERM", err)
+        self.assertFalse(case.marks.exists())
+        self.assertEqual(case.read("063-sigterm").get("door_failures", []), [])
+        unlock()
+        again = case.door()
+        self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+        self.assertTrue(case.settled("063-sigterm"))

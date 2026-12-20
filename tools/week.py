@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import date, datetime, time as clock, timedelta, timezone
 from pathlib import Path
 
-from ceo_agents import (KERNEL, NO_WORKER, Refused, claim, clean, default_worker, events, git, healthy, held, home,
+from ceo_agents import (KERNEL, NO_WORKER, Refused, call_held, claim, clean, default_worker, events, git, healthy, held, home,
                         login_of, now, read_json, record_on_main, run_bounded, toplevel, write_json, write_whole)
 
 HOURS, CHANGE, MESSAGE, HOUR = range(9, 21), 300, 3500, 3600  # local hours a build starts in; sizes; its wait
@@ -139,6 +139,8 @@ def ask(repo, day, model, timeout, numbers, notes):
     """(groups [(name, [note numbers])], three changes) from one model pass, or a string: why there are none."""
     if not model:
         return NO_WORKER
+    if why := call_held(repo, model):
+        return f"{why}, so no model was asked"
     if not healthy(repo, model):
         return f"the login of {login_of(model)} is spent, so no model was asked"
     folder = repo / ".ceo" / "week" / day.isoformat()

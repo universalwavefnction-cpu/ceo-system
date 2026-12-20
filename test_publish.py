@@ -11,7 +11,11 @@ from tools import publish
 
 ROOT = Path(__file__).resolve().parent
 AUTHOR = "ceo-kernel <1+owner@users.noreply.github.com>"
-PRIVATE_TESTS = ("test_bakeoff.py", "test_ledger.py", "test_private.py", "test_replay.py", "test_scorecard.py")  # the
+PRIVATE_TESTS = ("test_bakeoff.py", "test_ledger.py", "test_private.py", "test_private_bug174.py",
+                 "test_private_bug180.py", "test_private_bug225.py", "test_private_bug229.py",
+                 "test_private_bug235.py", "test_private_bug243.py", "test_private_bug244.py", "test_private_bug245.py",
+                 "test_private_bug260.py", "test_private_draft.py", "test_private_scale.py", "test_replay.py",
+                 "test_scorecard.py")
 # the bug record, private names, the replay tool, which public.txt does not ship, and the bake-off, which stands on it
 GATE = '''#!/usr/bin/env python3
 import json, os, subprocess, sys

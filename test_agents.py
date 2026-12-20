@@ -273,7 +273,7 @@ class Agents(AgentsCase):
         beta = self.tmp / "beta"  # a second project, with no order to start
         (beta / "orders").mkdir(parents=True)
         (beta / ".gitignore").write_text(".ceo/\n")
-        (beta / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nnight = ""\ncleaner = ""\n')
+        (beta / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nnight = ""\ncleaner = ""\n')
         for step in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "a project"]):
             subprocess.run(["git", *step], cwd=beta, env=self.env, check=True, capture_output=True)
         for repo in (self.repo, beta):

@@ -283,7 +283,7 @@ class Shelf(unittest.TestCase):
         (repo / "orders").mkdir(parents=True)
         (repo / ".gitignore").write_text(".ceo/\n")
         (repo / "LESSONS.md").write_text("A lesson of r alone.\n")
-        (repo / "ceo.toml").write_text("disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\n"
+        (repo / "ceo.toml").write_text("disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\n"
                                        f"session = {json.dumps(str(bin_ / program))}\n")
         (repo / "orders" / "001-built.md").write_text("# The shelf order\n\n## Goal\nWrite built.\n\n## Done when\n"
                                                        "```bash\ntest -f built\n```\n\n## Not asked\nAnything else.\n")

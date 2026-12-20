@@ -40,7 +40,7 @@ class Floors(TickCase):
     def floors(self, text):
         # No night, as in TickCase: its key goes before any [table], where TOML keeps it at the top.
         at = text.find("\n[") + 1 or len(text)
-        (self.repo / "ceo.toml").write_text(text[:at] + 'night = ""\ncleaner = ""\n' + text[at:])
+        (self.repo / "ceo.toml").write_text(text[:at] + 'night = ""\ncleaner = ""\nload_cap = 0\n' + text[at:])
 
     def above(self):
         """A floor in GB above the real free space of the disk the repository is on."""

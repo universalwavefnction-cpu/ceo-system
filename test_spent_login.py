@@ -1,10 +1,8 @@
-"""A spent login says so: board.spent reads the last half hour's login probes and the quota floor's refusals, the
-status file carries only when and when back, and the card's standing reads "Login spent" after "No answer" and
-"Stopped"."""
+"""A spent login says so: board.spent reads the last half hour's login probes and the quota floor's refusals, and the
+status file carries only when and when back."""
 import json
 import os
 import shutil
-import subprocess
 import tempfile
 import time
 import unittest
@@ -13,11 +11,7 @@ from unittest.mock import patch
 
 import board
 import ceo_agents
-from test_app import MODEL
-from test_board import AT
-from test_no_answer import made
 
-NODE = shutil.which("node")
 WEEKLY = "You've hit your weekly limit · resets Nov 18 at 7pm (UTC)"
 
 
@@ -109,30 +103,6 @@ class Spent(unittest.TestCase):
         self.assertEqual(check(11800.5, said), {"claude": dict(spell, last=11800)})
         self.assertEqual(check(15400.5, said), {"claude": dict(spell, since=15400, last=15400)}, "an hour unchecked")
         self.assertEqual(check(16000.5, ""), {})
-
-
-@unittest.skipUnless(NODE, "node is not installed, and the app's rules run in it")
-class Model(unittest.TestCase):
-    def test_login_spent_is_yellow_after_no_answer_and_stopped_and_before_a_failed_check(self):
-        files = {"back": made("back", "Mac", ask=False), "none": made("none", "Mac"), "gone": made("gone", "Mac", stamp=120),
-                 "stopped": made("stopped", "Mac", tick=120), "fine": made("fine", "Mac")}
-        for name in ("back", "gone", "stopped"):
-            files[name]["spent"] = dict(at="x", back="Nov 18 at 7pm (UTC)")
-        files["none"]["spent"] = dict(at="x", back=None)
-        files["back"]["wave"]["orders"][0]["stalled"] = True  # a held order would be red: the spent login comes first
-        feed = dict(dir="/board", files=[dict(name=f"{name}.json", modified=int(AT.timestamp()), text=json.dumps(one))
-                                         for name, one in files.items()])
-        script = ("import {model} from %s; let t = ''; process.stdin.on('data', p => { t += p; }).on('end', () => "
-                  "process.stdout.write(JSON.stringify(model(JSON.parse(t), %d).ceos.map(one => [one.name, one.standing]))));")
-        script %= (json.dumps(MODEL.as_uri()), int(AT.timestamp() * 1000))
-        done = subprocess.run([NODE, "--input-type=module", "-e", script],
-                              input=json.dumps(feed), capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        cards = {name: (one["colour"], one["word"], one["why"]) for name, one in json.loads(done.stdout)}
-        self.assertEqual(cards["back"], ("yellow", "Login spent", "back Nov 18 at 7pm (UTC)"))
-        self.assertEqual(cards["none"], ("yellow", "Login spent", "nothing new starts on it"))
-        self.assertEqual((cards["gone"][1], cards["stopped"][1]), ("No answer", "Stopped"))
-        self.assertNotEqual(cards["fine"][1], "Login spent")
 
 
 if __name__ == "__main__":

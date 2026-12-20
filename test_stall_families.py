@@ -197,6 +197,17 @@ class Families(TickCase):
                 self.assertFalse(ceo.order_active(self.repo, "001-first", for_merge=True))
                 self.assertEqual(ceo.door_runs(self.repo), [])
 
+    def test_ceo_merge_holds_cut_family_open(self):
+        first, latest = self.round("001-first"), self.round("001-round-2", 2, "001-first")
+        (self.repo / latest).with_suffix(".cut").touch()
+        head = self.git("rev-parse", "HEAD")
+        for stop in ("", "attention", "cleared"):
+            with self.subTest(stop=stop):
+                self.result("001-first", state="done", head=head, pr=1, ceo_merge=dict(decision="d", head=head), **{stop: 1} if stop else {})
+                ceo.write_json(self.run_dir("001-first") / "review.json", dict(verdict="fails", commit=head))
+                self.assertEqual(ceo.order_families(ceo.order_snapshot(self.repo))[first]["finished"], bool(stop))
+                self.assertEqual([slug for slug, _ in ceo.door_runs(self.repo)], [] if stop else ["001-first"])
+
     def test_malformed_decision_lines_are_logged_and_other_stops_are_decided(self):
         stub = self.tmp / "decide.py"
         stub.write_text('import json, sys\nsys.stdin.read()\n'

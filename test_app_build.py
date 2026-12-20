@@ -3,6 +3,7 @@ bundle that still holds either before anything is signed; the bundle it checks i
 script runs in a scratch tree against stand-ins for cargo, security, codesign, xcrun and uname: no Rust, keychain,
 notary service, menu bar or network."""
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -41,7 +42,7 @@ if [ "$1 $2" = "tauri build" ] && [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then  # 
   codesign --sign "$APPLE_SIGNING_IDENTITY" "${app%/Contents}"
 fi
 """
-UNSET = ("CARGO_HOME", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CEO_APP_IDENTITY", "CEO_APP_NOTARY_PROFILE")
+UNSET = ("CEO_HOME", "CEO_KERNEL", "CARGO_HOME", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CEO_APP_IDENTITY", "CEO_APP_NOTARY_PROFILE")
 
 
 class AppBuild(unittest.TestCase):
@@ -211,6 +212,32 @@ esac
         done = self.build()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(done.stdout.splitlines()[-1], str(self.tree / BUNDLE))
+
+    def test_the_app_finds_its_kernel_by_the_ceo_homes_file_and_holds_no_built_path_to_it(self):
+        sources = "\n".join(path.read_text() for path in sorted((ROOT / "app/src-tauri/src").glob("*.rs")))
+        built_in = re.findall(r'\b(?:option_)?env!\(\s*"(CARGO_MANIFEST_\w+|OUT_DIR|CARGO_TARGET_TMPDIR|CARGO_BIN_EXE_\w*)"', sources)
+        self.assertEqual(built_in, [], "the app names a build path Cargo would write into its binary")
+        self.assertIn('ceo_home.join("kernel-checkout")', sources)
+        for env, ceo in (({}, self.home / ".ceo"), ({"CEO_HOME": ""}, self.home / ".ceo"),
+                         ({"CEO_HOME": "~/elsewhere"}, self.home / "elsewhere"), ({"CEO_HOME": str(self.work / "ceo")}, self.work / "ceo")):
+            with self.subTest(env=env):
+                done = self.build(binary="/src/app/src-tauri", **env)  # the remapped checkout path passes the check
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual((ceo / "kernel-checkout").read_text(), f"{self.tree}\n")
+                self.assertEqual(sorted(one.name for one in ceo.iterdir()), ["app-kernel", "kernel-checkout"])
+        for left in (self.home / ".ceo" / "kernel-checkout", self.home / ".ceo" / "app-kernel", self.work / "calls", self.work / "menubar"):
+            left.unlink()
+        self.refused(self.build(binary=f"{self.tree}/app/src-tauri"), "Contents/MacOS/ceo-app", self.tree)
+        self.assertFalse((self.home / ".ceo" / "kernel-checkout").exists(), "a refused bundle named the kernel anyway")
+        self.assertFalse((self.home / ".ceo" / "app-kernel").exists(), "a refused bundle told the line its kernel anyway")
+
+    def test_the_build_tells_the_apps_line_where_its_kernel_is(self):
+        sources = (ROOT / "app/src-tauri/src/tell.rs").read_text()
+        self.assertIn('home.join("app-kernel")', sources)
+        done = self.build(binary="/src/app/src-tauri", CEO_HOME=str(self.work / "ceo"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual((self.work / "ceo" / "app-kernel").read_text(), f"{self.tree}\n")
+        self.assertEqual((self.work / "ceo" / "app-kernel").read_text(), (self.work / "ceo" / "kernel-checkout").read_text())
 
 
 if __name__ == "__main__":

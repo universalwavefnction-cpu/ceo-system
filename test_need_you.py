@@ -16,7 +16,6 @@ import ceo_decisions as decisions
 import ceo_status
 from test_app import MODEL, NODE, RUN, feed
 from test_ceo import order_text
-from test_menubar import drawn, menubar
 from test_tick import TickCase
 
 spec = importlib.util.spec_from_file_location("phone_line", Path(ceo.__file__).resolve().parent / "ears" / "telegram-line.py")
@@ -60,7 +59,8 @@ class NeedYou(TickCase):
                                                           "state": "failed", "ended": ceo.now()})
             ceo.cannot(self.repo, slug, n, result)
         ask = lambda question: (f"print(json.dumps({{'decision': 'ask', 'reason': 'Two customers want opposite totals.', 'question': {question!r}, "
-                                f"'pick': 'The short total.', 'why_yours': 'The signed intent names no total.'}}))")
+                                f"'pick': 'The short total.', 'why_yours': 'The signed intent names no total.', "
+                                f"'kind': 'taste', 'shows': 'drafts/mocks/totals.png'}}))")
         self.decide("001-asked", ask("Which total do the customers see?"))
         self.decide("002-timed-out", "time.sleep(60)", timeout=3)  # the kernel's: it could not apply a CEO's answer
         self.decide("003-echo", ask("How should this stop proceed: ship the short total or the long one?"))
@@ -91,9 +91,7 @@ class NeedYou(TickCase):
                               input=json.dumps(feed(folder)), capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         model = json.loads(done.stdout)
-        self.assertEqual((model["fleet"]["asks"], sorted(one["slug"] for one in model["ceos"][0]["desk"]["asked"])), (2, OWNER))
-        lines = [re.sub(r"\033\[[0-9;]*m", "", line) for line in drawn(menubar, self.tmp / "home")]
-        self.assertTrue(any(" · 2 need you |" in line for line in lines), lines)
+        self.assertEqual(sorted(one["slug"] for one in model["ceos"][0]["desk"]["asked"]), OWNER)
         self.assertEqual(sorted(one["slug"] for one in phone.Project("scratch", json.loads(board.stdout)).asking), OWNER)
         # An order whose question its CEO answers stays on top of the plan, and its plan off the map is said to the CEO;
         # an order whose question asks the owner leaves both, as before.
@@ -118,7 +116,7 @@ class NeedYou(TickCase):
 
 
 class SecondRevision(TickCase):
-    """A second revision needs the owner: an answer to a question the kernel asked by itself never stands for his."""
+    """Revisions 2 and 3 proceed without the owner; a 4th revision is refused to the CEO even after an owner answer."""
     def setUp(self):
         super().setUp()
         body = order_text("test -f built").split("\n", 1)[1]
@@ -127,28 +125,38 @@ class SecondRevision(TickCase):
         self.commit_order("002-round-3.md", "# Last\n\nORDER: 002\nROUND: 3\nREPLACES: orders/002-revised.md\n" + body)
         self.revise = json.dumps(dict(decision="revise", reason="Repair the proof.", order=order_text("test -f built", title="Repaired")))
 
-    def apply(self, since, raw):
-        stall = dict(slug="002-round-3", since=since, last_progress=1, state="failed", last_log="The proof needs repair.")
+    def apply(self, since, raw, slug="002-round-3"):
+        stall = dict(slug=slug, since=since, last_progress=1, state="failed", last_log="The proof needs repair.")
         with patch.dict(os.environ, self.env):
             return decisions.apply(self.repo, stall, raw, timeout=10)
 
-    def answered(self, owner):
-        row = ceo.read_json(self.repo / ".ceo" / "waiting" / "002-round-3.json")
+    def answered(self, owner, slug="004-round-2"):
+        row = ceo.read_json(self.repo / ".ceo" / "waiting" / f"{slug}.json")
         self.assertEqual(ceo.asks_owner(row), owner, row)
-        decisions.decision_answer(self.repo, "002-round-3", dict(pick="answer", comment="Revise it once more."))
+        decisions.decision_answer(self.repo, slug, dict(pick="answer", comment="Revise it once more."))
 
-    def test_only_the_owners_answer_to_a_ceos_own_question_releases_a_second_revision(self):
-        self.assertEqual(self.apply("first", self.revise)["decision"], "ask")
-        self.answered(owner=False)  # its CEO answers the kernel's question
-        self.assertIn("a second revised order needs the owner", self.apply("again", self.revise)["reason"])
-        asked = json.dumps(dict(decision="ask", reason="It needs a second revision.", question="May 002 be revised again?",
-                                pick="Revise it once more.", why_yours="The signed intent allows one revision only."))
-        self.assertEqual(self.apply("asked", asked)["decision"], "ask")
-        self.answered(owner=True)  # the owner answers his CEO's question
-        self.assertEqual(self.apply("approved", self.revise)["decision"], "revise")
+    def test_revisions_up_to_cap_proceed_and_fourth_revision_stays_with_the_ceo(self):
+        self.assertEqual(self.apply("second", self.revise)["decision"], "revise")
+        third = json.dumps(dict(decision="revise", reason="Third try.", order=order_text("test -f built", title="Third")))
+        self.assertEqual(self.apply("third", third, slug="003-repaired")["decision"], "revise")
+        body = order_text("test -f built").split("\n", 1)[1]
+        self.commit_order("004-round-2.md", "# Round 2\n\nORDER: 004\nROUND: 2\nREPLACES: orders/004-third.md\n" + body)
+        refused = self.apply("fourth", self.revise, slug="004-round-2")
+        self.assertEqual(refused["decision"], "ask")
+        self.assertNotIn("owner", refused["reason"].lower())
+        self.answered(owner=False)
+        asked = json.dumps(dict(decision="ask", reason="Blocked on credentials.", question="Please rotate the key?",
+                                pick="Wait for the rotated key.", why_yours="Only the owner holds the key.",
+                                kind="blocker", act="Rotate the deploy key"))
+        self.assertEqual(self.apply("asked", asked, slug="004-round-2")["decision"], "ask")
+        self.answered(owner=True)
+        still = self.apply("after-owner", self.revise, slug="004-round-2")
+        self.assertEqual(still["decision"], "ask")
+        self.assertTrue(still["reason"].startswith(decisions.REFUSED))
 
 
-ASKED = {"pick": "Keep the first.", "why_yours": "The signed intent names neither."}
+ASKED = {"pick": "Keep the first.", "why_yours": "The signed intent names neither.",
+         "kind": "taste", "shows": "drafts/mocks/choice.png"}
 TERMS = "The signed plan covers " + ", ".join(f"deliverable {n:03d}" for n in range(300))  # clipped, all that is left
 
 

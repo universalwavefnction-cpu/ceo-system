@@ -1,4 +1,5 @@
 """Where one round of a piece of work stands, in the names of its checked blueprint (blueprint/Work.tla): records alone."""
+import re
 from ceo_base import THREE_TODAY, Refused
 
 KEYS = ("result", "review", "swept", "cut", "by_hand", "on_main", "begun", "at_work")  # each read by where()'s caller
@@ -62,3 +63,29 @@ def move(standing, name):
     if before not in MOVES.get(name, {}):
         raise Refused(f"{name} is no move of the blueprint from {before[0]}/{before[1]}" + ("/yes" if before[2] else ""))
     return [dict(zip(("stage", "review", "yes"), after)) for after in sorted(MOVES[name][before])]
+
+EXIT_COLUMNS = ("state", "kind", "written by", "case", "deadline", "mover", "act", "built")
+DELIMITER = re.compile(r"\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?")  # a table's second line, as GitHub's Markdown reads it
+def exits(repo):
+    """EXITS.md's one table as dicts keyed by EXIT_COLUMNS, cells stripped, in file order; Refused on any bad form. Read as
+    GitHub's Markdown reads a table, a pipe at either end of a line optional: a line above a delimiter row of as many
+    cells opens one, every line after up to a blank one is its row, and a `|` anywhere else is refused, never dropped."""
+    try: text = (repo / "EXITS.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeError, TypeError) as why: raise Refused(f"EXITS.md cannot be read: {why}") from None
+    lines, tables, at = text.replace("\r\n", "\n").replace("\r", "\n").split("\n") + [""], [], 0
+    cells = lambda line: [c.strip() for c in line.strip().removeprefix("|").removesuffix("|").split("|")]
+    while at < len(lines) - 1:
+        nxt = lines[at + 1]
+        if lines[at].strip() and "|" in nxt and DELIMITER.fullmatch(nxt.strip()) and len(cells(lines[at])) == len(cells(nxt)):
+            end = next(n for n in range(at + 2, len(lines)) if not lines[n].strip())
+            tables.append(lines[at:end]); at = end
+        elif "|" in lines[at]: raise Refused(f"EXITS.md line {at + 1} holds a | outside a table: a row belongs in the table")
+        else: at += 1
+    if len(tables) != 1: raise Refused(f"EXITS.md must hold one table, not {len(tables)}")
+    if tuple(cells(tables[0][0])) != EXIT_COLUMNS: raise Refused("EXITS.md header must match the eight columns")
+    rows = []
+    for line in tables[0][2:]:
+        if "\\|" in line or len(row := cells(line)) != len(EXIT_COLUMNS):
+            raise Refused(f"EXITS.md row must hold eight cells, no | in one: {line.strip()}")
+        rows.append(dict(zip(EXIT_COLUMNS, row)))
+    return rows

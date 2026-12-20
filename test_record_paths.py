@@ -121,6 +121,17 @@ def named(path):
 
 
 class RecordPaths(unittest.TestCase):
+    def test_test_inputs_under_record_folders_require_a_check(self):
+        for path in ("orders/README.md", "bugs/2/repro.sh", "bugs/217/repro.sh", "bugs/219/repro.sh", "bugs/221/repro.sh",
+                     "bugs/223/repro.sh", "bugs/225/repro.sh", "bugs/227/repro.sh", "bugs/228/repro.sh",
+                     "bugs/229/repro.sh", "bugs/244/repro.sh"):
+            with self.subTest(path=path):
+                self.assertFalse(is_record(path))
+                self.assertTrue(is_record(path + ".bak"))
+        for path in ("bugs/219.md", "bugs/219/report.txt", "orders/980-other.md"):
+            with self.subTest(path=path):
+                self.assertTrue(is_record(path))
+
     def test_no_kernel_file_names_a_record_path(self):
         files = [*ROOT.glob("*.py"), *ROOT.glob("tools/*.py"), *ROOT.glob("ears/*.py")]
         found = {f"{path.relative_to(ROOT)} names {record}" for path in files for record in named(path)}

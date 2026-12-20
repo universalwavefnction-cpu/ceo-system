@@ -18,7 +18,7 @@ class KeepIdentity(TickCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def jobs(self, home):
-        return {p: p.read_bytes() for p in home.rglob("*") if p.suffix in (".plist", ".service")}
+        return {p: p.read_bytes() for p in home.rglob("*") if p.suffix in (".plist", ".service", ".timer")}
 
     def test_same_and_normalized_folder_names_keep_separate_jobs_on_both_platforms(self):
         for platform in ("darwin", "linux"):
@@ -40,15 +40,17 @@ class KeepIdentity(TickCase):
                         if repo == first:
                             before = self.jobs(home)
                     after = self.jobs(home)
-                    self.assertEqual(len(before), 1)
-                    self.assertEqual(len(after), 2, "one project's keeper overwrote the other's")
+                    per_repo = 2 if platform == "darwin" else 3
+                    self.assertEqual(len(before), per_repo)
+                    self.assertEqual(len(after), 2 * per_repo, "one project's keeper overwrote the other's")
                     self.assertEqual({p: after[p] for p in before}, before)
                     if platform == "darwin":
                         jobs = [plistlib.loads(data) for data in after.values()]
-                        self.assertEqual(len({job["Label"] for job in jobs}), 2)
+                        self.assertEqual(len({job["Label"] for job in jobs}), 2 * per_repo)
                         self.assertEqual({job["WorkingDirectory"] for job in jobs}, {str(first), str(second)})
                     else:
-                        self.assertEqual({line for data in after.values() for line in data.decode().splitlines()
+                        self.assertEqual({line for p, data in after.items() if p.suffix == ".service"
+                                          for line in data.decode().splitlines()
                                           if line.startswith("WorkingDirectory=")},
                                          {f"WorkingDirectory={repo}" for repo in (first, second)})
                     self.keep(first, platform)

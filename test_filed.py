@@ -124,7 +124,7 @@ class Filed(TickCase):
     def test_an_invalid_order_of_a_plan_says_why_and_holds_no_slot(self):
         self.write("orders/001-broken.md", "# Broken\n\n## Goal\nNo test.\n")
         self.write("orders/002-fine.md")
-        self.write("plans/p.md", "# P\n- orders/001-broken.md — broken\n- orders/002-fine.md — fine\n")
+        self.write("plans/p.md", "# P\nat once 1\n- orders/001-broken.md — broken\n- orders/002-fine.md — fine\n")
         self.commit("a plan with a broken order")
         decision = decide_plans(plan_snapshot(self.repo))
         self.assertEqual(decision["start"], ["orders/002-fine.md"])
@@ -183,9 +183,11 @@ class Filed(TickCase):
         ready = ceo.read_json(self.repo / ".ceo" / "ready" / "002-eligible.json")
         self.assertEqual(sorted(ready), ["reason", "since"], ready)  # its clock and its why, and no count
         self.assertTrue(ready["reason"].startswith("the login of claude-auto failed"), ready)
-        self.assertFalse((self.repo / ".ceo" / "ready" / "001-over-cap.json").exists())
+        capped = ceo.read_json(self.repo / ".ceo" / "ready" / "001-over-cap.json")  # its own clock, for the decider
+        self.assertIn("exceeds `round_cap` 3", capped.get("reason", ""), capped)
         status = (self.repo / "STATUS.md").read_text()
-        self.assertEqual(status.count("`ROUND: 4` exceeds `round_cap` 3"), 1, status)
+        self.assertEqual(status.count("- `orders/001-over-cap.md` not started: `ROUND: 4` exceeds `round_cap` 3."), 1, status)
+        self.assertEqual(status.count("- `001-over-cap` held since "), 1, "the capped round's stop is not the decider's")
         self.assertIn("- `002-eligible` is eligible and not started: ", status.split("## Held\n", 1)[1])
 
     def test_an_order_whose_branch_a_run_before_left_says_why_each_pass_and_starts_no_child(self):
@@ -404,19 +406,23 @@ class Filed(TickCase):
         self.assertTrue(ceo.read_json(record)["reason"].startswith("the login of claude-auto failed"))
         self.assertNotIn(f"- `{slug}` is eligible and not started", (self.repo / "STATUS.md").read_text())
 
-    def test_an_invalid_order_alone_has_no_clock_and_says_why_each_pass_until_it_is_mended(self):
+    def test_an_invalid_order_alone_keeps_a_clock_and_says_why_each_pass_until_it_is_mended(self):
         self.write("orders/001-invalid.md", "# Invalid\n\n## Goal\nNo done-when.\n")
         self.commit("an order that cannot be read")
         decision = decide_plans(plan_snapshot(self.repo))
         self.assertEqual((decision["alone"], decision["invalid"]), ([], ["orders/001-invalid.md"]))
         line = ("- `orders/001-invalid.md` is filed and cannot start: the order's '## Done when' section is missing or "
                 "empty: mend it")
+        since = None
         for _ in range(2):
             self.idle_tick()
-            self.assertFalse((self.repo / ".ceo" / "ready" / "001-invalid.json").exists())
+            ready = ceo.read_json(self.repo / ".ceo" / "ready" / "001-invalid.json")
+            self.assertEqual(ready.get("reason"), "invalid: the order's '## Done when' section is missing or empty")
+            since = since or ready.get("since")
+            self.assertEqual(ready.get("since"), since)
             self.assertEqual((self.repo / "STATUS.md").read_text().split("## Held\n", 1)[1].count(line), 1)
         self.write("orders/001-invalid.md")
         self.commit("mended")
         self.idle_tick()  # eligible now, and a failed login holds its start
         self.assertNotIn(line, (self.repo / "STATUS.md").read_text())
-        self.assertTrue((self.repo / ".ceo" / "ready" / "001-invalid.json").exists())
+        self.assertFalse(ceo.read_json(self.repo / ".ceo" / "ready" / "001-invalid.json").get("reason", "").startswith("invalid:"))

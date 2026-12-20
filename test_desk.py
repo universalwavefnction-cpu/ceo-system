@@ -3,15 +3,21 @@ git, real processes and real files; only the model is replaced, by the stub of t
 by the fake gh of test_door. The waiting order is written as order 9's run writes it, for that run is not
 in the kernel yet."""
 import contextlib
+import errno
+import io
 import json
 import os
 import pty
 import re
+import signal
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import board
+import ceo_base
 from ceo import held, read_json
 from test_bug_door import gone
 from test_ceo import order_text
@@ -32,7 +38,7 @@ class DeskCase(DoorCase):
         (beta / "orders").mkdir(parents=True)
         (beta / ".gitignore").write_text(".ceo/\n")
         # Host resources and the night are outside this scene, as in TickCase.
-        (beta / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n')
+        (beta / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n')
         (beta / "orders" / "060-building.md").write_text(order_text("test -f built", title="A long build"))  # filed
         for step in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "an order"]):
             subprocess.run(["git", *step], cwd=beta, env=self.env, check=True, capture_output=True)
@@ -147,15 +153,73 @@ class Desk(DeskCase):
             "071-review-blocked": ("needs attention", "its review is blocked: no answer"),
             "072-conflict": ("needs attention", "it cannot be merged: it conflicts with main in a.txt"),
             "073-diverges": ("finished", "merged into main"),
-            "074-survives": ("in progress", "reviewed; it is merged next"),
+            "074-survives": ("queued", "reviewed; it is merged next"),
             "075-blocked": ("needs attention", "the worker ran past the clock"),
             "076-old-spins": ("needs attention", "spins left the kernel, so its pick is taken no more: cut it"),
             "077-old-picked": ("finished", "merged into main")})
-        self.assertEqual(self.ceo_in(self.repo, "status").strip(), "repo · 1 running · 5 held")
+        self.assertEqual(self.ceo_in(self.repo, "status").strip(), "repo · 1 queued · 5 held")
         done = self.ceo("answer", "076-old-spins", "1")  # nothing asks for its pick
         self.assertEqual(done.returncode, 2, done.stdout)
         self.assertRegex(done.stderr, r"^ceo: refused: [^\n]+\.\n$")
         self.assertFalse((self.repo / ".ceo" / "answers").exists())
+
+    def test_written_wrong_order_says_when_the_kernel_will_file_its_next_round(self):
+        wrong = "its order is written wrong: its worker says its done-when cannot pass: the proof contradicts the goal"
+        base, head = "a" * 40, "b" * 40
+        cases = {
+            "080-built": ("ORDER: 080\nROUND: 1\n", dict(state="failed", reason=wrong, head=head), dict(base=base)),
+            "081-unbuilt-cap": ("ORDER: 081\nROUND: 3\n", dict(state="failed", reason=wrong, head=base), dict(base=base)),
+            "082-built-cap": ("ORDER: 082\nROUND: 3\n", dict(state="failed", reason=wrong, head=head), dict(base=base)),
+            "083-bug-1-reproduce": ("ORDER: 083\nROUND: 1\n", dict(state="failed", reason=wrong, head=head), dict(base=base)),
+            "084-ceo-waiting": ("ORDER: 084\nROUND: 1\n", dict(state="failed", reason=wrong, head=head), dict(base=base)),
+            "085-applied": ("ORDER: 085\nROUND: 1\n", dict(state="failed", reason=wrong, head=head), dict(base=base)),
+            "086-ordinary": ("ORDER: 086\nROUND: 1\n", dict(state="failed", reason="its test does not pass", head=head), dict(base=base)),
+        }
+        for slug, (headers, result, lock) in cases.items():
+            (self.repo / "orders" / f"{slug}.md").write_text(f"# {slug}\n\n{headers}" + order_text("test -f built", title="")[1:])
+            self.run_dir(slug).mkdir(parents=True)
+            (self.run_dir(slug) / "result.json").write_text(json.dumps({"order": f"orders/{slug}.md", "title": slug, **result}))
+            (self.repo / ".ceo" / "locks").mkdir(parents=True, exist_ok=True)
+            (self.repo / ".ceo" / "locks" / f"{slug}.json").write_text(json.dumps({"order": f"orders/{slug}.md", **lock}))
+        self.commit_all("written-wrong fixtures")
+        (self.repo / ".ceo" / "waiting").mkdir(exist_ok=True)
+        (self.repo / ".ceo" / "waiting" / "084-ceo-waiting.json").write_text(json.dumps({
+            "order": "orders/084-ceo-waiting.md", "title": "084-ceo-waiting", "decision": "d1", "asks_owner": False,
+            "question": "How should this stop proceed: CEO exited 1?", "detail": "CEO exited 1",
+            "choices": [{"pick": "cut", "text": "cut"}]}))
+        applied = self.repo / ".ceo" / "decisions" / "done-round"
+        applied.mkdir(parents=True)
+        (applied / "stall.json").write_text(json.dumps({"slug": "085-applied"}))
+        (applied / "applied.json").write_text(json.dumps({"decision": "round"}))
+
+        def read_both():
+            st = {r["slug"]: (r["state"], r["detail"]) for r in json.loads(self.ceo_in(self.repo, "status", "--json"))["rows"]}
+            bd = {r["slug"]: (r["state"], r["detail"]) for r in json.loads(self.ceo_in(self.repo, "board", "--name", "repo"))["status"]["rows"]}
+            return st, bd
+
+        owned = ("queued", f"the kernel will file the next round; {wrong}")
+        expected = {
+            "080-built": owned, "081-unbuilt-cap": owned, "082-built-cap": ("needs attention", wrong),
+            "083-bug-1-reproduce": ("needs attention", wrong), "084-ceo-waiting": ("needs attention", wrong),
+            "085-applied": ("needs attention", wrong), "086-ordinary": ("needs attention", "its test does not pass"),
+        }
+        st, bd = read_both()
+        self.assertEqual(st, expected)
+        self.assertEqual(bd, expected)
+
+        # An uncommitted replacement round leaves board() reading main, then committing it clears round ownership on both.
+        (self.repo / "orders" / "080-round-2.md").write_text(
+            "# 080 round 2\n\nORDER: 080\nROUND: 2\nREPLACES: orders/080-built.md\n" + order_text("test -f built", title="")[1:])
+        st, bd = read_both()
+        self.assertEqual((st["080-built"], bd["080-built"]), (("needs attention", wrong), owned))
+        self.commit_all("round 2 filed")
+        st, bd = read_both()
+        self.assertEqual((st["080-built"], bd["080-built"]), (("needs attention", wrong), ("needs attention", wrong)))
+
+        # With ceo = "", the kernel decides nothing, so 081-unbuilt-cap is no longer owned by the kernel.
+        (self.repo / "ceo.toml").write_text((self.repo / "ceo.toml").read_text() + 'ceo = ""\n')
+        st, bd = read_both()
+        self.assertEqual((st["081-unbuilt-cap"], bd["081-unbuilt-cap"]), (("needs attention", wrong), ("needs attention", wrong)))
 
 
 class Edges(DeskCase):
@@ -188,6 +252,127 @@ class Edges(DeskCase):
         after = (self.repo / ".ceo" / "events.jsonl").read_bytes().splitlines()[4:]
         self.assertEqual([(json.loads(told)["event"], json.loads(told)["slug"]) for told in after],
                          [("cut", "084-gone")])
+
+    def test_a_partial_event_write_rolls_back_and_a_truncated_tail_keeps_the_next_event_readable(self):
+        path = self.repo / ".ceo" / "events.jsonl"
+        path.parent.mkdir(exist_ok=True)
+        stamp = ceo_base.now("microseconds")
+        child = (
+            "import resource, signal, sys; from pathlib import Path; "
+            "sys.path.insert(0, sys.argv[1]); import ceo_base; "
+            "signal.signal(signal.SIGXFSZ, signal.SIG_IGN); "
+            "soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE); "
+            "resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[3]), hard)); "
+            "ceo_base.event(Path(sys.argv[2]), 'started', '901-cut', 'A worker started.', at=sys.argv[4])"
+        )
+        run_limited = lambda limit: subprocess.run(
+            [sys.executable, "-I", "-B", "-c", child, str(CEO.parent), str(self.repo), str(limit), stamp],
+            capture_output=True, text=True, timeout=30)
+
+        # Partial write on an empty log rolls back to 0 bytes; the next merge counts on the board.
+        done = run_limited(80)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("ceo: the event was not written:", done.stderr)
+        self.assertEqual(path.read_bytes(), b"")
+        ceo_base.event(self.repo, "merged", "902-merged", "Merged.", at=stamp)
+        first = path.read_bytes()
+        rows, bad = ceo_base.events(self.repo)
+        self.assertEqual(([(r["event"], r["slug"]) for r in rows], bad), ([("merged", "902-merged")], 0))
+        self.assertEqual(board.pace(self.repo, ceo_base.HOST, stamp)["merged_7d"], 1)
+
+        # Partial write past an existing line, below its size, and missing only its trailing newline all preserve it.
+        sample = json.dumps({"time": stamp, "event": "started", "slug": "901-cut",
+                             "sentence": "A worker started.", "host": ceo_base.HOST}, ensure_ascii=False).encode()
+        for limit in (len(first) + 40, 40, len(first) + len(sample)):
+            done = run_limited(limit)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("ceo: the event was not written:", done.stderr)
+            self.assertEqual(path.read_bytes(), first, f"limit={limit}")
+
+        # When rollback cannot run (ftruncate error) or a prior crash left a partial UTF-8/CR tail, the next
+        # event still begins on its own line; a failed write that only fits the separator newline restores the tail.
+        for tail in (b'{"sentence": "\xd0', b'{"sentence": "bare-cr\r'):
+            path.write_bytes(tail)
+            done = run_limited(len(tail) + 1)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(path.read_bytes(), tail)
+            ceo_base.event(self.repo, "merged", "903-after-tail", "Merged after tail.", at=stamp)
+            rows, bad = ceo_base.events(self.repo)
+            self.assertEqual(([(r["event"], r["slug"]) for r in rows], bad), ([("merged", "903-after-tail")], 1))
+            self.assertEqual(board.pace(self.repo, ceo_base.HOST, stamp)["merged_7d"], 1)
+        path.write_bytes(b'{"event": "started", "slug": "900-no-nl"}')
+        ceo_base.event(self.repo, "merged", "903-after-json", "Merged after json.", at=stamp)
+        rows, bad = ceo_base.events(self.repo)
+        self.assertEqual(([(r["event"], r["slug"]) for r in rows], bad),
+                         ([("started", "900-no-nl"), ("merged", "903-after-json")], 0))
+
+        # Short write with failing ftruncate leaves partial bytes, and the next write still gets its own line.
+        path.unlink()
+        real_write, calls = os.write, 0
+        def fail_second(fd, buf):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return real_write(fd, bytes(buf)[:30])
+            raise OSError(errno.EFBIG, "File too large")
+        err = io.StringIO()
+        with patch.object(ceo_base.os, "write", side_effect=fail_second), \
+             patch.object(ceo_base.os, "ftruncate", side_effect=OSError(errno.EPERM, "append-only")), \
+             contextlib.redirect_stderr(err):
+            ceo_base.event(self.repo, "started", "904-no-trunc", "Blocked.", at=stamp)
+        self.assertIn("File too large", err.getvalue())
+        self.assertEqual(len(path.read_bytes()), 30)
+        ceo_base.event(self.repo, "merged", "905-recovered", "Recovered.", at=stamp)
+        rows, bad = ceo_base.events(self.repo)
+        self.assertEqual(([(r["event"], r["slug"]) for r in rows], bad), ([("merged", "905-recovered")], 1))
+        self.assertEqual(board.pace(self.repo, ceo_base.HOST, stamp)["merged_7d"], 1)
+
+        # A two-step short write completes intact; a zero-byte write or Stopped mid-write rolls back cleanly.
+        path.write_bytes(b"")
+        step_calls = 0
+        def split_write(fd, buf):
+            nonlocal step_calls
+            step_calls += 1
+            raw = bytes(buf)
+            return real_write(fd, raw[:25] if step_calls == 1 else raw)
+        with patch.object(ceo_base.os, "write", side_effect=split_write):
+            ceo_base.event(self.repo, "done", "906-split", "Split.", at=stamp)
+        saved = path.read_bytes()
+        self.assertEqual([(r["event"], r["slug"]) for r in ceo_base.events(self.repo)[0]], [("done", "906-split")])
+
+        for second, expected in ((lambda: 0, None), (lambda: (_ for _ in ()).throw(ceo_base.Stopped("SIGTERM")), ceo_base.Stopped)):
+            n = 0
+            def partial(fd, buf):
+                nonlocal n
+                n += 1
+                return real_write(fd, bytes(buf)[:20]) if n == 1 else second()
+            with patch.object(ceo_base.os, "write", side_effect=partial), contextlib.redirect_stderr(io.StringIO()) as out:
+                if expected:
+                    with self.assertRaises(expected):
+                        ceo_base.event(self.repo, "started", "907-stop", "Stopped.", at=stamp)
+                else:
+                    ceo_base.event(self.repo, "started", "907-zero", "Zero.", at=stamp)
+                    self.assertIn("short write", out.getvalue())
+            self.assertEqual(path.read_bytes(), saved)
+
+        # Default SIGXFSZ termination leaves a partial tail; the next merge still lands on its own line.
+        path.unlink()
+        killed = subprocess.run(
+            [sys.executable, "-I", "-B", "-c",
+             "import resource, signal, sys; from pathlib import Path; "
+             "sys.path.insert(0, sys.argv[1]); import ceo_base; "
+             "signal.signal(signal.SIGXFSZ, signal.SIG_DFL); "
+             "soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE); "
+             "resource.setrlimit(resource.RLIMIT_FSIZE, (80, hard)); "
+             "ceo_base.event(Path(sys.argv[2]), 'started', '908-sigxfsz', 'Killed.', at=sys.argv[3])",
+             str(CEO.parent), str(self.repo), stamp],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(killed.returncode, -signal.SIGXFSZ)
+        self.assertEqual(len(path.read_bytes()), 80)
+        ceo_base.event(self.repo, "merged", "909-after-sigxfsz", "After signal.", at=stamp)
+        rows, bad = ceo_base.events(self.repo)
+        self.assertEqual(([(r["event"], r["slug"]) for r in rows], bad), ([("merged", "909-after-sigxfsz")], 1))
+        self.assertEqual(board.pace(self.repo, ceo_base.HOST, stamp)["merged_7d"], 1)
 
 
 class Memory(DeskCase):

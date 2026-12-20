@@ -1,0 +1,71 @@
+/* The app's ground and its tokens: light frosted glass over a generated aurora of the app's own peach, rose and violet
+   on pale grey, no picture and no drawn scene. The aurora drifts once every few minutes, so slowly it reads as light
+   moving, and stands still under reduced motion. Light whatever the system theme. The backdrop lives on body, outside
+   #main, so a redraw never restarts it; what is drawn on the glass is calm.css's. */
+html { background: #eceef3; }
+body { background: none; }
+body::before { content: ""; position: fixed; inset: -14%; z-index: -1; pointer-events: none; will-change: transform;
+  background:
+    radial-gradient(44% 50% at 14% 16%, rgba(250, 192, 152, .92) 0%, rgba(250, 192, 152, .58) 30%, rgba(250, 192, 152, .2) 52%, rgba(250, 192, 152, 0) 72%),
+    radial-gradient(42% 48% at 86% 12%, rgba(238, 156, 204, .82) 0%, rgba(238, 156, 204, .5) 30%, rgba(238, 156, 204, .16) 54%, rgba(238, 156, 204, 0) 74%),
+    radial-gradient(50% 54% at 76% 88%, rgba(176, 156, 242, .74) 0%, rgba(176, 156, 242, .44) 32%, rgba(176, 156, 242, .14) 56%, rgba(176, 156, 242, 0) 76%),
+    radial-gradient(42% 48% at 16% 92%, rgba(162, 198, 248, .6) 0%, rgba(162, 198, 248, .34) 32%, rgba(162, 198, 248, .1) 56%, rgba(162, 198, 248, 0) 76%),
+    radial-gradient(34% 38% at 50% 48%, rgba(255, 238, 226, .8) 0%, rgba(255, 238, 226, 0) 70%),
+    linear-gradient(160deg, #f5f1f1 0%, #eceef5 100%);
+  animation: sg-drift 140s ease-in-out infinite alternate; }
+/* a fine grain over the light, which dithers the long gradients so they never band */
+body::after { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .07;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .1 0 0 0 0 .16 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+@keyframes sg-drift {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
+  50% { transform: translate3d(3%, -2.5%, 0) rotate(7deg) scale(1.07); }
+  100% { transform: translate3d(-2.5%, 3%, 0) rotate(-5deg) scale(1.04); }
+}
+@media (prefers-reduced-motion: reduce) { body::before { animation: none; } }
+
+.front {
+  --ink: #101828; --ink-2: #3a4356; --ink-3: #566074; --you-ink: #a62f1d;
+  --sage: #85b692; --sage-ink: #37704a;  /* a fixed pin's drop (pin.css) */
+  --num-1: #a63f18; --num-2: #a4336b; --num-3: #7834aa;
+  --num: ui-rounded, "SF Pro Rounded", "Nunito", -apple-system, system-ui, sans-serif;
+  --glass: rgba(255, 255, 255, .56); --glass-hi: rgba(255, 255, 255, .72); --glass-quiet: rgba(255, 255, 255, .38);
+  --mist: rgba(244, 243, 247, .40);
+  --sheen: linear-gradient(180deg, rgba(255, 255, 255, .42), rgba(255, 255, 255, 0) 36%);
+  --rim: rgba(255, 255, 255, .62);
+  --edge: 0 0 0 .5px rgba(32, 28, 64, .10), inset 0 1px 0 rgba(255, 255, 255, .95), inset 0 -1px 0 rgba(32, 28, 64, .035);
+  --lift: 0 1px 2px rgba(32, 28, 64, .04), 0 6px 16px -8px rgba(32, 28, 64, .10), 0 26px 50px -26px rgba(76, 40, 120, .24);
+  --lift-hi: 0 1px 2px rgba(32, 28, 64, .05), 0 10px 24px -10px rgba(32, 28, 64, .14), 0 34px 64px -28px rgba(76, 40, 120, .32);
+  --lift-lo: 0 1px 2px rgba(32, 28, 64, .03), 0 12px 28px -18px rgba(76, 40, 120, .18);
+  --blur: blur(30px) saturate(180%);
+  --hair: rgba(32, 28, 64, .09); --hair-2: rgba(32, 28, 64, .17); --track: rgba(32, 28, 64, .08);
+  --sunset: linear-gradient(90deg, #f5ae7a, #d6619b 55%, #8d45b6);
+  --glow: 0 0 12px -2px rgba(214, 97, 155, .55);
+  --well: rgba(255, 228, 222, .5); --well-rim: rgba(166, 47, 29, .13); --well-2: rgba(255, 255, 255, .48);
+  --pill: rgba(255, 255, 255, .52); --pill-hi: rgba(255, 255, 255, .84); --pill-strong: rgba(255, 255, 255, .94);
+  --row-hi: rgba(255, 255, 255, .46);
+  --focus: rgba(141, 69, 182, .6);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  /* the one gradient button (try) and the three kinds' inks, washes and rims: the app's own colours, no new palette */
+  --act: linear-gradient(100deg, var(--num-1) 0%, var(--num-2) 55%, var(--num-3) 100%);
+  --act-glow: 0 1px 1px rgba(90, 20, 60, .16), 0 6px 14px -6px rgba(164, 51, 107, .55);
+  --try-ink: #a4336b; --try-wash: linear-gradient(110deg, rgba(250, 192, 152, .55), rgba(250, 192, 152, .26)); --try-rim: rgba(164, 51, 107, .18);
+  --taste: #7834aa; --taste-wash: rgba(176, 156, 242, .24); --taste-rim: rgba(120, 52, 170, .2);
+}
+
+/* one radius scale (card 18, inner 12, pill 999), one ease; the material comes from the tokens above */
+.front { --r-card: 18px; --r-in: 12px; --ease: cubic-bezier(.22, .8, .24, 1); --ease-out: cubic-bezier(.16, 1, .3, 1);
+  color-scheme: light; position: relative; display: flex; flex-direction: column; height: 100%; background: none;
+  color: var(--ink); font: 13px/1.45 var(--font); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+.front button { border: 0; font: inherit; color: inherit; background: none; text-align: left; cursor: pointer; }
+.front :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.front .note { margin: 0; padding: 12px 16px; border-radius: var(--r-in); background: var(--glass); border: 1px solid var(--rim);
+  box-shadow: var(--edge); color: var(--ink-2); font-size: 12.5px; -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+.front .note b { color: var(--ink); }
+.front .note.bad, .front .note.bad b { color: var(--you-ink); }
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .front .glass, .front .note { background-color: rgba(250, 250, 252, .96); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .front *, .front *::before, .front *::after { transition: none !important; animation: none !important; }
+}

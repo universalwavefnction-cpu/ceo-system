@@ -191,13 +191,15 @@ class Answers(Scene):
         self.assertEqual(moved, "detail added, and orders/011-bug-7-reproduce.md tries again")
         self.assertEqual(sorted(self.moved(before)), ["bugs/7.md", "orders/010-bug-7-reproduce.cut", "orders/011-bug-7-reproduce.md"])
         self.assertEqual(self.git("show", "main:orders/010-bug-7-reproduce.cut"), moved + ".")
+        before_sighting = self.head()
         told, _ = self.call(ceo_records.bug, self.repo, "the total is wrong again", "owner", (), "f")
-        self.assertEqual(told, "bug 7 is open, and this report is added to bugs/7.md")  # its newest order is not cut
+        self.assertEqual(told, "bug 7 is open, seen 2 times")  # its newest order is not cut
+        self.assertEqual(self.head(), before_sighting)
         (self.repo / "orders/011-bug-7-reproduce.cut").write_text("cut on the owner's word.\n")
         self.git("add", "orders")
         self.git("commit", "-qm", "cut")
         told, _ = self.call(ceo_records.bug, self.repo, "the total is wrong once more", "owner", (), "f")
-        self.assertRegex(told, r"^bug 8 is filed")  # every order of it cut: a report of the same fault is a new bug
+        self.assertEqual(told, "bug 7 is opened again, and orders/012-bug-7-reproduce.md is filed and runs")
 
 
 class Closed(test_tick.TickCase):

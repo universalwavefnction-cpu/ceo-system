@@ -197,6 +197,12 @@ class Dream(unittest.TestCase):
         self.assertEqual(self.git(self.repo, "show", f"{branches[0]}:LESSONS.md") + "\n", PARAGRAPH.splitlines()[0] + "\n")
         self.assertTrue(self.git(self.repo, "log", "-1", "--format=%B", branches[0]).startswith("Lessons pass: "))
 
+    def test_a_held_pass_whose_branch_cannot_be_made_is_refused(self):
+        self.git(self.repo, "branch", "dream")
+        code, out = self.dream("LESSONS.md", "wipe")
+        self.assertEqual((code, "held for" in out, "could not be made" in out), (2, False, True), out)
+        self.assertEqual(self.held(self.repo), [])
+
     def test_a_pass_removing_30_percent_exactly_is_applied_and_one_removing_more_is_held(self):
         (self.repo / "LESSONS.md").write_text("".join(f"A rule, {i}.\n" for i in range(20)))
         self.git(self.repo, "commit", "-qam", "twenty rules")

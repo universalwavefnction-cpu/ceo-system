@@ -167,7 +167,7 @@ class DraftProbe(TickCase):
         folder.mkdir(parents=True)
         ceo.write_json(folder / 'stall.json', self.stall)
 
-        def fail_save(repo, what, change):
+        def fail_save(repo, what, change, **_):  # keep: the locks a save's git holds
             change(base)  # The valid draft has been checked, but publication fails.
             raise ceo.Refused('origin unavailable')
 

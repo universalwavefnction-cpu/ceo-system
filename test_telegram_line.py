@@ -73,7 +73,7 @@ class StandIn:
 DAY, NEXT = "2026-11-10", "2026-11-11"
 NOON = DAY + "T12:00:00"  # local time, as the ear's clock reads it: no pass of a test meets a digest by chance
 ORDERS = {"001-cart": "Add the cart", "002-pay": "Take the payment", "003-later": "Later work"}
-PLANS = {"checkout": "# Checkout flow\n- orders/001-cart.md — The cart.\n- orders/002-pay.md — The payment.\n",
+PLANS = {"checkout": "# Checkout flow\nat once 1\n- orders/001-cart.md — The cart.\n- orders/002-pay.md — The payment.\n",
          "later": "# Later\n- orders/003-later.md — Cut at once.\n"}  # filed with it, so the newer: the wave keeps it
 STANDING = "Checkout flow · 0 of 2 in · 0 building"
 class Line(DoorCase):

@@ -1,6 +1,6 @@
 """A failed try nothing more can come of, its order's family finished, leaves the desk: the real tick's daily sweep takes
 it whole two days after its order settled, as it takes finished work, and leaves a tombstone that says it failed; the
-night still counts such a night order's findings as open. Real git with a local bare origin, the real board and recount;
+night still counts such a night order's findings as open. Real git with a local bare origin, the real board;
 no model answers (a recorded login outage)."""
 import contextlib
 import io
@@ -54,7 +54,7 @@ class Settled(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.git("remote", "add", "origin", str(self.origin))
         self.write(self.repo / ".gitignore", ".ceo/\n")
-        self.write(self.repo / "ceo.toml", 'disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n')
+        self.write(self.repo / "ceo.toml", 'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n')
         self.commit("start")
 
     def git(self, *args, cwd=None):
@@ -122,15 +122,12 @@ class Settled(unittest.TestCase):
                             "cleared": "2026-10-20T12:03:00+00:00"})
 
     def counts(self):
-        """Every number the board and the recount show, and the desk's rows by state."""
+        """Every number the board shows, and the desk's rows by state."""
         board = json.loads(self.ceo("board", "--name", "scratch", "--host", "here"))
-        check = subprocess.run([sys.executable, "-I", "-B", str(KERNEL / "tools" / "recount.py")], cwd=self.repo,
-                               env=self.env, capture_output=True, text=True, timeout=120)
-        self.assertEqual(check.returncode, 0, check.stderr)
-        recount, rows = json.loads(check.stdout), board["status"]["rows"]
+        rows = board["status"]["rows"]
         return dict(plans=[{key: one[key] for key in ("plan", "orders", "landed", "cut", "building")}
                            for one in board["wave"]["every"]],
-                    on_top=board["on_top"], recount=(recount["landed"], recount["all"]),
+                    on_top=board["on_top"],
                     maps=[[(row["number"], row["state"]) for row in stage["orders"]]
                           for one in board["maps"] for stage in one["stages"]],
                     **{key: sorted(row["slug"] for row in rows if row["state"] == state) for key, state in (
@@ -159,7 +156,7 @@ class Settled(unittest.TestCase):
         self.commit("plan and intent")
         before = self.counts()
         self.assertEqual(before["held"], ["001-landed", "002-open", "003-later-cut", "005-unsaved"])
-        self.assertEqual((before["recount"], before["plans"][0]["landed"]), ((2, 3), 2))
+        self.assertEqual(before["plans"][0]["landed"], 2)
         runs, gone = self.repo / ".ceo" / "runs", ("001-landed", "003-later-cut", "004-cut")
         self.tick()
         for name in gone:
@@ -397,6 +394,28 @@ class Settled(unittest.TestCase):
         said = self.tick()
         self.assertTrue((self.repo / ".ceo" / "wt" / "001-tight" / ".git").is_file(), said)
 
+    def test_below_the_disk_floor_a_cut_try_s_checkout_goes_and_its_records_wait_two_days_after_a_later_round_landed(self):
+        self.tried("001-cut")
+        self.write(self.repo / "orders" / "001-cut.cut", "cut\n")
+        self.commit("cut 001-cut")
+        age(self.repo / ".ceo")
+        age(self.repo / "orders" / "001-cut.cut")
+        self.round_two("001-cut", "001-cut-round-2")  # its order lands only now: the two days start here
+        config = self.repo / "ceo.toml"
+        floor = int(shutil.disk_usage(self.repo).free / 10**9) + 1000
+        config.write_text(config.read_text().replace("disk_floor_gb = 0", f"disk_floor_gb = {floor}"))
+        self.commit("set a scratch disk floor")
+        runs = self.repo / ".ceo" / "runs" / "001-cut"
+        said = self.tick()
+        self.assertFalse((self.repo / ".ceo" / "wt" / "001-cut").exists(), said)
+        self.assertTrue((runs / "result.json").is_file() and (runs / "review.json").is_file(), said)
+        self.assertTrue(self.git("branch", "--list", "order/001-cut"), said)
+        self.assertFalse((self.repo / ".ceo" / "swept" / "001-cut").exists(), said)
+        age(self.repo / ".ceo")
+        said = self.tick()
+        self.assertFalse(runs.exists(), said)
+        self.assertEqual(ceo.read_json(self.repo / ".ceo" / "swept" / "001-cut"), {"merged": None, "failed": True})
+
     def test_a_failed_try_goes_two_days_after_a_later_round_s_readiness_changed(self):
         self.tried("001-ready")
         self.round_two("001-ready", "001-ready-round-2")
@@ -439,7 +458,8 @@ class Settled(unittest.TestCase):
         self.round_two("001-asked", "001-asked-round-2")
         self.write(self.repo / ".ceo" / "waiting" / "001-asked.json", {
             "slug": "001-asked", "order": "orders/001-asked.md", "title": "Order 001-asked", "time": "2026-10-20T12:04:00+00:00",
-            "question": "Keep its branch?", "choices": [{"pick": 1, "text": "keep"}, {"pick": 2, "text": "drop"}]})
+            "question": "Keep its branch?", "choices": [{"pick": 1, "text": "keep"}, {"pick": 2, "text": "drop"}],
+            "kind": "taste", "shows": "mocks/a.png"})  # the owner's own kind of ask: it waits past its deadline
         age(self.repo / ".ceo")
         self.tick()  # as any retired run of an inactive order, it may lose its clean, saved checkout: no more
         self.assertTrue((self.repo / ".ceo" / "runs" / "001-asked" / "review.json").is_file(), "its records went")

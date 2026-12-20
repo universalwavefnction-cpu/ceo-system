@@ -1,25 +1,365 @@
 from ceo_night import *  # The kernel's own code, its tick restarting onto new code and the jobs that keep ticks alive.
+import ceo_rollout, ceo_scale, ceo_waits
+from ceo_scale import scale_moves
 TICK_FLAGS = ("worker", "reviewer", "checker", "every", "timeout")  # what ceo.py keep starts
+_STARTED_CODE = None  # (root, hashes, entry_name, loaded, glob_all) captured by ceo.py before imports
+_GIT_IN_PROGRESS = (("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert"),
+                    ("REBASE_HEAD", "rebase"), ("rebase-merge", "rebase"), ("rebase-apply", "rebase"),
+                    ("BISECT_LOG", "bisect"), ("BISECT_START", "bisect"), ("sequencer", "git sequence"))
 
-def kernel_code():
-    """The bytes of the kernel's own Python files, as gate.sh counts them."""
-    return {path.name: path.read_bytes() for path in KERNEL.parent.glob("*.py")
-            if not path.name.startswith("test_")}
+def _kernel_py_paths(base):
+    if (base / ".git").exists():
+        ls = git("ls-files", "-z", "--full-name", cwd=base, text=False)
+        if ls.returncode != 0:
+            raise OSError("git ls-files failed")
+        tracked = [os.fsdecode(part) for part in ls.stdout.split(b"\0") if part]
+        if KERNEL.name in tracked:
+            return [base / rel for rel in dict.fromkeys(tracked)
+                    if (parts := rel.split("/")) and parts[-1].endswith(".py")
+                    and not parts[-1].startswith("test_") and (len(parts) == 1 or parts[0] == "tools")]
+    paths = [path for path in base.glob("*.py") if not path.name.startswith("test_")]
+    tools = base / "tools"
+    if tools.is_dir():
+        paths += [path for path in tools.rglob("*.py") if not path.name.startswith("test_")]
+    return paths
 
-def tick_idle(repo, children):
-    """No child, agent or decision of this project still needs the image it started with."""
-    return not (any(proc.poll() is None for proc in children.values()) or agents(repo)
-                or any(held(path) for name in ("launch", "lock")
-                       for path in (repo / ".ceo" / "decisions").glob(f"*/{name}")))
+def kernel_code(root=None):
+    """The bytes of the kernel's own Python files (top-level and tools/, excluding tests)."""
+    base = KERNEL.parent if root is None else Path(root)
+    return {path.relative_to(base).as_posix(): path.read_bytes() for path in _kernel_py_paths(base)
+            if not path.is_dir()}
+
+def _entry_matches_loaded(data, loaded):
+    try:
+        return compile(data, loaded.co_filename, "exec", dont_inherit=True, optimize=sys.flags.optimize) == loaded
+    except (SyntaxError, ValueError):
+        return False
+
+def set_started_code(root, hashes, entry_name=None, loaded=None, glob_all=False):
+    global _STARTED_CODE
+    _STARTED_CODE = (root, hashes, entry_name, loaded, glob_all)
+
+def started_code():
+    if _STARTED_CODE is not None and _STARTED_CODE[0] == KERNEL.parent and _STARTED_CODE[1] is not None:
+        hashes = _STARTED_CODE[1]
+        if not _STARTED_CODE[4]:
+            return hashes
+        # Git could not list the files before imports, so every candidate was hashed from disk then: that
+        # baseline stays, narrowed to the files Git tracks now (read fresh, it would hide an update since).
+        try:
+            names = {path.relative_to(KERNEL.parent).as_posix() for path in _kernel_py_paths(KERNEL.parent)}
+        except OSError:
+            return hashes
+        return {name: digest for name, digest in hashes.items() if name in names}
+    try:
+        code = kernel_code()
+    except OSError:
+        return {}
+    same_root = _STARTED_CODE is not None and _STARTED_CODE[0] == KERNEL.parent
+    entry_name, loaded = (_STARTED_CODE[2], _STARTED_CODE[3]) if same_root else (None, None)
+    return {name: (b"" if loaded is not None and name == entry_name and not _entry_matches_loaded(data, loaded)
+                   else hashlib.sha256(data).digest())
+            for name, data in code.items()}
+
+def reap_children(children):
+    """Collect finished children, both those this image started and any inherited across exec."""
+    for key in [key for key, proc in children.items() if proc.poll() is not None]:
+        del children[key]
+    by_pid = {getattr(proc, "pid", None): key for key, proc in children.items()}
+    while True:
+        try:
+            pid, status = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            break
+        if pid <= 0:
+            break
+        if (key := by_pid.pop(pid, None)) is not None:
+            proc = children.pop(key)
+            proc.returncode = os.waitstatus_to_exitcode(status)
+
+def _finite_float(text):
+    with contextlib.suppress(ValueError):  # None when it is not a number
+        value = float(text)
+        return value if value == value and abs(value) < float("inf") else None
+
+def _read_fetch_stamp(lock, git_dir):
+    try:
+        raw = os.pread(lock, 128, 0).decode("ascii", "replace").strip()
+    except OSError:
+        return None, None
+    parts = raw.split()
+    wall = _finite_float(parts[0]) if parts else None
+    mono = _finite_float(parts[1]) if len(parts) >= 2 else None
+    if wall is not None and mono is None:
+        with contextlib.suppress(OSError):
+            mparts = (git_dir / "ceo-kernel-fetch.mono").read_text(encoding="ascii", errors="replace").split()
+            if len(mparts) >= 2 and mparts[0] == parts[0]:
+                mono = _finite_float(mparts[1])
+    return wall, mono
+
+def _write_fetch_stamp(lock, git_dir):
+    wall_text = f"{time.time():.6f}"
+    mono_text = f"{time.monotonic():.6f}"
+    with contextlib.suppress(OSError):
+        os.ftruncate(lock, 0)
+        os.pwrite(lock, f"{wall_text}\n".encode("ascii"), 0)
+    with contextlib.suppress(OSError):
+        write_whole(git_dir / "ceo-kernel-fetch.mono", f"{wall_text} {mono_text}\n")
+
+def _fetch_due(last_wall, last_mono, interval):
+    return (interval <= 0 or last_wall is None or time.time() - last_wall >= interval
+            or last_mono is not None and time.monotonic() - last_mono >= interval)
+
+def _in_progress_op(git_dir):
+    return next((f"it has an unfinished {what}" for name, what in _GIT_IN_PROGRESS
+                 if os.path.lexists(git_dir / name)), None)
+
+def _kernel_block_reason(kernel, git_dir, head, remote_main):
+    op = _in_progress_op(git_dir)
+    changed = git("status", "--porcelain", "-uno", cwd=kernel)
+    sym = git("symbolic-ref", "-q", "HEAD", cwd=kernel)
+    if sym.returncode not in (0, 1):
+        return False, None
+    anc = git("merge-base", "--is-ancestor", head, remote_main, cwd=kernel)
+    if op is not None:
+        return op, sym.returncode
+    if changed.returncode or changed.stdout.strip():
+        return "it has local changes", sym.returncode
+    if sym.returncode == 0 and (ref := sym.stdout.strip()) != "refs/heads/main":
+        return f"it is on branch {ref.removeprefix('refs/heads/')}, not main", sym.returncode
+    if anc.returncode == 1:
+        return "it has local commits not on origin/released", sym.returncode
+    if anc.returncode != 0:
+        return False, None
+    return None, sym.returncode
+
+def _head_matches_locked(kernel, git_dir, head, detached):
+    sym = git("symbolic-ref", "-q", "HEAD", cwd=kernel)
+    if detached:
+        head_ok = sym.returncode == 1
+    else:
+        head_ok = (sym.returncode == 0 and sym.stdout.strip() == "refs/heads/main"
+                   and (not (git_dir / "HEAD").is_file() or (git_dir / "HEAD.lock").exists()))
+    return head_ok and rev(kernel, "HEAD") == head and _in_progress_op(git_dir) is None
+
+def _run_ff_tx(kernel, git_dir, head, target_commit, detached, on_prepared):
+    """Run an update-ref transaction from head to target_commit while discarding Git's stderr so
+    reference hooks cannot block on a full pipe."""
+    cmd = ["git", "update-ref", *(["--no-deref"] if detached else []), "--stdin"]
+    target = "HEAD" if detached else "refs/heads/main"
+    signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
+    proc = None
+    try:
+        try:
+            proc = subprocess.Popen(cmd, cwd=kernel, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, start_new_session=True, text=True)
+        except OSError:
+            return False
+        def send(line):
+            proc.stdin.write(line + "\n")
+            proc.stdin.flush()
+            return proc.stdout.readline().strip()
+        try:
+            if send("start") != "start: ok":
+                return False
+            proc.stdin.write(f"update {target} {target_commit} {head}\n")
+            if send("prepare") != "prepare: ok":
+                return False
+            if not _head_matches_locked(kernel, git_dir, head, detached) or not on_prepared():
+                send("abort")
+                return False
+            return send("commit") == "commit: ok"
+        except (OSError, BrokenPipeError):
+            return False
+    finally:
+        if proc is not None:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGTERM)
+                with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
+            with contextlib.suppress(OSError):
+                proc.stdout.close()
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, HELD)
+
+def _fast_forward(kernel, git_dir, head, remote_main, detached):
+    """Fast-forward a clean kernel clone from head to remote_main only while HEAD stays on main or
+    detached at head. Holds a git update-ref transaction so concurrent branch switches cannot move
+    another branch, and journals the update so a crash after read-tree can finish cleanly."""
+    journal = git_dir / "ceo-kernel-ff"
+    target = "HEAD" if detached else "refs/heads/main"
+    moved_tree = False
+    def apply_tree():
+        nonlocal moved_tree
+        changed = git("status", "--porcelain", "-uno", cwd=kernel)
+        if changed.returncode or changed.stdout.strip():
+            return False
+        try:
+            write_whole(journal, f"{head} {remote_main} {target}\n")
+        except OSError:
+            return False
+        moved = git("read-tree", "-m", "-u", head, remote_main, cwd=kernel)
+        if moved.returncode:
+            with contextlib.suppress(OSError):
+                journal.unlink()
+            return False
+        moved_tree = True
+        return True
+    ok = _run_ff_tx(kernel, git_dir, head, remote_main, detached, apply_tree)
+    if ok or moved_tree and git("read-tree", "-m", "-u", remote_main, head, cwd=kernel).returncode == 0:
+        with contextlib.suppress(OSError):  # done, or its tree put back: nothing is left to finish
+            journal.unlink()
+    return ok
+
+def _finish_pending_ff(kernel, git_dir):
+    """Finish a fast-forward whose read-tree completed before a crash, only when HEAD, index and
+    worktree still match that exact update with no local edits; a journal that no longer applies goes."""
+    journal = git_dir / "ceo-kernel-ff"
+    try:
+        parts = journal.read_text(encoding="ascii", errors="replace").split()
+    except OSError:
+        return
+    if len(parts) == 3 and parts[2] in ("refs/heads/main", "HEAD") and rev(kernel, "HEAD") == parts[0]:
+        if _in_progress_op(git_dir):
+            return
+        ff_head, ff_target, target_ref = parts
+        if rev(kernel, ff_target) and not git("merge-base", "--is-ancestor", ff_head, ff_target, cwd=kernel).returncode:
+            target_tree = git("rev-parse", "-q", "--verify", f"{ff_target}^{{tree}}", cwd=kernel).stdout.strip()
+            if not target_tree:
+                return
+            def matches_target():
+                tree = git("write-tree", cwd=kernel)
+                return (tree.returncode == 0 and tree.stdout.strip() == target_tree
+                        and git("diff", "--quiet", cwd=kernel).returncode == 0)
+            if not _run_ff_tx(kernel, git_dir, ff_head, ff_target, target_ref == "HEAD", matches_target):
+                changed = git("status", "--porcelain", "-uno", cwd=kernel)
+                if changed.returncode or changed.stdout.strip():
+                    return
+    with contextlib.suppress(OSError):
+        journal.unlink()
+
+def build_checkout(kernel, project):
+    """True when a .ceo anywhere in the kernel's path makes it a build checkout (door, wt/<slug>, review/<slug>/...).
+    A .ceo says nothing only for scratch fixtures: the kernel sits inside a checkout found below that .ceo, the
+    first one on its way down, and the project sits in that same checkout. Two siblings under one .ceo share none."""
+    parts = kernel.parts
+    for at, part in enumerate(parts):
+        if part != ".ceo":
+            continue
+        for end in range(at + 2, len(parts) + 1):
+            try:
+                os.lstat(Path(*parts[:end], ".git"))  # a .git entry; no Git is run
+                break
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return True  # cannot be told
+        else:
+            return True
+        if end == len(parts) or project.parts[:end] != parts[:end]:
+            return True
+    return False
+
+def update_kernel(repo, report=True, failed=""):
+    """Fetch origin's released for a separate kernel clone at most once per kernel_fetch_minutes and fast-forward
+    when clean and on main or a detached ancestor of origin/released; the kernel's own tick moves released
+    (ceo_rollout.release). A copy that moved goes back by itself when its project then blocks or fails on it
+    (ceo_rollout.watch, failed: why this tick's pass failed). Stamps live in the clone's git dir."""
+    kernel = KERNEL.parent
+    try:
+        resolved, project = kernel.resolve(), repo.resolve()
+    except OSError:
+        return
+    if os.environ.get(ceo_rollout.TRIAL) or build_checkout(resolved, project):  # a trial's own commands move nothing
+        return  # under a .ceo (door, wt/<slug>, review/<slug>/baseline): a build checkout, never moved
+    if resolved == project:
+        git_dir = git("rev-parse", "--absolute-git-dir", cwd=kernel).stdout.strip()
+        if report and git_dir and origin(kernel):
+            ceo_rollout.release(kernel, Path(git_dir), repo)
+        return
+    probe = git("rev-parse", "--show-toplevel", "--absolute-git-dir", cwd=kernel)
+    parts = probe.stdout.splitlines() if probe.returncode == 0 else []
+    if len(parts) < 2:
+        return
+    try:
+        if Path(parts[0]).resolve() != resolved:
+            return
+    except OSError:
+        return
+    git_dir = Path(parts[1])
+    if not origin(kernel):
+        return
+    interval = ceo_waits.minutes(repo, "kernel_fetch_minutes", 60) * 60
+    try:
+        lock = claim(git_dir / "ceo-kernel-fetch")
+    except OSError:
+        return
+    if lock is None:
+        return
+    try:
+        _finish_pending_ff(kernel, git_dir)
+        ceo_rollout.projects(git_dir, repo)  # each project this copy runs gets its own trial of a new commit
+        if report and ceo_rollout.watch(kernel, git_dir, repo, failed):
+            return
+        last_wall, last_mono = _read_fetch_stamp(lock, git_dir)
+        due = _fetch_due(last_wall, last_mono, interval)
+        if due:
+            _write_fetch_stamp(lock, git_dir)
+            fetched = git("fetch", "-q", "--prune", "origin", ceo_rollout.FETCH,
+                          cwd=kernel, timeout=NET, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+            _write_fetch_stamp(lock, git_dir)
+            if fetched.returncode:
+                return
+        elif not report:
+            return
+        released, head = rev(kernel, ceo_rollout.RELEASED), rev(kernel, "HEAD")
+        if not released and head and report:  # one row, the first time: the sentence names no commit
+            ceo_rollout.say_once(repo, f"the kernel clone {kernel} was not moved: {ceo_rollout.NO_RELEASED}")
+        if not released or not head or head == released:
+            return
+        why, sym_rc = _kernel_block_reason(kernel, git_dir, head, released)
+        if why is False:
+            return
+        if why is None:
+            if not due or released in ceo_rollout.refused(git_dir):
+                return  # a refused commit is never tried again; a newer released is
+            if not (why := ceo_rollout.overwrites(kernel, released)):  # an ignored file a move would write over
+                if refusal := ceo_rollout.trial(kernel, git_dir, repo, released):
+                    ceo_rollout.refuse(git_dir, released)
+                    ceo_rollout.say_once(repo, f"the kernel clone {kernel} stays at {head[:12]}: {released[:12]} "
+                                         f"failed a step of its trial that its old code passes: {refusal}")
+                    return
+                if _fast_forward(kernel, git_dir, head, released, detached=(sym_rc != 0)):
+                    ceo_rollout.moved(git_dir, released, head)  # watched until its project's first review there
+                    return
+                head_now = rev(kernel, "HEAD")
+                if not head_now or head_now == released:
+                    return
+                why, _ = _kernel_block_reason(kernel, git_dir, head_now, released)
+                if not why:
+                    return
+        if report:
+            ceo_rollout.say_once(repo, f"the kernel clone {kernel} was not moved to {released[:12]}: {why}")
+    finally:
+        os.close(lock)
 
 def restart_kernel(repo, children, started, rejected, seen=None):
-    """At a pass's end, exec changed, compilable code only while the tick's project is idle."""
+    """At a pass's end, exec changed, compilable code even while work runs."""
     try:
         code = kernel_code()
     except OSError:
         return  # a file moving while read is checked again next pass
     current = {name: hashlib.sha256(data).digest() for name, data in code.items()}
-    changed = sorted(name for name in started.keys() | current.keys() if started.get(name) != current.get(name))
+    same_root = _STARTED_CODE is not None and _STARTED_CODE[0] == KERNEL.parent
+    entry_name, loaded = (_STARTED_CODE[2], _STARTED_CODE[3]) if same_root else (None, None)
+    changed = sorted(name for name in started.keys() | current.keys()
+                     if started.get(name) != current.get(name)
+                     and not (started.get(name) == b"" and loaded is not None and name == entry_name
+                              and name in code and _entry_matches_loaded(code[name], loaded)))
     content = frozenset(current.items())
     if seen is not None:
         previous, seen[:] = seen[:], [content]
@@ -37,8 +377,6 @@ def restart_kernel(repo, children, started, rejected, seen=None):
                   "so this tick keeps running its old code", flush=True)
             rejected.add(content)
             return
-    if not tick_idle(repo, children):
-        return
     line = f"the kernel's code changed ({', '.join(changed)}), so this tick restarts"
     print(f"ceo: {line}")
     event(repo, "restarted", "", line)
@@ -65,7 +403,8 @@ def keep(args):
         raise Refused("no tick has started here with --every, so there is no tick to keep alive")
     cmd = [sys.executable, str(KERNEL), "tick", *(f"--{flag}={saved[flag]}" for flag in TICK_FLAGS
                                                   if saved.get(flag) is not None)]
-    return keep_one(args, repo, name, cmd, repo / ".ceo" / "tick.log", env)
+    keep_one(args, repo, name, cmd, repo / ".ceo" / "tick.log", env)
+    return keep_heartbeat(args, repo, name, repo / ".ceo" / "heartbeat.log", env)
 
 def keep_one(args, repo, name, cmd, log, env):
     """Write the agent ceo.<name> that keeps cmd alive in repo, logging to log, and print the one command
@@ -100,4 +439,29 @@ def keep_one(args, repo, name, cmd, log, env):
         path.parent.mkdir(parents=True, exist_ok=True)
         write_whole(path, text)
         print(f"ceo: wrote {path}; load it with: {load}")
+    return 0
+
+def keep_heartbeat(args, repo, name, log, env):
+    """Write the 2-minute heartbeat job beside the tick's, and print its load command; --remove deletes it."""
+    if sys.platform == "darwin":
+        path, cmd = Path.home() / "Library" / "LaunchAgents" / f"ceo.{name}.heartbeat.plist", [sys.executable, str(KERNEL), "heartbeat", f"--service=ceo.{name}"]
+        files = {path: plistlib.dumps({"Label": f"ceo.{name}.heartbeat", "ProgramArguments": cmd, "StartInterval": 120,
+                                       "WorkingDirectory": str(repo), "EnvironmentVariables": env, "StandardOutPath": str(log), "StandardErrorPath": str(log)}).decode()}
+        shown, load, unload = path, f"launchctl bootstrap gui/{os.getuid()} {shlex.quote(str(path))}", f"launchctl bootout gui/{os.getuid()}/ceo.{name}.heartbeat"
+    else:
+        units, cmd = Path.home() / ".config" / "systemd" / "user", [sys.executable, str(KERNEL), "heartbeat", f"--service=ceo-{name}.service"]
+        unit, timer = units / f"ceo-{name}-heartbeat.service", units / f"ceo-{name}-heartbeat.timer"
+        spec = lambda text: str(text).replace("%", "%%")
+        word = lambda text: '"' + re.sub(r'([\\"])', r"\\\1", spec(text)) + '"'
+        files = {unit: f"[Service]\nType=oneshot\nWorkingDirectory={spec(repo)}\n" + "".join(f"Environment={word(f'{k}={v}')}\n" for k, v in env.items())
+                 + f"ExecStart={' '.join(word(p).replace('$', '$$') for p in cmd)}\nStandardOutput=append:{spec(log)}\nStandardError=append:{spec(log)}\n",
+                 timer: "[Timer]\nOnActiveSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n"}
+        shown, load = timer, f"systemctl --user daemon-reload && systemctl --user enable --now {timer.name} && loginctl enable-linger"
+        unload = f"systemctl --user stop {timer.name}; systemctl --user disable {timer.name}"
+    if args.remove:
+        for path in files: path.unlink(missing_ok=True)
+        print(f"ceo: removed {shown}; while it is loaded, stop it with: {unload}")
+    else:
+        for path, text in files.items(): path.parent.mkdir(parents=True, exist_ok=True); write_whole(path, text)
+        print(f"ceo: wrote {shown}; load it with: {load}")
     return 0

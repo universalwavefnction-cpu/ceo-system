@@ -444,7 +444,7 @@ class Readiness(TickCase):
     def test_orders_held_by_their_plan_get_no_record_and_one_never_run_loses_its_own(self):
         (self.repo / "plans").mkdir()
         (self.repo / "plans" / "held.md").write_text(
-            "# Held\n- orders/001-first.md — First.\n- orders/002-after.md after 001 — After the first.\n"
+            "# Held\nat once 1\n- orders/001-first.md — First.\n- orders/002-after.md after 001 — After the first.\n"
             "- orders/003-slot.md — Third.\n")
         for name in ("001-first", "002-after", "003-slot"):
             (self.repo / "orders" / f"{name}.md").write_text(order_text("test -f built"))
@@ -459,7 +459,8 @@ class Readiness(TickCase):
         self.assertIn("- `001-first` is eligible and not started: the login of claude-auto failed", self.status())
         (self.repo / "orders" / "001-first.cut").touch()  # cut, never run: eligible no more
         self.idle_tick()
-        self.assertEqual(self.records(), ["003-slot"])  # the slot it held is free; a cut blocks the second
+        self.assertEqual(self.records(), ["002-after", "003-slot"])  # 001-first goes; 002-after is blocked by cut, 003-slot is eligible
+        self.assertEqual(self.record("002-after")["reason"], "blocked by cut 001")
         self.assertTrue(self.record("003-slot")["reason"].startswith("the login of claude-auto failed"))
         self.assertNotIn("`001-first` is eligible", self.status())
 

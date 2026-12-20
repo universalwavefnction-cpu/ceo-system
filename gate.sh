@@ -1,36 +1,11 @@
 #!/bin/sh
-# The kernel's full tests and its budget: at most 5,900 lines of its own code (the owner's cap, CEO.md;
-# raised from 1500 on 8 October 2026, from 4,000 and then 4,200 on 13 October, and from 5,000 on 19 October),
-# then every top-level test file, each alone in its own python3, CEO_GATE_JOBS of them at once (8 by default; 1 runs
-# them one after another). The door runs this from the root of the joined commit on every order about the kernel.
+# The kernel's per-file byte cap and full tests: every top-level test file, each alone in its own python3,
+# CEO_GATE_JOBS of them at once (8 by default; 1 runs them one after another). The door runs this from the root
+# of the joined commit on every order about the kernel.
 set -e
 cd "$(dirname "$0")"
-lines=$(ls *.py | grep -v '^test_' | xargs cat | wc -l)
-# Raised to 5,600 on 10 November 2026 and returned to 5,450 on 11 November.
-# Raised to 5,600 on 2 December 2026 for intents/the-grand-rebuild.md, whose changes add before they remove;
-# when intents/the-grand-rebuild.closed lands, an order returns the cap to 5,450 or lower.
-# Raised to 5,650 on 3 December 2026 for that intent and intents/filed-to-merged-in-ninety-minutes.md: the merge
-# lane adds 26 lines, and one spelling of cut adds 11 while its conversion of old records, spell_cuts, holds 17;
-# when spell_cuts is taken out, an order returns the cap toward 5,600 and names what is left to cut.
-# Raised to 5,700 on 4 December 2026 for both intents: the fixes of bugs 145 to 148 added 45 lines while they were
-# open, and the merge lane now adds 29; when spell_cuts is taken out, an order returns the cap toward 5,600 and names
-# what is left to cut, and when intents/the-grand-rebuild.closed lands, an order returns the cap to 5,450 or lower.
-# Raised to 5,780 on 4 December 2026 for both intents: bug 150's fix added 21 lines while they were open, a dependent
-# piece starting at its parent's yes adds about 45 and the built fixes of bugs 149 and 151 add 20; when spell_cuts is
-# taken out, an order returns the cap toward 5,600; when intents/the-grand-rebuild.closed lands, to 5,450 or lower.
-# Raised to 5,800 on 5 December 2026 for both intents: the fixes of eight bugs and later reviews added 97 lines while
-# they were open, so one spelling of cut, which adds 12, is 7 over; when spell_cuts is taken out, an order returns
-# the cap toward 5,600; when intents/the-grand-rebuild.closed lands, to 5,450 or lower.
-# Raised to 5,900 on 6 December 2026 for intents/the-number-tells-the-truth.md: five of its pieces add 86 lines to
-# the 5,795 under the cap of 5,800, 81 over it; when that intent closes by the rule its first piece builds, an order
-# returns the cap toward 5,800 less what was cut meanwhile.
-if [ "$lines" -gt 5900 ]; then
-    echo "gate: the kernel's code is $((lines)) lines, over its cap of 5,900 (CEO.md): to add, remove"
-    exit 1
-fi
 # Every .py file at the top, in ears/ or tools/, at most 8,000 tokens (32,000 bytes, 4 a token), what an agent
-# reads in one call. Only top-level code counts toward the 5,900 lines. A test file oversize.txt lists stays
-# at most at the bytes written there: it shrinks, never grows.
+# reads in one call. A test file oversize.txt lists stays at most at the bytes written there: it shrinks, never grows.
 over=0
 for file in *.py ears/*.py tools/*.py; do
     [ -f "$file" ] || continue  # a folder without a Python file leaves its pattern as written

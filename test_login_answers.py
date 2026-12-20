@@ -131,7 +131,7 @@ class LoginAnswers(KeepAliveCase):
         beta = self.tmp / "beta"  # a second project of the same user
         (beta / "orders").mkdir(parents=True)
         (beta / ".gitignore").write_text(".ceo/\n")
-        (beta / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nnight = ""\ncleaner = ""\n')
+        (beta / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nnight = ""\ncleaner = ""\n')
         for step in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "a project"]):
             subprocess.run(["git", *step], cwd=beta, env=self.env, check=True, capture_output=True)
         self.repo = beta
@@ -285,6 +285,8 @@ class LoginAnswers(KeepAliveCase):
                 self.age("login.json")
 
     def test_a_worker_that_only_says_cannot_pass_records_no_answer(self):
+        with (self.repo / "ceo.toml").open("a") as config:
+            config.write('ceo = ""\n')
         self.mark("wt", "cannot")
         self.file("099-cannot", "test -f never")
         self.tick(*WORK)

@@ -68,21 +68,27 @@ class ProjectTick(TickCase):
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(second.returncode, 2, second.stderr)
         self.assertIn("another tick is running", second.stderr)
-    def test_a_projects_tick_waits_for_its_run_to_end_before_it_restarts(self):
+    def test_a_projects_tick_restarts_while_its_run_is_at_work_and_collects_it(self):
         slug = "001-slow"
         self.commit_order(f"{slug}.md")
         proc, out = self.start("--worker", self.model("wait", str(self.tmp / "pid"), str(self.release)),
                                "--reviewer", self.model("clean"))
-        self.wait_for((self.tmp / f"pid-{slug}").exists, "the project's worker started")
+        pid_file = self.tmp / f"pid-{slug}"
+        self.wait_for(pid_file.exists, "the project's worker started")
         self.change()
-        self.passes(4)
-        self.assertEqual(self.restarted(), [], "the tick restarted while its run was at work")
+        self.wait_for(self.restarted, "the tick restarted while its run was at work", timeout=120)
+        os.kill(int(pid_file.read_text()), 0)
+        self.assertFalse(self.release.exists())
         self.assertIsNone(proc.poll())
         self.release.touch()
-        self.wait_for(self.restarted, "the tick restarted once nothing of the project was at work", timeout=120)
-        self.assertEqual(self.read(slug)["state"], "done")
+        self.wait_for(lambda: (self.run_dir(slug) / "result.json").exists() and self.read(slug)["state"] == "done",
+                      "the new image recorded the finished run", timeout=120)
         self.wait_for(lambda: (self.run_dir(slug) / "review.json").exists(), "the review ended", timeout=120)
+        self.wait_for(lambda: not ceo.agents(self.repo), "no ended child stayed live", timeout=60)
         self.passes(3)
+        rows = subprocess.run(["ps", "-A", "-o", "ppid=,stat="], capture_output=True, text=True, check=True).stdout.splitlines()
+        zombies = [row for row in rows if len(parts := row.split()) == 2 and parts[0] == str(proc.pid) and parts[1].startswith("Z")]
+        self.assertEqual(zombies, [], "the new image left a zombie from the old image")
         self.assertEqual(len(self.restarted()), 1)
         self.assertIsNone(proc.poll(), out.read_text())
     def test_new_kernel_code_that_does_not_compile_never_restarts_or_stops_a_projects_tick(self):

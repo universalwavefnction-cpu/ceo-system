@@ -1,0 +1,21 @@
+/* Pins (pinning.js, pin.js): the mock's drop in rhythm's manner (design/2026-12-16-calm-column, shared.css), its tip on
+   the part's top edge; the detail's numbered list (lean.css); while pinning, a cross-hair and the part's outline only. */
+.drops { position: absolute; inset: 0; pointer-events: none; }
+.pin { position: absolute; z-index: 6; width: 22px; height: 22px; border-radius: 50% 50% 50% 3px; display: grid; place-items: center;
+  font: 700 11.5px/1 var(--font); font-variant-numeric: tabular-nums; transform: translate(0, -100%); }
+.pin.open { background: var(--ink); color: #fff; box-shadow: 0 0 0 2.5px rgba(255, 255, 255, .92), 0 8px 16px -6px rgba(16, 24, 40, .5); }
+.pin.done { background: var(--sage); color: #12301c; box-shadow: 0 0 0 2.5px rgba(255, 255, 255, .92), 0 8px 16px -6px rgba(55, 112, 74, .5); }
+.dp .pin, .pinask .pin { position: static; flex: none; transform: none; }
+.dh { margin-top: 4px; font-size: 10.5px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-3); }
+.dp { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; column-gap: 10px; font-size: 12.5px; color: var(--ink-2); }
+.dp q { color: var(--ink); font-weight: 550; quotes: "“" "”"; }
+[data-pinning] [data-pin], [data-pinning] [data-pin] * { cursor: crosshair; }
+[data-pinning] [data-pin]:hover { outline: 1.5px solid var(--ink); outline-offset: 2px; } .say > .bar { border-radius: 999px; }
+/* A disabled control gets no click, nor do its parents: while pinning it lets the click through to the part it is in. */
+[data-pinning] [data-pin] :is(.pill, button, input, select, textarea):disabled { pointer-events: none; }
+.pinask { position: absolute; z-index: 7; width: 300px; height: 40px; padding: 0 6px 0 8px; border-radius: 12px; background: #fffdfd;
+  display: flex; align-items: center; gap: 8px; box-shadow: 0 0 0 .5px rgba(32, 28, 64, .14), 0 18px 40px -18px rgba(32, 28, 64, .45); }
+.pinask input, .front .pinask input:focus-visible { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: none;
+  font: 13px var(--font); color: var(--ink); user-select: text; -webkit-user-select: text; }
+.pinask input::placeholder { color: var(--ink-3); }
+.pinask .terr { position: absolute; left: 8px; top: 46px; margin: 0; font-size: 12px; color: var(--you-ink); white-space: nowrap; }

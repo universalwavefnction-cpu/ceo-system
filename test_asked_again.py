@@ -24,8 +24,8 @@ class Asked(TickCase):
         self.row.parent.mkdir(parents=True)
     def ask(self, at):
         self.row.write_text(json.dumps({"order": "orders/001-stopped.md", "title": "001-stopped", "question": "Which way?",
-                                        "decision": "d" * 64, "choices": ceo.DECIDE_CHOICES,
-                                        "time": datetime.fromtimestamp(at, timezone.utc).isoformat()}))
+                                        "decision": "d" * 64, "choices": ceo.DECIDE_CHOICES, "kind": "taste", "shows": "mocks/a.png",
+                                        "time": datetime.fromtimestamp(at, timezone.utc).isoformat()}))  # a taste ask: it waits
         return self.row.read_bytes()
     def rung(self, at=None):
         if at is not None:

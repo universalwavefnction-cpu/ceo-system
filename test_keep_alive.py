@@ -142,7 +142,10 @@ class Keeper(KeepAliveCase):
         self.env["HOME"] = str(self.home)
         self.name = "repo-" + hashlib.sha256(os.fsencode(self.repo)).hexdigest()[:12]
         self.agent = self.home / f"Library/LaunchAgents/ceo.{self.name}.plist"
+        self.hb_agent = self.home / f"Library/LaunchAgents/ceo.{self.name}.heartbeat.plist"
         self.unit = self.home / f".config/systemd/user/ceo-{self.name}.service"
+        self.hb_unit = self.home / f".config/systemd/user/ceo-{self.name}-heartbeat.service"
+        self.hb_timer = self.home / f".config/systemd/user/ceo-{self.name}-heartbeat.timer"
 
     def files_at_home(self):
         return sorted(str(path.relative_to(self.home)) for path in self.home.rglob("*") if path.is_file())
@@ -159,21 +162,21 @@ class Keeper(KeepAliveCase):
         self.assertEqual(saved, {"worker": worker, "reviewer": reviewer, "checker": None,
                                  "every": 30.0, "timeout": 900})
         kept = self.ceo("keep")
-        agent = self.agent
-        self.assertEqual((kept.returncode, kept.stdout), (0, f"ceo: wrote {agent}; load it with: "
-                         f"launchctl bootstrap gui/{os.getuid()} {agent}\n"))
-        self.assertEqual(self.files_at_home(), [str(agent.relative_to(self.home))])
+        agent, hb = self.agent, self.hb_agent
+        uid = os.getuid()
+        self.assertEqual((kept.returncode, kept.stdout), (0, f"ceo: wrote {agent}; load it with: launchctl bootstrap gui/{uid} {agent}\n"
+                         f"ceo: wrote {hb}; load it with: launchctl bootstrap gui/{uid} {hb}\n"))
+        self.assertEqual(self.files_at_home(), sorted(str(p.relative_to(self.home)) for p in (agent, hb)))
         if shutil.which("plutil"):
-            lint = subprocess.run(["plutil", "-lint", str(agent)], capture_output=True, text=True)
-            self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
-        plist = plistlib.loads(agent.read_bytes())
-        log = str(self.repo / ".ceo" / "tick.log")
-        self.assertEqual(plist, {
-            "Label": f"ceo.{self.name}", "KeepAlive": True, "RunAtLoad": True, "ProcessType": "Interactive",
-            "ProgramArguments": [sys.executable, str(CEO), "tick", f"--worker={worker}",
-                                 f"--reviewer={reviewer}", "--every=30.0", "--timeout=900"],
-            "WorkingDirectory": str(self.repo), "StandardOutPath": log, "StandardErrorPath": log,
-            "EnvironmentVariables": {"PATH": self.env["PATH"], "CEO_HOME": self.env["CEO_HOME"]}})
+            for p in (agent, hb): self.assertEqual(subprocess.run(["plutil", "-lint", str(p)], capture_output=True, text=True).returncode, 0)
+        plist, env_vars = plistlib.loads(agent.read_bytes()), {"PATH": self.env["PATH"], "CEO_HOME": self.env["CEO_HOME"]}
+        log, hb_log = str(self.repo / ".ceo/tick.log"), str(self.repo / ".ceo/heartbeat.log")
+        self.assertEqual(plist, {"Label": f"ceo.{self.name}", "KeepAlive": True, "RunAtLoad": True, "ProcessType": "Interactive",
+            "ProgramArguments": [sys.executable, str(CEO), "tick", f"--worker={worker}", f"--reviewer={reviewer}", "--every=30.0", "--timeout=900"],
+            "WorkingDirectory": str(self.repo), "StandardOutPath": log, "StandardErrorPath": log, "EnvironmentVariables": env_vars})
+        self.assertEqual(plistlib.loads(hb.read_bytes()), {"Label": f"ceo.{self.name}.heartbeat", "StartInterval": 120,
+            "ProgramArguments": [sys.executable, str(CEO), "heartbeat", f"--service=ceo.{self.name}"],
+            "WorkingDirectory": str(self.repo), "StandardOutPath": hb_log, "StandardErrorPath": hb_log, "EnvironmentVariables": env_vars})
         # What launchd would start, started here by hand: the same tick, which saves the same flags.
         (self.repo / "STATUS.md").unlink()
         with open(log, "ab") as out:
@@ -186,8 +189,8 @@ class Keeper(KeepAliveCase):
         tick.wait(timeout=30)
         self.assertEqual(json.loads((self.repo / ".ceo" / "tick.json").read_text()), saved)
         removed = self.ceo("keep", "--remove")
-        self.assertEqual((removed.returncode, removed.stdout), (0, f"ceo: removed {agent}; while it is "
-                         f"loaded, stop it with: launchctl bootout gui/{os.getuid()}/ceo.{self.name}\n"))
+        self.assertEqual((removed.returncode, removed.stdout), (0, f"ceo: removed {agent}; while it is loaded, stop it with: launchctl bootout gui/{uid}/ceo.{self.name}\n"
+                         f"ceo: removed {hb}; while it is loaded, stop it with: launchctl bootout gui/{uid}/ceo.{self.name}.heartbeat\n"))
         self.assertEqual(self.files_at_home(), [])
 
     def test_on_linux_the_keeper_is_a_systemd_user_unit_quoted_as_systemd_reads_it(self):
@@ -197,21 +200,19 @@ class Keeper(KeepAliveCase):
                  "runpy.run_path(sys.argv[0], run_name='__main__')")
         kept = subprocess.run([sys.executable, "-c", linux, str(CEO)], cwd=self.repo, env=self.env,
                               capture_output=True, text=True, timeout=60)
-        unit = self.unit
-        self.assertEqual((kept.returncode, kept.stdout), (0, f"ceo: wrote {unit}; load it with: systemctl "
-                         f"--user daemon-reload && systemctl --user enable --now {unit.name} && "
-                         "loginctl enable-linger\n"))
-        log = self.repo / ".ceo" / "tick.log"
-        self.assertEqual(unit.read_text().splitlines(), [
-            "[Service]", f"WorkingDirectory={self.repo}",
-            f'Environment="PATH={self.env["PATH"]}"', f'Environment="CEO_HOME={self.env["CEO_HOME"]}"',
-            f'ExecStart="{sys.executable}" "{CEO}" "tick" '
-            r'''"--worker=sh -c 'echo \"50%%\" $$HOME'" "--every=60.0" "--timeout=1800"''',
-            "Restart=always", "RestartSec=10", "KillMode=process", f"StandardOutput=append:{log}",
-            f"StandardError=append:{log}", "", "[Install]", "WantedBy=default.target"])
+        unit, hb_unit, hb_timer = self.unit, self.hb_unit, self.hb_timer
+        want = lambda p: f"ceo: wrote {p}; load it with: systemctl --user daemon-reload && systemctl --user enable --now {p.name} && loginctl enable-linger\n"
+        self.assertEqual((kept.returncode, kept.stdout), (0, want(unit) + want(hb_timer)))
+        log, hb_log = self.repo / ".ceo/tick.log", self.repo / ".ceo/heartbeat.log"
+        envs = [f'Environment="PATH={self.env["PATH"]}"', f'Environment="CEO_HOME={self.env["CEO_HOME"]}"']
+        self.assertEqual(unit.read_text().splitlines(), ["[Service]", f"WorkingDirectory={self.repo}", *envs,
+            f'ExecStart="{sys.executable}" "{CEO}" "tick" ' r'''"--worker=sh -c 'echo \"50%%\" $$HOME'" "--every=60.0" "--timeout=1800"''',
+            "Restart=always", "RestartSec=10", "KillMode=process", f"StandardOutput=append:{log}", f"StandardError=append:{log}", "", "[Install]", "WantedBy=default.target"])
+        self.assertEqual(hb_unit.read_text().splitlines(), ["[Service]", "Type=oneshot", f"WorkingDirectory={self.repo}", *envs,
+            f'ExecStart="{sys.executable}" "{CEO}" "heartbeat" "--service={unit.name}"', f"StandardOutput=append:{hb_log}", f"StandardError=append:{hb_log}"])
+        self.assertEqual(hb_timer.read_text().splitlines(), ["[Timer]", "OnActiveSec=2min", "OnUnitActiveSec=2min", "", "[Install]", "WantedBy=timers.target"])
         if shutil.which("systemd-analyze"):
-            verify = subprocess.run(["systemd-analyze", "--user", "verify", str(unit)],
-                                    capture_output=True, text=True)
+            verify = subprocess.run(["systemd-analyze", "--user", "verify", str(unit), str(hb_unit), str(hb_timer)], capture_output=True, text=True)
             self.assertEqual(verify.returncode, 0, verify.stderr)
 
     def probed(self, cmd, env):
@@ -253,6 +254,8 @@ class Keeper(KeepAliveCase):
                        capture_output=True, timeout=60)
         unit = self.unit.read_text().splitlines()
         self.assertEqual([line for line in unit if line.startswith("Environment=")],
+                         [f'Environment="{name}={value}"' for name, value in carried.items()])
+        self.assertEqual([line for line in self.hb_unit.read_text().splitlines() if line.startswith("Environment=")],
                          [f'Environment="{name}={value}"' for name, value in carried.items()])
 
 
@@ -547,7 +550,7 @@ class Clean(KeepAliveCase):
             self.assertEqual(call["argv"][1:], ["-p", "--setting-sources", "project"])
             self.assertEqual(set(routing) & set(call["env"]), set(), "the owner's routing reached a model")
         # A kept variable reaches the model; another CLI gets the isolation named.
-        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\n'
+        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\n'
                                             'keep_env = "ANTHROPIC_BASE_URL"\n\n[isolation]\n'
                                             'othercli = "--only-here --and-this"\n')
         self.commit_order("087-other.md", order_text("test -f 087-other.txt"))

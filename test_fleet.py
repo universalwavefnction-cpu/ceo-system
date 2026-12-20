@@ -72,21 +72,28 @@ class Fleet(unittest.TestCase):
                         CLAUDE_CONFIG_DIR=str(self.tmp / "claude"),  # no notebook of the owner's Claude Code
                         PATH=f"{stand_ins}{os.pathsep}{os.environ.get('PATH', '')}", PYTHONDONTWRITEBYTECODE="1")
         self.written = None
+        # In-process pulls read fleet.json from os.environ's CEO_HOME, never an inherited one's (order 854's proof leaves one)
+        patched = patch.dict(os.environ, CEO_HOME=str(self.home))
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def git(self, path, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=path,
+                              env=self.env, check=True, capture_output=True, text=True).stdout.strip()
 
     def project(self, path):
         path.mkdir(parents=True)
         for args in (["init", "-q", "-b", "main"], ["commit", "-q", "--allow-empty", "-m", "base"]):
-            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=path,
-                           env=self.env, check=True, capture_output=True)
+            self.git(path, *args)
         return path
 
-    def status_file(self, name):
-        """A status file of name, as the kernel's own board command writes one."""
+    def status_file(self, name, **more):
+        """A status file of name, as the kernel's own board command writes one, with more's keys put in."""
         if self.written is None:
             self.written = json.loads(subprocess.run(
                 [sys.executable, "-B", str(ROOT / "ceo.py"), "board", "--name", "kept", "--host", "old"],
                 cwd=self.project(self.tmp / "kept"), env=self.env, check=True, capture_output=True, timeout=60).stdout)
-        return (json.dumps({**self.written, "ceo": name}, indent=2) + "\n").encode()
+        return (json.dumps({**self.written, "ceo": name, **more}, indent=2) + "\n").encode()
 
     def fake(self, name, body):
         """A python that is not one: whatever it is asked, it runs body."""
@@ -186,7 +193,9 @@ with open("child-lock", "w") as lock:
                  dict(name="blog", host="far", ssh="blog.example.com", folder="~/blog", python=sys.executable,
                       kernel=str(ROOT / "ceo.py"))]
         self.board.mkdir(parents=True)
-        (self.board / "shop.json").write_bytes(self.status_file("shop"))  # an older one, to be replaced
+        older = self.git(shop, "rev-parse", "main")  # an older one, of a commit before shop's main, to be replaced
+        self.git(shop, "commit", "-q", "--allow-empty", "-m", "next")
+        (self.board / "shop.json").write_bytes(self.status_file("shop", main=older))
         kept = {name: self.status_file(name) for name in [*failing, "gone"]}
         for name, data in kept.items():
             (self.board / f"{name}.json").write_bytes(data)
@@ -222,6 +231,64 @@ with open("child-lock", "w") as lock:
         self.assertEqual(sorted(path.name for path in copied.iterdir()), sorted(f"{name}.json" for name in names))
         for name in names:
             self.assertEqual((copied / f"{name}.json").read_bytes(), (self.board / f"{name}.json").read_bytes())
+
+    def test_a_clone_that_has_not_fetched_the_commit_the_file_holds_keeps_that_file_and_is_named(self):
+        # Bug 193: a far clone made two commits before the one the board's file holds, with no remote to fetch it from.
+        current, stale = self.project(self.tmp / "current"), self.there / "stale"
+        self.git(self.tmp, "clone", "-q", "--no-hardlinks", str(current), str(stale))
+        self.git(stale, "remote", "remove", "origin")
+        older = self.git(stale, "rev-parse", "main")
+        for message in ("one", "two"):
+            self.git(current, "commit", "-q", "--allow-empty", "-m", message)
+        newer = self.git(current, "rev-parse", "main")
+        lacks = subprocess.run(["git", "cat-file", "-e", f"{newer}^{{commit}}"], cwd=stale, env=self.env,
+                               capture_output=True)
+        self.assertNotEqual(lacks.returncode, 0, "the stale clone holds the newer commit")
+        here = dict(name="shop", host="lab", folder=str(current))
+        far = dict(name="shop", host="lab", ssh="far.example.com", folder="~/stale", python=sys.executable,
+                   kernel=str(ROOT / "ceo.py"))
+
+        def pull(entry, why=""):
+            done, lines = self.pull(dict(ceos=[entry]))
+            said = self.said(lines, "shop")
+            self.assertEqual(done.returncode, 0, lines)
+            self.assertEqual(len(said), bool(why), lines)
+            self.assertTrue(not why or said[0].startswith(f"shop: kept the last file: {why}"), lines)
+            return json.loads((self.board / "shop.json").read_bytes())["main"]
+
+        self.assertEqual(pull(here), newer)
+        published = (self.board / "shop.json").read_bytes()
+        unknown = "{} counted {}, not shown newer than the {} that file holds: git exited 128"
+        self.assertEqual(pull(far, unknown.format("far.example.com:~/stale", older[:12], newer[:12])), newer)
+        self.assertEqual((self.board / "shop.json").read_bytes(), published, "a stale clone rolled the board back")
+        ask = f"git -C ~/stale merge-base --is-ancestor {older} {newer}"
+        self.assertIn(["ssh", *OPTIONS, "far.example.com", ask], self.commands(), "not asked in the far folder")
+        self.git(stale, "fetch", "-q", str(current), "main")  # it knows the newer commit now; its main stays behind
+        behind = f"far.example.com:~/stale counted {older[:12]}, older than the {newer[:12]} that file holds"
+        self.assertEqual(pull(far, behind), newer)
+        self.git(stale, "merge", "-q", "--ff-only", "FETCH_HEAD")
+        self.git(stale, "commit", "-q", "--allow-empty", "-m", "three")
+        ahead = self.git(stale, "rev-parse", "main")
+        self.assertEqual(pull(far), ahead)  # a descendant of the commit the file holds replaces it
+        self.assertEqual(pull(here, unknown.format(f"lab:{current}", newer[:12], ahead[:12])), ahead)
+
+    def test_only_a_folder_that_knows_both_commits_and_finds_no_ancestor_lets_the_file_be_replaced(self):
+        entry, counted, last = dict(name="shop", host="lab", ssh="far", folder="~/shop"), "a" * 40, "b" * 40
+        for said, why in (("exited 1", None), ("exited 1: Warning: Permanently added 'far' to known hosts.", None),
+                          (None, "older than the bbbbbbbbbbbb that file holds"),
+                          ("exited 128: fatal: Not a valid commit name " + last, "not shown newer than the bbbbbbbbbbbb"),
+                          ("exited 10", "not shown newer"), ("exited 255: ssh: connect to host far", "not shown newer"),
+                          ("timed out after 30 s", "not shown newer"), ("ended by signal 9", "not shown newer")):
+            with self.subTest(said=said), patch.object(fleet, "attempt", return_value=(b"", said)) as attempt:
+                found = fleet.behind(entry, counted, last, 30)
+                self.assertEqual(found, why) if why is None else self.assertIn(why, found)
+                self.assertTrue(why is None or found.startswith("far:~/shop counted aaaaaaaaaaaa, "), found)
+                self.assertTrue(why is None or said is None or found.endswith(f"that file holds: git {said}"), found)
+                attempt.assert_called_once()
+        for one, other in ((counted, counted), (counted, None), (None, last), ("main", last), (counted, "b" * 12)):
+            with patch.object(fleet, "attempt") as attempt:
+                self.assertIsNone(fleet.behind(entry, one, other, 30))
+                attempt.assert_not_called()
 
     def test_a_ceo_file_that_is_no_status_file_is_said_kept_and_never_copied(self):
         shop = self.project(self.tmp / "shop")

@@ -1,12 +1,16 @@
 """The door retried after a failure, and a review that was lost."""
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import ceo
+import ceo_decisions
 import ceo_door
 from ceo import held
 from test_ceo import order_text
@@ -24,6 +28,20 @@ class CheckClock(unittest.TestCase):
                 (repo / "ceo.toml").write_text(f"door_timeout = {bad}\n")
                 with self.subTest(bad), self.assertRaisesRegex(ceo.Refused, "door_timeout"):
                     ceo_door.check_clock(repo, 10800)
+
+    def test_the_deciders_brief_names_the_next_checks_clock(self):
+        stall = {"slug": "617-clock", "state": "ready"}
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(ceo_decisions, "owner", lambda: b""):
+            repo = Path(folder)
+            for config, phase, clock in (("", 600, 600), ("door_timeout = 9000\n", 3600, 3600),
+                                         ("door_timeout = 900\n", 3600, 900), ("door_timeout = 0\n", 3600, None)):
+                (repo / "ceo.toml").write_text(config)
+                with self.subTest(config=config, phase=phase):
+                    data = json.loads(ceo_decisions.brief(repo, {}, stall, phase=phase).decode().split("Quoted records:\n", 1)[1])
+                    if clock is None:
+                        self.assertRegex(data["door_clock"], "door_timeout")  # a broken setting is shown, not raised
+                    else:
+                        self.assertEqual(data["door_clock"], clock)
 
     def test_a_record_from_before_the_limit_was_named_still_reads(self):
         old = {"what": "./gate.sh", "exit": None, "joined": "abc"}
@@ -88,7 +106,8 @@ class DoorRetry(DoorCase):
         result = self.read(slug)
         self.assertNotIn("attention", result)
         first, = result["door_failures"]
-        self.assertEqual(set(first), {"what", "exit", "joined", "time"})
+        self.assertEqual(set(first), {"what", "exit", "joined", "time", "cause", "evidence"})
+        self.assertEqual((first["cause"], first["evidence"]), ("done-when", {"output": []}))  # `exit 1` is no failed command
         self.assertEqual((first["what"], first["exit"], first["joined"]), ("its done-when block", 1, head))
         self.assertIsNotNone(ceo.datetime.fromisoformat(first["time"]).tzinfo)
         self.assertEqual(self.lines(self.tested), [head])
@@ -97,7 +116,7 @@ class DoorRetry(DoorCase):
         self.assertNotIn("joins", result)
         self.assertNotIn("merge_commit", result)
         self.assertFalse(self.marks.exists(), "the gate ran after the failed done-when")
-        why = f"its done-when block exited 1 on the joined commit {head}"
+        why = f"its done-when block exited 1 on the joined commit {head}: done-when: no failing line named; its last output: (none)"
         retry, = self.told(slug, "retry")
         self.assertIn(f"a retry of a failed merge: {why}", retry)
         self.assertIn(f"again later: {why}", (self.repo / ".ceo" / "tick.log").read_text())
@@ -155,7 +174,7 @@ class DoorRetry(DoorCase):
         first, second = result["door_failures"]
         self.assertEqual([(one["what"], one["exit"], one["joined"]) for one in (first, second)],
                          [("./gate.sh", 7, head)] * 2)
-        why = f"./gate.sh exited 7 on the joined commit {head}"
+        why = f"./gate.sh exited 7 on the joined commit {head}: gate-test: (no output)"
         self.assertNotIn("attention", result)
         self.assertEqual(self.read(slug, "review.json")["door"].splitlines()[0], f"{why}; on its retry, {why}.")
         self.assertEqual((self.lines(self.tested), self.lines(self.marks)), ([head, head], [head, head]))
@@ -246,6 +265,41 @@ class DoorRetry(DoorCase):
         self.assertEqual([pr["state"] for pr in self.server()], ["MERGED", "MERGED"])
         self.assertEqual((len(self.told(slug, "retry")), self.told(slug, "blocked")), (1, []))
 
+    def test_a_pending_ceo_merge_retries_while_unrelated_work_runs(self):
+        slug, once = "078-ceo-retry", self.tmp / "failed-once"
+        result = self.reviewed(slug, done_when=self.block(
+            slug, f'if test ! -e "{once}"; then touch "{once}"; exit 1; fi'))
+        head = result["head"]
+        self.commit_order("079-busy.md")
+        busy = self.ceo_bg("run", "orders/079-busy.md", "--worker",
+                           self.model("wait", str(self.tmp / "started"), str(self.release)))
+        try:
+            self.wait_for(lambda: (self.tmp / "started-079-busy").exists(), "the other order's worker started")
+            self.first_failure(slug)
+            self.assertNotIn("started the door", self.tick(*self.work), "retry started before CEO merge")
+            # A tried or mismatched merge decision never lifts the busy-host hold.
+            with mock.patch.dict(os.environ, self.env):
+                for bad in ({"decision": "old", "head": head, "time": ceo.now(), "tried": ceo.now()},
+                            {"decision": "wrong", "head": "0" * 40, "time": ceo.now()}):
+                    ceo.note(self.repo, slug, ceo_merge=bad)
+                    self.assertEqual(ceo_door.door_runs(self.repo, (("review", "079-busy"),)), [])
+                ceo.note(self.repo, slug, ceo_merge={"decision": "d1", "head": head, "time": ceo.now()})
+                self.assertEqual([name for name, _ in ceo_door.door_runs(self.repo, (("review", "079-busy"),))], [slug])
+            self.until(lambda: self.settled(slug) or "attention" in self.read(slug), "the CEO merge retried beside the worker")
+            self.assertIsNone(busy.poll(), "the other worker ended before its release")
+            self.assertTrue(self.settled(slug), self.read(slug))
+            self.assertEqual(len(self.lines(self.tested)), 2)
+            self.assertEqual(len(self.read(slug)["door_failures"]), 1)
+            self.assertNotIn("attention", self.read(slug))
+            self.assertEqual(self.server()[0]["state"], "MERGED")
+        finally:
+            self.release.touch()
+            out, err = busy.communicate(timeout=120)
+        self.assertEqual(busy.returncode, 0, out + err)
+        self.settle(slug, "079-busy")
+        self.assertEqual([pr["state"] for pr in self.server()], ["MERGED", "MERGED"])
+        self.assertEqual((len(self.told(slug, "retry")), self.told(slug, "blocked")), (1, []))
+
 
 class LostReview(DoorCase):
     """Order 4's judged limit: GitHub refuses the kernel's review for a moment (a 502)."""
@@ -301,3 +355,70 @@ class LostReview(DoorCase):
         self.assertTrue(pr["reviews"][0].startswith("The CEO kernel's review: survives."))
         self.assertEqual(self.read("096-later", "review.json")["posted"], "comment")
         self.assertEqual(path.stat().st_mtime_ns, age, "the review lost its place in the door's queue")
+
+    def _door_stopped_after_post_ack(self):
+        launch = (
+            "import os, signal\n"
+            "from unittest.mock import patch\n"
+            "import ceo_door\n"
+            "from ceo import main\n"
+            "real_post = ceo_door.post\n"
+            "def stop_after_ack(repo, result, review, **kwargs):\n"
+            "    refusal = real_post(repo, result, review, **kwargs)\n"
+            "    if review.get('posted') is not None:\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    return refusal\n"
+            "with patch.object(ceo_door, 'post', stop_after_ack):\n"
+            "    raise SystemExit(main())\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-B", "-c", launch, "door"], cwd=self.repo,
+            env={**self.env, "PYTHONPATH": str(Path.cwd())}, capture_output=True, text=True, timeout=60,
+        )
+
+    def test_sigterm_between_door_post_ack_and_saving_review_posts_only_once(self):
+        slug, down = "097-door-ack-stop", self.tmp / "github-down"
+        self.github_down_while(down)
+        down.touch()
+        self.reviewed(slug)
+        path = self.run_dir(slug) / "review.json"
+        age = path.stat().st_mtime_ns
+        self.assertIsNone(self.read(slug, "review.json")["posted"])
+        self.assertEqual(self.server()[0]["reviews"], [])
+        down.unlink()
+        stopped = self._door_stopped_after_post_ack()
+        self.assertEqual(stopped.returncode, 2, stopped.stdout + stopped.stderr)
+        self.assertIn("SIGTERM", stopped.stderr)
+        self.assertIsNone(self.read(slug, "review.json")["posted"])
+        self.assertEqual(len(self.server()[0]["reviews"]), 1, self.server())
+        retried = self.door()
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertTrue(self.settled(slug), self.read(slug))
+        self.assertEqual(len(self.server()[0]["reviews"]), 1, self.server())
+        self.assertEqual(self.read(slug, "review.json")["posted"], "comment")
+        self.assertEqual(path.stat().st_mtime_ns, age)
+
+    def test_sigterm_after_door_post_ack_on_ceo_merged_failing_review_posts_only_once(self):
+        slug, down = "098-ceo-merge-ack-stop", self.tmp / "github-down-ceo"
+        self.github_down_while(down)
+        down.touch()
+        self.commit_order(f"{slug}.md", order_text(f"test -f {slug}.txt"))
+        self.assertEqual(self.ceo("run", f"orders/{slug}.md", "--worker", self.model("own")).returncode, 0)
+        rev = self.ceo("review", f"orders/{slug}.md", "--reviewer", self.model("doubt"))
+        self.assertEqual(rev.returncode, 1, rev.stdout + rev.stderr)
+        self.assertEqual(self.read(slug, "review.json")["verdict"], "fails")
+        self.assertIsNone(self.read(slug, "review.json")["posted"])
+        self.assertEqual(self.server()[0]["reviews"], [])
+        ceo.note(self.repo, slug, ceo_merge={"decision": "d-ack", "head": self.read(slug)["head"], "time": ceo.now()})
+        down.unlink()
+        stopped = self._door_stopped_after_post_ack()
+        self.assertEqual(stopped.returncode, 2, stopped.stdout + stopped.stderr)
+        self.assertIn("SIGTERM", stopped.stderr)
+        self.assertEqual(len(self.server()[0]["reviews"]), 1, self.server())
+        retried = self.door()
+        self.assertEqual(retried.returncode, 0, retried.stdout + retried.stderr)
+        self.assertTrue(self.settled(slug), self.read(slug))
+        posts = self.server()[0]["reviews"]
+        self.assertEqual(len(posts), 1, posts)
+        self.assertTrue(posts[0].startswith("The CEO kernel's review: fails."), posts[0])
+        self.assertEqual(self.read(slug, "review.json")["posted"], "comment")

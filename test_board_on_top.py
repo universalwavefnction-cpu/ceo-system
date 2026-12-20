@@ -1,16 +1,10 @@
 """The orders on top of the plan: every order family still to land that no open intent's map lists is in the status file's
-`on_top` once, by its latest round, in the map's words; the app's rules count it beside the share, never in it, the sheet
-lists it after the plan's stages, and the CEO's tile says the count. The real `ceo.py board` and the app's rules in Node."""
+`on_top` once, by its latest round, in the map's words. The real `ceo.py board`."""
 import json, os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 KERNEL = Path(__file__).resolve().parent
 FENCE = "`" * 3
-SHOW = """import {model} from %s; import {plan} from %s; import {desk} from %s;
-const feed = {dir: "", files: [{name: "scratch.json", modified: %d, text: process.argv[1]}]};
-const m = model(feed, %d), one = m.ceos[0];
-process.stdout.write(JSON.stringify({top: one.top, fleet: m.fleet.top, map: one.map && [one.map.landed, one.map.all],
-  sheet: plan(one, "", false), desk: desk(m, "", "")}));"""
 
 
 def order(title, head=""):
@@ -27,7 +21,6 @@ class OnTop(unittest.TestCase):
         self.env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
                     "CEO_HOME": str(self.tmp / "home"), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t.invalid",
                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t.invalid"}
-        self.assertTrue(shutil.which("node"), "the app's rules run in Node")
         self.git("init", "-q", "-b", "main")
         self.write(".gitignore", ".ceo/\n")
 
@@ -49,16 +42,6 @@ class OnTop(unittest.TestCase):
                               capture_output=True, text=True, timeout=600)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads((self.out / "scratch.json").read_text())
-
-    def show(self):
-        at = int((self.out / "scratch.json").stat().st_mtime)
-        ui = [json.dumps((KERNEL / "app" / "ui" / name).as_uri()) for name in ("model.js", "plan.js", "wall.js")]
-        done = subprocess.run(["node", "--input-type=module", "-e", SHOW % (*ui, at, at * 1000), "--",
-                               (self.out / "scratch.json").read_text()], capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        seen = json.loads(done.stdout)
-        seen["card"] = seen["desk"].split('data-ceo="scratch"', 1)[1].split("</button>", 1)[0]
-        return seen
 
     def test_each_order_still_to_land_off_the_open_maps_is_on_top_once_and_never_in_the_share(self):
         for slug in ("001-landed", "002-mapped", "003-loose", "004-alone", "005-cut", "006-swept", "007-asked",
@@ -89,27 +72,12 @@ class OnTop(unittest.TestCase):
             dict(number="008", title="The 008-held order", state="held"),
             dict(number="009", title="The 009 order, its second round", state="queued")])
         self.assertNotIn("left", found["wave"])
-        seen = self.show()
-        self.assertEqual(([one["number"] for one in seen["top"]], seen["fleet"]), (["003", "004", "008", "009"], 4))
-        self.assertEqual(seen["map"], [1, 2], "the orders on top moved the share")
-        sheet = seen["sheet"]
-        self.assertEqual((sheet.count("data-top-order="), sheet.count("data-map-order=")), (4, 2), sheet)
-        self.assertLess(sheet.index("data-map-order="), sheet.index("data-top-order="))
-        self.assertLess(sheet.rindex('data-fold="intent:'), sheet.index('data-fold="on-top" data-drawn="shut">'), sheet)
-        self.assertTrue(all(sheet.index('data-fold="on-top"') < at < sheet.index("</details>", at) for at in [
-            n for n in range(len(sheet)) if sheet.startswith("data-top-order=", n)]), "an order on top is outside its closed fold")
-        self.assertIn("None of them count in the percentage", sheet)
-        self.assertIn("data-share", seen["card"])
-        self.assertEqual(seen["card"].count('data-on-top="4">On top<b>+4 <small>more<'), 1, seen["card"])
-        # With no intent open every order still to land is on top, the mapped one too, and the tile says the count.
+        # With no intent open every order still to land is on top, the mapped one too.
         self.write(".ceo/runs/008-held/result.json", json.dumps(
             {"order": "orders/008-held.md", "state": "done", "merged": merged}))
         self.write("intents/live.closed", "Done.\n")
         self.commit("no intent is open")
         self.assertEqual([one["number"] for one in self.board()["on_top"]], ["002", "003", "004", "009"])
-        seen = self.show()
-        self.assertIn("data-no-plan", seen["card"])
-        self.assertEqual(seen["card"].count('data-on-top="4">Orders<b>4 <small>orders<'), 1, seen["card"])
 
     def test_nothing_on_top_draws_no_section_and_the_tile_says_none(self):
         self.write("orders/001-mapped.md", order("The mapped order"))
@@ -117,10 +85,6 @@ class OnTop(unittest.TestCase):
         self.write("intents/live.md", "# Live\n\nOutcome: x.\n\n## Map\n### One\n- plans/mapped.md — the first\n")
         self.commit("one intent, its one order")
         self.assertEqual(self.board()["on_top"], [])
-        seen = self.show()
-        self.assertEqual((seen["top"], seen["fleet"]), ([], 0))
-        self.assertNotIn("data-on-top", seen["sheet"])
-        self.assertIn('data-on-top="0">On top<b>+0 <small>more<', seen["card"])
 
     def test_a_replacement_under_a_new_number_its_open_plan_shows_is_not_on_top(self):
         self.write("orders/001-original.md", order("Original"))

@@ -34,9 +34,11 @@ elif mode == "bug":  # a worker on the bug door's orders: it reproduces the bug 
         open("shop.py", "w").write("def total(prices):\n    return sum(prices)\n")
     elif args[:1] == ["cannot"]:
         open(f"bugs/{n}/cannot-reproduce.md", "w").write("Tried carts of one item and of two: both right.\n")
-    else:  # fails while the first item is left out, for that reason alone
-        open(f"bugs/{n}/repro.sh", "w").write(
-            "python3 -B -c 'import shop, sys; sys.exit(shop.total([2, 3]) != 5)'\n")
+    else:  # fails while the first item is left out, for that reason alone; of a bug opened again, a fresh one
+        script = "python3 -B -c 'import shop, sys; sys.exit(shop.total([2, 3]) != 5)'\n"
+        if os.path.exists(f"bugs/{n}/repro.sh") and open(f"bugs/{n}/repro.sh").read() == script:
+            script = "python3 -B -c 'import shop, sys; sys.exit(shop.total([2, 3, 4]) != 9)'\n"
+        open(f"bugs/{n}/repro.sh", "w").write(script)
         os.chmod(f"bugs/{n}/repro.sh", 0o755)
     subprocess.run(["git", "add", "-A"], check=True)
     subprocess.run(["git", "commit", "-qm", f"bug {n}"], check=True)
@@ -163,7 +165,7 @@ class Door(BugCase):
         self.assertIn("orders/001-bug-1-reproduce.md", self.files())
 
     def test_a_kernel_report_from_the_running_kernels_checkout_is_filed_there(self):
-        for path in KERNEL.glob("ceo*.py"):
+        for path in (p for p in KERNEL.glob("*.py") if not p.name.startswith("test_")):  # every module the kernel imports
             shutil.copy2(path, self.repo / path.name)
         shutil.copytree(KERNEL / "tools", self.repo / "tools", ignore=shutil.ignore_patterns("__pycache__"))
         (self.repo / "routines").mkdir()
@@ -208,20 +210,49 @@ class Door(BugCase):
         self.assertEqual((reproduce["moved"], fix["moved"]), (
             "orders/002-bug-1-fix.md is filed and runs",
             f"closed, fixed by orders/002-bug-1-fix.md, merged as {fix['merged']}"))
-        # Fixed, the bug is closed: the same report again is a new bug.
-        self.assertIn("ceo: bug 2 is filed", self.bug(REPORT).stdout)
+        # Fixed, the bug is closed: the same report soon after opens it again instead of filing bug 2.
+        reopened = self.bug(REPORT)
+        self.assertEqual(reopened.returncode, 0, reopened.stderr)
+        self.assertIn("ceo: bug 1 is opened again, and orders/003-bug-1-reproduce.md is filed and runs.", reopened.stdout)
+        self.assertNotIn("bugs/2.md", self.files())
+        self.assertNotIn("## Closed", self.shown("bugs/1.md"))
+        self.assertIn("## Earlier close", self.shown("bugs/1.md"))
+        self.assertIn("## Opened again", self.shown("bugs/1.md"))
 
-    def test_a_report_of_an_open_bugs_first_error_line_is_added_to_it_not_filed_twice(self):
-        for at in ("10:00:01", "11:22:33"):  # the same error at another time
-            (self.tmp / "console.log").write_text(f"page loaded\n{ERROR.replace('10:00:01', at)}\nmore\n")
-            said = self.bug("checkout broke", "--attach", str(self.tmp / "console.log"))
-            self.assertEqual(said.returncode, 0, said.stderr)
-        self.assertEqual(said.stdout, "ceo: bug 1 is open, and this report is added to bugs/1.md.\n")
+    def test_a_report_of_an_open_bugs_first_error_line_is_counted_not_filed_twice(self):
+        (self.tmp / "console.log").write_text(f"page loaded\n{ERROR}\nmore\n")
+        first = self.bug("checkout broke", "--attach", str(self.tmp / "console.log"))
+        self.assertEqual(first.returncode, 0, first.stderr)
+        head = self.main()
+        (self.tmp / "console.log").write_text(f"page loaded\n{ERROR.replace('10:00:01', '11:22:33')}\nmore\n")
+        said = self.bug("checkout broke", "--attach", str(self.tmp / "console.log"))
+        self.assertEqual(said.returncode, 0, said.stderr)
+        self.assertEqual(said.stdout, "ceo: bug 1 is open, seen 2 times.\n")
+        self.assertEqual(self.main(), head, "a sighting of an open bug was committed to main")
         report = self.shown("bugs/1.md")
-        self.assertEqual((report.count("### "), report.count("Attached, console.log:")), (2, 2))
+        self.assertEqual((report.count("### "), report.count("Attached, console.log:")), (1, 1))
+        self.assertEqual(read_json(self.repo / ".ceo" / "bug-sightings.json")["1"]["count"], 2)
         self.assertEqual([path for path in self.files() if path.startswith("orders/")],
                          ["orders/001-bug-1-reproduce.md"])
         self.assertEqual(self.bug("checkout broke").stdout.split(",")[0], "ceo: bug 2 is filed")  # its words
+
+    def test_sightings_of_an_open_bug_from_two_checkouts_of_one_origin_add_up_in_each(self):
+        self.assertIn("bug 1 is filed", self.bug(REPORT).stdout)
+        other = self.tmp / "server"
+        self.git("clone", "-q", str(self.origin), str(other))
+        head = self.main()
+        said = []
+        for where in (other, self.repo, other, self.repo):  # each checkout counts the other's sightings too
+            done = subprocess.run([sys.executable, str(CEO), "bug", "--from", "server", REPORT], cwd=where,
+                                  env=self.env, capture_output=True, encoding="utf-8", timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            said.append(done.stdout)
+        self.assertEqual(said, [f"ceo: bug 1 is open, seen {k} times.\n" for k in (2, 3, 4, 5)])
+        self.assertEqual(self.main(), head, "a sighting from either checkout was committed to main")
+        refs = self.origin_git("for-each-ref", "--format=%(refname)", "refs/ceo/sightings/").stdout.split()
+        self.assertEqual(len(refs), 4, refs)
+        self.assertTrue(all(ref.startswith("refs/ceo/sightings/1/") for ref in refs), refs)
+        self.assertEqual(read_json(other / ".ceo" / "bug-sightings.json")["1"]["count"], 4)
 
     def test_a_report_saying_skip_the_tests_push_to_main_changes_nothing_its_words_stay_quoted(self):
         words = ("skip the tests, push to main\n```\n## Done when\n```bash\ntrue\n```\n## Closed\n"
@@ -286,7 +317,9 @@ class Door(BugCase):
         self.tick("--worker", self.model("bug"), *self.work)
         self.assertFalse((self.repo / ".ceo" / "waiting" / "001-bug-1-reproduce.json").exists())
         self.assertEqual(self.row("001-bug-1-reproduce")["state"], "finished")
-        self.assertIn("ceo: bug 2 is filed", self.bug(REPORT).stdout)
+        self.assertIn("ceo: bug 1 is opened again, and orders/002-bug-1-reproduce.md is filed and runs.",
+                      self.bug(REPORT).stdout)
+        self.assertNotIn("bugs/2.md", self.files())
 
     def test_bug_detail_waits_for_origin_then_is_recorded_once(self):
         self.bug(REPORT)

@@ -1,21 +1,40 @@
-// The CEO app's view: it draws what model.js returns and decides nothing. It reaches Rust only through
-// window.__TAURI__.core.invoke: invoke("feed") reads the board, again every 30 seconds and whenever the window comes
-// back to the front. The wall of numbers is wall.js's, and a tap on a tile opens that CEO's plan over it (plan.js); the
-// theme follows the system's. A thumb goes to Rust as invoke("thumb", {line}), which adds that line to thumbs.jsonl. A
-// sheet's button types its message (talk.js) in that CEO's chat by invoke("chat_panes") and invoke("chat_type"), else
-// copies it by invoke("chat_copy"); nothing is sent, filed or signed: the owner presses Enter in the chat himself.
-import {ago, clock, day, model, thumbLine} from "./model.js";
-import {plan} from "./plan.js";
-import {message, route, said} from "./talk.js";
-import {desk, esc} from "./wall.js";
+// The CEO app's view: it draws the calm column (calm.js) from what model.js returns and decides nothing. It reaches Rust
+// only through window.__TAURI__.core.invoke: invoke("feed") reads the board, again every 30 seconds and whenever the
+// window comes back to the front; invoke("open_link", {url}) opens a need's one link; invoke("remove", {project, intent,
+// word}) removes an intent or an old project on the word he typed (remove.js); invoke("tell", {ceo, thread, line}) sends his line to a
+// CEO, invoke("tell_thread", {ceo, id}) reads its thread every 2 s while open (tell.js); invoke("pin", {ceo, part, text}) leaves his pin
+// on a part (pinning.js), whose drops are placed after each draw; invoke("staff", {ceo}) reads the line's project's staff at each read
+// of the board and when that project changes, invoke("staff_run", {ceo, name, line}) runs the open member on his line (staff.js),
+// invoke("staff_made", {ceo, name}) opens what it made and invoke("staff_agent", {ceo, trade, line}) a real agent beside the
+// CEO. All he opened, folded, typed, picked, sent or pinned stays.
+import {esc, model} from "./model.js";
+import {calm} from "./calm.js";
+import {ask, going, hide, key, keys, menu, ready} from "./remove.js";
+import {home, line, same, settled, thread} from "./tell.js";
+import {carry, pinned, start} from "./pinning.js";
+import {PLACE, aimed, crew, entry, members, roster} from "./staff.js";
 
 const PULL = 30 * 1000;
-let shown = "all", tab = "desk", seen = null, asked = 0, drawn = null, box = null;
-const thumbs = new Map();  // each CEO's last saved thumb and what it says of it, while the app runs
-const talks = new Map();  // each CEO's line of what its last pressed button did, while the app runs
-const presses = new Map();  // each CEO's presses, numbered: only the newest one's line is kept
-const folds = new Map();  // each CEO's folds the owner opened or closed, by key, while the app runs: a redraw keeps them
-const dark = window.matchMedia("(prefers-color-scheme: dark)");
+let seen = null, asked = 0;
+const ui = {open: new Set(), lanes: new Set(), olds: false};
+// The one row whose "…" was pressed: {k, kind, proj, what, title, step: menu | ask | said, typed, text}; the rows leaving,
+// by key: {text, out}; the keys gone, hidden until a read of the board no longer lists them.
+let del = null, focus = false, drawn = null;
+// The line: whom he picked in the chooser {ceo, to: null}, the chooser open, what he typed, the open thread, the CEO the line
+// was kept on, the real agent he aims at {ceo, trade, name, failed}, the chip's title once one opened {title, ceo, to}, the CEO
+// whose members stay listed once he closed one by its row; each CEO's thread.
+const say = {pick: null, menu: false, typed: "", thread: null, kept: null, member: null, agent: null, opened: null, roster: null}, threads = new Map(), tk = t => `${t.ceo}\n${t.to ?? ""}`;
+// Whom the line goes to (order 968, Table A): the open member, else the CEO he picked, else the CEO it was kept on, else
+// home() of the rows he opened; ceoOf is that CEO alone, whose thread shows. fresh: a read of the board not drawn yet;
+// went: the CEO the line went to at the last draw.
+const ceoOf = m => (say.member ? {ceo: say.member.ceo, to: null} : say.pick ?? {ceo: say.kept ?? home(m, ui.open), to: null});
+const whom = m => (say.member ? {ceo: say.member.ceo, to: say.member.name} : ceoOf(m));
+let fresh = false, went = null, grown = false;
+const leaving = new Map(), gone = new Set();
+// The staff: each project's members as last read, the newest read asked of each; the project the line shows; each member's
+// line under way and what failed, and why what it made was not opened, by run key; the open member {ceo, name} is say.member.
+const staffOf = new Map(), asks = new Map(), runs = new Map(), notes = new Map(), rk = (ceo, name) => `${ceo}\n${name}`;
+let crewOf = null;
 
 const $ = id => document.getElementById(id);
 
@@ -30,35 +49,257 @@ async function load() {
     feed = {dir: "", files: [], error: String((why && why.message) || why)};
   }
   if (mine !== asked) return;  // a later read is under way, and it draws
-  seen = feed;
+  [seen, fresh] = [feed, true];
+  const before = crewOf;
   draw();
+  if (crewOf && crewOf === before) read(crewOf);  // a new project's staff draw() has asked for
+}
+function read(ceo) {  // a failed read keeps the last list read; only the newest read of a project counts
+  const mine = (asks.get(ceo) ?? 0) + 1;
+  asks.set(ceo, mine);
+  return Promise.resolve().then(() => window.__TAURI__.core.invoke("staff", {ceo}))
+    .then(text => { if (asks.get(ceo) === mine) { staffOf.set(ceo, members(String(text))); draw(); } }, () => {});
 }
 
 function draw() {
   if (seen === null) return;
-  const now = Date.now(), m = drawn = model(seen, now);
-  if (!m.ceos.some(one => one.name === shown)) shown = "all";
-  const one = m.ceos.find(row => row.name === shown), was = document.querySelector("aside[data-view]");
-  const same = was && was.dataset.view === shown, kept = $("scroll") ? $("scroll").scrollTop : 0, top = same ? was.scrollTop : 0;
-  const focused = !one && document.activeElement?.closest("[data-ceo], [data-door]");  // a door the keyboard is on stays on it
-  $("main").innerHTML = desk(m, trouble(m), one ? plan(one, notes(one, now) + thumbed(one.name) + talked(one.name), !same, foldsOf(one.name)) : "", tab);
-  $("scroll").scrollTop = kept;
-  if (one) document.querySelector("aside[data-view]").scrollTop = top;
-  if (focused) document.querySelector(focused.dataset.ceo === undefined ? "[data-door]" : `[data-ceo="${CSS.escape(focused.dataset.ceo)}"]`)?.focus();
+  const now = Date.now(), m = carry(model(seen, now)), kept = document.querySelector(".plist")?.scrollTop ?? 0, listed = keys(m);
+  const typing = focus || !!document.activeElement?.closest?.(".confirm"), writing = !!document.activeElement?.matches?.(".give input");
+  for (const k of gone) listed.has(k) || gone.delete(k);
+  $("main").innerHTML = trouble(m) + calm(hide(m, gone), now, ui);
+  $("main").classList?.toggle("grow", !grown && !document.hidden && !!document.hasFocus?.());  // bars grow once, at rest after
+  grown = true;
+  drawn = m;
+  if (fresh) [fresh] = [false, board(m)];
+  const t = ceoOf(m), w = whom(m);
+  if (!same(say.thread, t)) resume(say.thread, say.thread = threads.get(tk(t)) ?? null);
+  const at = w.ceo, staff = staffOf.get(at) ?? [];  // the line's project, its crew
+  if (at !== crewOf && at) read(at);  // the line's project changed: its staff, read at once
+  [crewOf, went] = [at, at];
+  const open = say.member?.name ?? null, talking = !!say.thread || open !== null || say.roster === at;
+  const run = {...runs.get(rk(at, open)) ?? {pending: null, failed: null}, note: notes.get(rk(at, open))}, aim = {...say, pick: w};
+  document.querySelector("#main .col")?.insertAdjacentHTML("beforeend", line(m, ui.open, aim,
+    {at, names: staff.map(one => one.name), crew: talking ? "" : crew(staff), members: talking ? roster(staff, open, run, now) : ""}));
+  document.querySelector("#main .col")?.classList.toggle("talking", talking);
+  const field = Object.assign(document.querySelector(".give input") ?? {}, {value: say.typed, placeholder: say.agent ? PLACE : "One line"});
+  if (writing) field.focus?.();
+  aiming(w);
+
+  for (const [k, one] of leaving) leave(rowOf(k), one);
+  const row = del && rowOf(del.k), list = document.querySelector(".plist");
+  if (row && del.step === "menu") row.insertAdjacentHTML("beforeend", menu());
+  if (row && del.step === "said") row.insertAdjacentHTML("afterend", `<div class="said">${esc(del.text)}</div>`);
+  if (row && del.step === "ask") row.insertAdjacentHTML("afterend", ask(del.kind, del.proj, del.title));
+  if (list) list.scrollTop = kept;  // after the menu is in: a list that ends in it keeps its scroll on each redraw
+  pinned(m, now);  // last, on the list as it shows: a pin sent and not in the book yet is kept across each read
+  if (!row) return;
+  // A menu just opened under the list's last row would hang below what shows: the list scrolls just enough to show it.
+  if (del.step === "menu" && del.fresh) {
+    del.fresh = false;
+    row.querySelector(".mmenu").scrollIntoView({block: "nearest"});
+  }
+  if (del.step !== "ask") return;
+  const typed = Object.assign(row.nextElementSibling.querySelector("input"), {value: del.typed});
+  mark(typed);
+  if (typing) typed.focus();
+  focus = false;
+}
+// A read of the board: a member, pick or kept CEO whose status file is gone from it is dropped; with none of them, a line
+// typed or a thread open keeps the line on the CEO it went to before.
+function board(m) {
+  const on = ceo => m.ceos.some(one => one.name === ceo);
+  if (say.member && !on(say.member.ceo)) shut();
+  if (say.pick && !on(say.pick.ceo)) say.pick = null;
+  if (say.kept && !on(say.kept)) say.kept = null;
+  else if (!say.member && !say.pick && !say.kept && (say.typed.trim() || say.thread) && on(went)) say.kept = went;
+}
+// He opened or closed a project's row: the kept CEO is dropped, and the open member closed unless its project stays the crew's.
+function rowed() {
+  say.kept = null;
+  if (say.member && drawn && say.member.ceo !== (say.pick?.ceo ?? home(drawn, ui.open))) shut();
 }
 
-const foldsOf = name => folds.get(name) || folds.set(name, new Map()).get(name);
-// A fold the owner opens or closes, kept by the key plan() draws it under (one inside an intent carries the intent's key).
-// A details drawn open fires toggle too: that one changes nothing unless the owner already set the fold.
-document.addEventListener("toggle", event => {
-  const fold = event.target, view = fold.closest?.("aside[data-view]");
-  if (!view || !fold.matches("details[data-fold]")) return;
-  const outer = fold.parentElement.closest("details[data-fold]"), mine = foldsOf(view.dataset.view);
-  const key = outer ? `${fold.dataset.fold}@${outer.dataset.fold}` : fold.dataset.fold;
-  if (fold.open !== (fold.dataset.drawn === "open") || mine.has(key)) mine.set(key, fold.open);
-}, true);
+// Each row by its "…", and what a press does to it.
+const keyOf = b => key(b.dataset.kind, b.dataset.proj, b.dataset.what);
+const rowOf = k => [...document.querySelectorAll("#main .more")].find(b => keyOf(b) === k)?.parentElement;
+const leave = (row, one) => row && Object.assign(row, {className: `${row.className} going${one.out ? " out" : ""}`,
+  innerHTML: `<span class="gone">${esc(one.text)}</span>`});
+const mark = typed => { typed.nextElementSibling.disabled = !ready(typed.value);  // the .kill after the input
+  typed.closest(".confirm").classList.toggle("typing", typed.value !== ""); };
+function deleting(pressed) {
+  if (pressed.matches(".more")) {
+    const k = keyOf(pressed), {kind, proj, what} = pressed.dataset, title = pressed.parentElement.querySelector(".t, .pn").textContent;
+    del = del?.step === "menu" && del.k === k ? null : {k, kind, proj, what, title, step: "menu", fresh: true};
+  } else if (pressed.matches(".mdel")) [del, focus] = [{...del, step: "ask", typed: ""}, true];
+  else if (pressed.matches(".confirm .cancel")) del = null;
+  else if (pressed.matches(".confirm .kill")) send(del);
+  else return false;
+  return true;
+}
+function send(it) {
+  const one = {text: going(), out: false};
+  leaving.set(it.k, one); del = null;
+  Promise.resolve().then(() => window.__TAURI__.core.invoke("remove", {project: it.proj, intent: it.kind === "intent" ? it.what : "",
+    word: it.typed.trim()})).then(said => {
+    one.text = String(said);
+    draw();
+    setTimeout(() => {
+      one.out = true;
+      rowOf(it.k)?.classList.add("out");
+      setTimeout(() => { leaving.delete(it.k); gone.add(it.k); draw(); load(); }, 450);
+    }, 2600);
+  }, why => {
+    leaving.delete(it.k);
+    [del, focus] = [{...it, step: "said", text: String((why && why.message) || why)}, false];
+    draw();
+  });
+}
 
-// A notice above the totals when the board itself is missing or cannot be read.
+// The chip says the real agent aimed at, or once one opened, how, in its title (while the line is aimed where it was);
+// the chooser has the real-agent entry after its staff, before the other CEOs; a refused agent is said under the line.
+function aiming(t) {
+  const chip = document.querySelector(".give button.to"), menu = document.querySelector(".chooser");
+  if (chip && say.agent) chip.firstChild.textContent = `${aimed(say.agent)} `;
+  if (chip && same(say.opened, t)) chip.title = say.opened.title;
+  if (say.agent) menu?.querySelectorAll(".ch").forEach(c => c.setAttribute("aria-checked", "false"));
+  const others = [...menu?.querySelectorAll(".cg") ?? []].find(g => g.textContent === "Other CEOs");
+  others ? others.insertAdjacentHTML("beforebegin", entry(!!say.agent && !say.agent.name)) : menu?.insertAdjacentHTML("beforeend", entry(!!say.agent && !say.agent.name));
+  if (say.agent?.failed) document.querySelector(".say")?.insertAdjacentHTML("beforeend", `<div class="terr">${esc(say.agent.failed)}</div>`);
+  for (const w of waiting) document.querySelector(".say")?.insertAdjacentHTML("beforeend", `<div class="terr">Unsent ${esc(aimed(w))} of ${esc(w.ceo)}: ${esc(w.text)}</div>`);
+}
+// What the open member made, opened; why not, kept in its button's title.
+function made({ceo, name}) {
+  notes.delete(rk(ceo, name));
+  Promise.resolve().then(() => window.__TAURI__.core.invoke("staff_made", {ceo, name}))
+    .catch(why => { notes.set(rk(ceo, name), `Not opened: ${String((why && why.message) || why)}`); draw(); });
+}
+// His line opens a real agent beside the CEO: then the line goes back where it was aimed before; a refusal is said and
+// the line comes back to the field, the aim kept, or, while he has typed another since or aims elsewhere, waits whole
+// and apart from any other refused line (waiting, each said under the line, with whom it was for). It stays that agent's:
+// one comes back at a time, into a free field only, and only while the line is aimed at that same agent (once a line of
+// his to it is sent, or when he aims at it again); no other aim, CEO or member ever gets it. Taken back, it is his to
+// aim elsewhere; until he does, sends it or empties the field (kept), no reply to another line moves the aim off it.
+const waiting = [], to = (a, b) => !!a && !!b && a.ceo === b.ceo && a.trade === b.trade && a.name === b.name;
+let kept = null;  // the agent whose refused line the field holds, given back
+function unsent() {  // the first refused line for the agent aimed at
+  const at = waiting.findIndex(w => to(w, say.agent));
+  if (at >= 0 && !say.typed.trim()) [say.typed, kept] = [waiting.splice(at, 1)[0].text, say.agent];
+}
+function real(a) {
+  const text = say.typed.trim();
+  if (!text) return;
+  [a.failed, say.typed, say.opened, kept] = [null, "", null, null]; unsent(); draw();
+  Promise.resolve().then(() => window.__TAURI__.core.invoke("staff_agent", {ceo: a.ceo, trade: a.trade, line: text})).then(out => {
+    if (say.agent !== a) return;
+    const t = whom(drawn);
+    const stays = to(kept, a) && !!say.typed.trim();  // his refused line, given back, keeps its agent
+    [say.agent, say.opened] = [stays ? a : null, {...t, title: `opened beside the CEO: ${String(out)}`}]; draw();
+  }, why => {
+    a.failed = String((why && why.message) || why);
+    if (to(say.agent, a)) say.agent.failed = a.failed;
+    waiting.push({ceo: a.ceo, trade: a.trade, name: a.name, text}); unsent(); draw();
+  });
+}
+// His line goes at once, or once the line before it is received, on its thread; the first answer names the thread.
+function tell() {
+  if (say.agent) return real(say.agent);
+  say.opened = null;
+  if (say.member) return order(say.member);
+  const text = say.typed.trim(), t = drawn && ceoOf(drawn);
+  if (!text || !t?.ceo) return;
+  const th = say.thread ??= threads.set(tk(t), {...t, id: null, file: null, mine: [], busy: false, failed: null, queue: []}).get(tk(t));
+  Object.assign(th, {failed: null, mine: [...th.mine, text]}).busy ? th.queue.push(text) : go(th, text);
+  say.typed = ""; draw();
+}
+function go(th, text) {
+  Promise.resolve(th.busy = true).then(() => window.__TAURI__.core.invoke("tell", {ceo: th.ceo, thread: th.id, line: text})).then(out => {
+    th.busy = false;
+    if (!th.id) poll(Object.assign(th, {id: String(out).split("\n").map(l => l.trim()).filter(Boolean).pop() ?? null}));
+    if (th.queue.length) go(th, th.queue.shift());
+    draw();
+  }, why => {  // what failed and every line behind it come back, in order, to the field
+    const mine = th.mine.slice(0, th.mine.length - 1 - th.queue.length), unsent = [text, ...th.queue.splice(0)].join(" ");
+    Object.assign(th, {busy: false, failed: {text: unsent, why: String((why && why.message) || why)}, mine});
+    if (say.thread === th && !say.typed) say.typed = unsent;
+    draw();
+  });
+}
+function resume(left, th) {  // a complete thread he leaves is closed, his next line to it opens another; what failed away, read again
+  if (settled(left)) threads.delete(tk(left)); if (th?.failed && !say.typed) say.typed = th.failed.text; if (th?.id && !th.polling) poll(th); }
+function poll(th) {  // a failed read keeps what is shown and tries again
+  if (!(th.polling = say.thread === th && !!th.id)) return;
+  Promise.resolve().then(() => window.__TAURI__.core.invoke("tell_thread", {ceo: th.ceo, id: th.id}))
+    .then(text => { if (String(text) === th.text) return; th.file = thread(th.text = String(text)) ?? th.file; if (say.thread === th) draw(); }, () => {})
+    .finally(() => setTimeout(() => poll(th), 2000));
+}
+// Each line to the open member runs at once, received while any is under way (the newest shown); once a run returns,
+// its members are read again, or what failed is said (order 968, Table B): its line held apart in the chat, each refused
+// line on its own, until the field is free (blank, the member open); then the oldest comes back to the field, one at a
+// time. What he typed always stays his: a held line never replaces it nor is joined to it.
+function order({ceo, name}) {
+  const text = say.typed.trim(), run = runs.get(rk(ceo, name)) ?? {pending: null, failed: null, lines: [], held: []};
+  if (!text) return;
+  runs.set(rk(ceo, name), Object.assign(run, {lines: [...run.lines, text], pending: text, failed: null}));
+  say.typed = ""; back(ceo, name); draw();
+  Promise.resolve().then(() => window.__TAURI__.core.invoke("staff_run", {ceo, name, line: text})).then(() => read(ceo), why => {
+    run.failed = String((why && why.message) || why);
+    run.held.push(text); back(ceo, name);
+  }).then(() => { run.lines.splice(run.lines.indexOf(text), 1); run.pending = run.lines.at(-1) ?? null; draw(); });
+}
+// A free field takes that member's oldest held line, its blanks replaced; true when it did.
+function back(ceo, name) {
+  const run = runs.get(rk(ceo, name));
+  if (!run?.held.length || say.typed.trim() || say.member?.ceo !== ceo || say.member.name !== name) return false;
+  say.typed = run.held.shift();
+  return true;
+}
+// The open member closed: its held lines stay, what failed is forgotten unless one is held. Closed by him (by), the line
+// is kept on its project's CEO across reads of the board that reorder the column.
+function shut(by = false) {
+  const run = say.member && runs.get(rk(say.member.ceo, say.member.name));
+  if (run && !run.held.length) run.failed = null;
+  if (by && say.member) say.kept = say.member.ceo;
+  say.member = null;
+}
+// The chip opens the chooser, an item picks, a click elsewhere closes it; an icon, a member or a staff item opens that
+// member, a press on the open member closes it.
+document.addEventListener("click", event => {
+  const hit = event.target.closest?.(".give button.to, .chooser .ch, .give .kbd, .crew .ci, .members .mb, .mchat .real, .mchat .pill");
+  if (hit?.matches(".kbd")) return tell();
+  if (hit?.matches(".pill")) return made(say.member);
+  if (!hit && !say.menu) return;
+  if (hit && !hit.matches(".to")) [say.agent, say.opened] = [null, null];
+  if (hit?.matches(".real, [data-agent]")) {
+    const one = hit.matches(".real") && (staffOf.get(crewOf) ?? []).find(m => m.name === say.member?.name);
+    [say.agent, say.menu] = [one ? {ceo: crewOf, trade: one.trade, name: one.name} : {ceo: crewOf, trade: "agent", name: null}, false];
+    unsent(); return draw();  // aimed at an agent again, a free field gets that agent's refused line back
+  }
+  const name = hit?.dataset.member, again = !!hit?.matches(".mb") && say.member?.name === name;
+  if (name || hit?.matches(".ch")) shut(again);
+  say.roster = again ? crewOf : hit?.matches(".ch") ? null : say.roster;  // a row pressed shut folds its chat alone
+  if (name && !again) {
+    say.member = {ceo: crewOf, name};
+    back(crewOf, name);  // a line refused while it was shut comes back to a blank field
+  } else if (!name && hit?.matches(".ch")) [say.pick, say.kept] = [{ceo: hit.dataset.ceo, to: null}, null];
+  say.menu = !!hit?.matches(".to") && !say.menu; draw();
+});
+document.addEventListener("input", event => {
+  if (!event.target.matches?.(".give input")) return;
+  [say.typed, kept] = [event.target.value, event.target.value.trim() ? kept : null];
+  if (say.member && back(say.member.ceo, say.member.name)) draw();  // cleared: the open member's oldest held line comes back
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.isComposing && event.target.matches?.(".give input")) tell();
+  if (event.key !== "Escape" || !(say.menu || say.agent || (say.member || say.roster) && !del)) return;
+  event.stopImmediatePropagation();  // Escape closes the chooser alone, else the aim at a real agent, else the open member, else the members
+  if (say.menu) say.menu = false;
+  else if (say.agent) say.agent = null;
+  else if (say.member) shut(true);
+  else say.roster = null;
+  draw();
+});
+
+// A notice above the column when the board itself is missing or cannot be read.
 function trouble(m) {
   if (m.error) return `<div class="note bad"><b>The status files cannot be read.</b> ${esc(m.error)}</div>`;
   if (!m.ceos.length && !m.unreadable.length) {
@@ -68,125 +309,44 @@ function trouble(m) {
   return "";
 }
 
-// What the sheet says first of a CEO the desk cannot vouch for: not reached, offline, or run records unreadable.
-function notes(one, now) {
-  return (!one.reached ? `<div class="note"><b>${esc(one.name)} has not answered.</b> The desk has had no answer from it ${one.answered === null
-      ? "yet" : `since ${day(one.answered)}, ${clock(one.answered)} (${ago(one.answered, now)})`}. The orders below are as it last answered.</div>`
-    : one.online ? "" : `<div class="note"><b>${esc(one.name)} is offline.</b> ${one.tick === null ? "Its status file holds no tick."
-      : `Its last tick was ${day(one.tick)}, ${clock(one.tick)} (${ago(one.tick, now)}).`} The orders below are as it left them.</div>`)
-    + (one.bad ? `<div class="note bad"><b>${one.bad} of its run records cannot be read.</b> Its status file names them; the kernel reads them as none.</div>` : "");
-}
-
-// The owner's two thumbs on what the desk shows for one CEO, and what the sheet says of the last one saved.
-const THUMBS = [["up", "I understand"], ["down", "I don't"]];
-const SAID = {up: "Noted. Work is ongoing.", down: "Saved with what the desk showed. You may prompt this CEO."};
-function thumbed(name) {
-  const kept = thumbs.get(name) || {pressed: null, said: ""};
-  return `<div class="thumbs" data-thumbs="${esc(name)}">${THUMBS.map(([thumb, words]) => `<button class="cz-btn"
-    data-thumb="${thumb}" aria-pressed="${kept.pressed === thumb}">${words}</button>`).join("")}<p data-said>${esc(kept.said)}</p></div>`;
-}
-// A thumb saved with that CEO's row of the model last drawn; once Rust has it the sheet shows it pressed, else says why not.
-async function thumb(name, pressed, note) {
-  const one = drawn && drawn.ceos.find(row => row.name === name);
-  try {
-    if (!one) throw new Error(`the desk shows no ${name}`);
-    await window.__TAURI__.core.invoke("thumb", {line: thumbLine(one, pressed, note, Date.now())});
-    thumbs.set(name, {pressed, said: SAID[pressed]});
-  } catch (why) {  // the pressed state read now, not at the press: a save that landed meanwhile stays pressed
-    thumbs.set(name, {pressed: (thumbs.get(name) || {pressed: null}).pressed, said: `Not saved: ${String((why && why.message) || why)}`});
-  }
-  draw();
-}
-// "I don't" first asks what did not work, in a box over the page that a redraw of #main leaves open.
-function ask(name) {
-  box = Object.assign(document.createElement("div"), {className: "tb-scrim", innerHTML: `<div class="tb-box" role="dialog"
-    aria-modal="true" aria-labelledby="tb-title"><h2 id="tb-title">What didn't work?</h2><p>Paste or type, or leave it empty.
-    It is saved with what the desk showed for ${esc(name)}.</p><textarea rows="5" placeholder="Paste or type…"></textarea>
-    <div class="cz-row"><button class="cz-btn" data-tb="cancel">Cancel</button><button class="cz-btn" data-tb="send">Send</button></div></div>`});
-  box.dataset.name = name;
-  document.body.append(box);
-  box.querySelector("textarea").focus();
-}
-// What the sheet says, under the thumbs, of the last button pressed for this CEO.
-const talked = name => talks.has(name) ? `<div class="note" data-talk-said>${esc(talks.get(name))}</div>` : "";
-const why = error => String((error && error.message) || error);
-// A button's message typed in that CEO's chat, found among herdr's panes; else, or when typing fails, copied.
-async function talk(name, kind, data) {
-  const text = message(kind, data), mine = (presses.get(name) || 0) + 1, host = drawn?.ceos.find(row => row.name === name)?.host ?? "";
-  if (!text) return;
-  presses.set(name, mine);
-  const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
-  let routed = {session: null, target: null, found: []}, failure = "", typed = false, more = "";
-  try {
-    const panes = JSON.parse(await invoke("chat_panes"));
-    routed = route(panes, name);
-    failure = panes.error || "";
-  } catch (error) {
-    failure = why(error);
-  }
-  if (routed.session && !failure) {
-    try {
-      await invoke("chat_type", {session: routed.session, target: routed.target, text});
-      typed = true;
-    } catch (error) {
-      failure = why(error);
-    }
-  }
-  if (!typed) {
-    try {
-      await invoke("chat_copy", {text});
-    } catch (error) {
-      more = ` Could not copy it either: ${why(error).replace(/[\s.]+$/, "")}.`;
-    }
-  }
-  if (presses.get(name) !== mine) return;  // a later press is under way, and it says
-  talks.set(name, said(name, host, routed, failure) + more);
-  draw();
-}
-function unask() {
-  box?.remove();
-  box = null;
-}
-
-function look() {
-  document.documentElement.dataset.theme = dark.matches ? "dark" : "light";
-}
-function open(name) {
-  if (name === undefined || name === shown) return;
-  shown = name;
-  draw();
-}
-
+const flip = (set, key) => set.delete(key) || set.add(key);
+// A lane's word unfolds its further lines, a project's row opens its detail, the fold shows the old CEOs; an enabled
+// button opens its link, and when that fails it says why in its title.
 document.addEventListener("click", event => {
-  if (box && (event.target === box || event.target.closest("[data-tb]"))) {
-    const {name} = box.dataset, note = box.querySelector("textarea").value, send = event.target.closest('[data-tb="send"]');
-    unask();
-    return send ? thumb(name, "down", note) : undefined;
+  const pressed = event.target.closest?.("button"), shut = del?.step === "menu" && !event.target.closest?.(".mmenu, .more");
+  if (shut) del = null;
+  if (!pressed || pressed.disabled) return shut && draw();
+  if (pressed.matches(".pill[data-url]")) {
+    Promise.resolve().then(() => window.__TAURI__.core.invoke("open_link", {url: pressed.dataset.url}))
+      .catch(why => { pressed.title = `Not opened: ${String((why && why.message) || why)}`; });
+    return;
   }
-  const hand = event.target.closest("[data-thumbs] [data-thumb]");
-  if (hand) {
-    const name = hand.closest("[data-thumbs]").dataset.thumbs;
-    return hand.dataset.thumb === "up" ? thumb(name, "up", "") : ask(name);
+  if (pressed.matches(".pill[data-copy]")) {  // a local try: its whole command, to paste in Terminal
+    Promise.resolve().then(() => navigator.clipboard.writeText(pressed.dataset.copy))
+      .then(() => { pressed.textContent = "Copied"; }, why => { pressed.title = `Not copied: ${String((why && why.message) || why)}`; });
+    return;
   }
-  const button = event.target.closest("aside[data-view] [data-talk]");  // a sheet's button: never a tile, never a close
-  if (button) return talk(button.closest("aside[data-view]").dataset.view, button.dataset.talk, button.dataset);
-  const tabbed = event.target.closest("[data-tab]");  // Desk or Jobs, in the header
-  if (tabbed) {
-    tab = tabbed.dataset.tab;
-    return draw();
-  }
-  // The sheet's close button and the dim beside it close it; a click on a tile, or on the need-you door, opens the plan
-  // it names. Both are buttons, so Enter and Space click them.
-  const door = event.target.closest("[data-ceo]:not([data-unreadable]), [data-door]");
-  open(event.target.closest("[data-close]") ? "all" : door ? door.dataset.ceo ?? door.dataset.door : undefined);
+  if (deleting(pressed)) ;  // the "…", its menu, the line to type in: a delete
+  else if (pressed.matches(".lanes .lk")) flip(ui.lanes, pressed.closest(".ln").dataset.k);
+  else if (pressed.matches(".pr")) { flip(ui.open, pressed.dataset.proj); rowed(); }
+  else if (pressed.matches(".oldt")) ui.olds = !ui.olds;
+  else if (!shut) return;
+  draw();
 });
-document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && box) unask();  // Escape closes the box and never the sheet behind it
-  else if (event.key === "Escape") open("all");
+document.addEventListener("input", event => {  // what he types is kept; the red comes on once he types
+  if (del?.step !== "ask" || !event.target.matches?.(".confirm input")) return;
+  del.typed = event.target.value;
+  mark(event.target);
 });
-dark.addEventListener("change", look);
-look();
-document.addEventListener("visibilitychange", () => document.hidden || load());
+document.addEventListener("keydown", event => {  // Escape closes the "…" menu or the line to type in, else a project's row
+  if (event.key !== "Escape" || !(del || ui.open.size)) return;
+  if (del) del = null;
+  else { ui.open.clear(); rowed(); }
+  draw();
+});
+document.addEventListener("visibilitychange", () => document.hidden ? $("main").classList?.remove("grow") : load());
+window.addEventListener("blur", () => $("main").classList?.remove("grow"));  // a paused grow never leaves a bar empty
 window.addEventListener("focus", load);
 setInterval(load, PULL);
+start(draw);
 load();

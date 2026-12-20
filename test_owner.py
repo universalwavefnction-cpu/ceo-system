@@ -108,7 +108,7 @@ class Owner(DoorCase):
         (other / "orders").mkdir(parents=True)
         (other / ".gitignore").write_text(".ceo/\n")
         # As in self.repo, host resources are outside this owner-propagation scene.
-        (other / "ceo.toml").write_text("disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\n")
+        (other / "ceo.toml").write_text("disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\n")
         (other / "OWNER.md").write_text("A line of the repository's own, which no model gets.\n")
         (other / "orders" / "072-other.md").write_text(order_text("test -f 072-other.txt"))
         for step in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "an order"]):

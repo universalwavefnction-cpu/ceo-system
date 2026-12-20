@@ -21,6 +21,7 @@ class Memory(TickCase):
         self.patch(mock.patch.dict(os.environ, self.env))
         self.ram = self.patch(kernel_patch("free_ram", return_value=64 * ceo.GB))
         self.pressure = self.patch(kernel_patch("pressure", return_value=""))
+        self.loadavg = self.patch(mock.patch.object(os, "getloadavg", return_value=(0.0, 0.0, 0.0)))
         self.sysconf = self.patch(mock.patch.object(os, "sysconf", side_effect={
             "SC_PHYS_PAGES": 4_000_000, "SC_PAGE_SIZE": 4096}.__getitem__))
         self.patch(kernel_patch("healthy", return_value=True))
@@ -151,6 +152,7 @@ from unittest import mock
 with kernel_patch('settings', side_effect=AssertionError('read settings twice')), \
      kernel_patch('free_ram', side_effect=AssertionError('read RAM twice')), \
      kernel_patch('pressure', side_effect=AssertionError('read pressure twice')), \
+     mock.patch.object(ceo.os, 'getloadavg', side_effect=AssertionError('read load twice')), \
      mock.patch.object(ceo.os, 'sysconf', side_effect=AssertionError('read capacity twice')):
     share = ceo.draw(Path.cwd(), 'run', '001-one')
     assert share is not None and os.path.samefile(share, next((ceo.home() / 'memory').iterdir()))
@@ -266,6 +268,105 @@ sys.stdin.read()
             self.assertTrue(reason.endswith("that review goes before a new build"), reason)
             self.assertEqual(tick(), [("review", "001-one")])
             night.assert_called_once()
+
+    def test_one_minute_load_at_or_above_core_count_holds_runs_reviews_and_night_but_not_the_door(self):
+        self.floors(0)  # ram_floor_gb = 0 disables memory pressure, never the CPU load cap
+        with mock.patch.object(os, "cpu_count", return_value=8):
+            self.loadavg.return_value = (7.99, 20.0, 20.0)
+            for kind, slug in (("run", "001-one"), ("review", "001-one"), ("night", "")):
+                self.close_shares()
+                self.assertIn(f"ceo: started the {kind}", self.start(kind, slug=slug))
+            self.spawned.clear()
+            for loads, shown in (((8.0, 0.0, 0.0), "8.00"), ((16.7, 0.0, 0.0), "16.70")):
+                self.loadavg.return_value = loads
+                for kind, slug in (("run", "001-one"), ("review", "001-one"), ("night", "")):
+                    with self.subTest(kind=kind, load=loads[0]):
+                        self.close_shares()
+                        said = self.start(kind, slug=slug)
+                        self.assertIn(f"the machine's load is high: one-minute load {shown} (cap 8)", said)
+                self.assertEqual(self.spawned, [])
+                with self.assertRaisesRegex(ceo.Refused, rf"one-minute load {shown} \(cap 8\)"):
+                    ceo.draw(self.repo, "run", "by-hand")
+                args = SimpleNamespace(order=str(self.repo / "orders" / "001-one.md"), source=None,
+                                       worker=self.args.worker)
+                with self.assertRaisesRegex(ceo.Refused, rf"one-minute load {shown} \(cap 8\)"):
+                    ceo.run(args, b"")
+                self.assertFalse((self.repo / ".ceo" / "runs").exists())
+                self.assertEqual(self.start("door", slug=""), "ceo: started the door\n")
+                self.spawned.clear()
+        with mock.patch.object(os, "cpu_count", return_value=None):
+            self.loadavg.return_value = (1.0, 0.0, 0.0)
+            self.assertIn("one-minute load 1.00 (cap 1)", self.start())
+            self.loadavg.return_value = (0.99, 0.0, 0.0)
+            self.assertIn("ceo: started the run", self.start())
+        self.close_shares()
+        self.loadavg.side_effect = OSError("no loadavg")
+        self.assertIn("ceo: started the run", self.start())
+
+    def test_load_cap_setting_overrides_core_count_zero_disables_and_invalid_is_refused(self):
+        with mock.patch.object(os, "cpu_count", return_value=8):
+            for cap, low, high in ((4, 3.99, 4.0), (12.5, 12.49, 12.5)):
+                (self.repo / "ceo.toml").write_text(
+                    f'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = {cap}\nnight = ""\ncleaner = ""\n')
+                self.close_shares()
+                self.loadavg.return_value = (low, 0.0, 0.0)
+                self.assertIn("ceo: started the run", self.start())
+                self.close_shares()
+                self.loadavg.return_value = (high, 0.0, 0.0)
+                self.assertIn(f"one-minute load {high:.2f} (cap {cap:g})", self.start())
+            (self.repo / "ceo.toml").write_text(
+                'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nnight = ""\ncleaner = ""\n')
+            self.close_shares()
+            self.loadavg.reset_mock()
+            self.loadavg.return_value = (99.0, 99.0, 99.0)
+            self.assertIn("ceo: started the run", self.start())
+            self.loadavg.assert_not_called()
+            for bad in ("-1", '"8"', "true", "false"):
+                with self.subTest(bad=bad):
+                    (self.repo / "ceo.toml").write_text(
+                        f'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = {bad}\nnight = ""\ncleaner = ""\n')
+                    self.close_shares()
+                    self.spawned.clear()
+                    said = self.start()
+                    self.assertIn("load_cap in ceo.toml must be a nonnegative number", said)
+                    self.assertFalse(ceo.FLOOR.match("load_cap in ceo.toml must be a nonnegative number"))
+                    self.assertEqual(self.spawned, [])
+
+    def test_load_hold_records_readiness_sends_no_ceo_and_starts_once_load_falls(self):
+        self.floors(0)
+        with open(self.repo / "ceo.toml", "a") as conf:
+            conf.write('stall_minutes = 0\nceo = "false"\n')
+        self.commit_order("002-next.md")
+        run_dir = self.repo / ".ceo" / "runs" / "001-one"
+        run_dir.mkdir(parents=True)
+        ceo.write_json(run_dir / "result.json", {"state": "done", "order": "orders/001-one.md"})
+        with mock.patch.object(os, "cpu_count", return_value=8):
+            self.loadavg.return_value = (13.0, 0.0, 0.0)
+            with contextlib.redirect_stdout(io.StringIO()):
+                ceo.tick_pass(self.repo, self.args, {})
+            self.assertEqual(self.spawned, [])
+            for slug in ("001-one", "002-next"):
+                reason = ceo.read_json(self.repo / ".ceo" / "ready" / f"{slug}.json").get("reason", "")
+                self.assertTrue(ceo.FLOOR.match(reason), (slug, reason))
+                self.assertIn("one-minute load 13.00 (cap 8)", reason)
+            ceo.watch_stalls(self.repo)
+            ceo.ceo_decisions.dispatch(self.repo, 60, {})
+            self.assertEqual(list((self.repo / ".ceo" / "decisions").glob("*/stall.json")), [])
+            self.assertIn("`001-one` is eligible and not started: the machine's load is high",
+                          (self.repo / "STATUS.md").read_text())
+            ceo.write_json(run_dir / "review.json", {"verdict": "survives"})  # no review waiting: run hits draw() itself
+            self.loadavg.return_value = (8.0, 0.0, 0.0)
+            with contextlib.redirect_stdout(io.StringIO()):
+                ceo.tick_pass(self.repo, self.args, {})
+            self.assertEqual(self.spawned, [])
+            self.assertEqual(ceo.read_json(self.repo / ".ceo" / "ready" / "002-next.json")["reason"],
+                             "the machine's load is high: one-minute load 8.00 (cap 8)")
+            (run_dir / "review.json").unlink()
+            self.loadavg.return_value = (7.99, 20.0, 20.0)
+            with contextlib.redirect_stdout(io.StringIO()):
+                ceo.tick_pass(self.repo, self.args, {})
+            self.assertEqual({(cmd[2], Path(cmd[3]).stem) for cmd, _ in self.spawned},
+                             {("review", "001-one"), ("run", "002-next")})
 
 
 class WorkerReservation(TickCase):

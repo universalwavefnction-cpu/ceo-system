@@ -55,7 +55,7 @@ class Kept(TickCase):
             self.assertTrue((self.repo / ".ceo" / "waiting" / f"{slug}.json").exists())
             self.assertEqual(ceo.read_json(record), {"since": since, "reason": ""})
 
-    def test_a_round_never_started_that_a_lower_round_cap_holds_loses_its_record_and_raises_no_alarm(self):
+    def test_a_round_never_started_that_a_lower_round_cap_holds_keeps_a_clock_for_the_decider(self):
         slug = "001-cap-lowered"
         self.commit_order(f"{slug}.md", order_text("test -f built").replace("\n\n## Goal", "\n\nROUND: 3\n\n## Goal"))
         self.idle_tick()  # below the cap of 3, eligible: a failed login holds its start
@@ -66,8 +66,8 @@ class Kept(TickCase):
         for _ in range(2):
             self.idle_tick()
         self.assertIn(f"orders/{slug}.md", ceo.decide_plans(ceo.plan_snapshot(self.repo))["capped"])
-        self.assertFalse(record.exists())  # a capped round is not eligible
-        self.assertNotIn(f"- `{slug}` is eligible and not started", (self.repo / "STATUS.md").read_text())
+        self.assertIn("exceeds `round_cap` 2", ceo.read_json(record).get("reason"))  # not eligible: its clock, its why
+        self.assertTrue((self.repo / ".ceo" / "stalls" / f"{slug}.json").exists(), "the capped round's stop waits for no decider")
         self.assertFalse(self.run_dir(slug).exists())
 
     def test_a_released_stall_takes_its_eligibility_alarm_with_its_record_even_after_an_interrupted_pass(self):

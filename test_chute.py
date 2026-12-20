@@ -133,6 +133,24 @@ class Chute(unittest.TestCase):
         self.assertFalse(self.inbox.exists(), "a lesson naming no mechanism reached the inbox")
         self.assertEqual(sorted(self.read(shop)), ["001-cart", "002-cart"], "runs with no kernel lesson are read too")
 
+    def test_the_chute_leaves_project_worktree_tips_out_of_the_inbox_while_kernel_ones_still_file(self):
+        shop, blog, kernel = self.repository("shop"), self.repository("blog"), self.kernel()
+        self.finished(shop, "001-cart", codex_log("Lesson: put test files under the worktree's `.run/`.",
+                                                  "Lesson: copy `node_modules` into fresh worktrees before running tests."))
+        self.finished(blog, "002-feed", claude_log("Lesson: a fresh worktree needs its local build cache copied first."))
+        self.assertEqual(self.chute(shop, kernel) + self.chute(blog, kernel), "")
+        self.assertFalse(self.inbox.exists(), "project worktree tips reached the inbox")
+        self.assertEqual(self.bugs(kernel), [], "project worktree tips filed a kernel bug")
+        self.assertIn("001-cart", self.read(shop))
+        self.assertIn("002-feed", self.read(blog))
+        # A lesson naming actual kernel machinery alongside a worktree still lands and files on the second run.
+        self.finished(shop, "003-cart", codex_log("Lesson: the kernel's worktree left its lock behind."))
+        self.finished(blog, "004-feed", claude_log("Lesson: the kernel created a worktree on a stale base."))
+        self.assertEqual(self.chute(shop, kernel), "")
+        said = self.chute(blog, kernel)
+        self.assertIn("ceo: the lessons on the kernel's kernel: bug 1 is filed", said)
+        self.assertEqual(self.bugs(kernel), ["bugs/1.md"])
+
     def test_the_chute_reads_a_run_once_each_time_it_ended_and_never_while_it_retries(self):
         shop, kernel = self.repository("shop"), self.kernel()
         self.finished(shop, "001-cart", codex_log("Lesson: the door restarts."), state="retry")
@@ -167,24 +185,32 @@ class Chute(unittest.TestCase):
             self.assertNotIn(words, report)
         self.assertIn("orders/001-bug-1-reproduce.md", self.git(kernel, "ls-tree", "-r", "--name-only", "main", "orders"))
         self.assertEqual(self.git(kernel, "log", "--format=%s", f"{start}..main"), "Bug 1: orders/001-bug-1-reproduce.md filed")
-        # The kernel's own project counts as any other: its run on the door adds its report to the open bug.
+        # The kernel's own project counts as any other: its run on the door is counted on the open bug with no commit.
+        head = self.git(kernel, "rev-parse", "main")
         self.finished(kernel, "230-door-again", codex_log("Lesson: the door started over after a record was pushed."))
-        self.chute(kernel, kernel)
+        said = self.chute(kernel, kernel)
+        self.assertIn("ceo: the lessons on the kernel's door: bug 1 is open, seen 2 times.", said)
+        self.assertEqual(self.git(kernel, "rev-parse", "main"), head)
         self.assertEqual(self.bugs(kernel), ["bugs/1.md"])
         report = self.git(kernel, "show", "main:bugs/1.md")
-        self.assertEqual(report.count("\n### "), 2, report)
-        self.assertIn("the door started over", report.split("\n### ")[2])
-        # Once the bug is closed, the next lesson on the door files a new one.
+        self.assertEqual(report.count("\n### "), 1, report)
+        sightings = json.loads((kernel / ".ceo" / "bug-sightings.json").read_text())
+        self.assertEqual(sightings["1"]["count"], 2)
+        # Once the bug is closed lately, the next lesson on the door opens it again instead of filing bug 2.
         (kernel / "bugs" / "1.md").write_text(report + "\n## Closed\n\nfixed.\n")
         self.git(kernel, "commit", "-qam", "Bug 1: closed")
         self.finished(shop, "002-cart-round-2", claude_log("Lesson: the door's join restarts when anything is pushed."))
-        self.chute(shop, kernel)
-        self.assertEqual(self.bugs(kernel), ["bugs/1.md", "bugs/2.md"])
-        self.assertIn(f"Fingerprint: {fingerprint('kernel lesson: door')}\n", self.git(kernel, "show", "main:bugs/2.md"))
+        said = self.chute(shop, kernel)
+        self.assertIn("ceo: the lessons on the kernel's door: bug 1 is opened again", said)
+        self.assertEqual(self.bugs(kernel), ["bugs/1.md"])
+        reopened = self.git(kernel, "show", "main:bugs/1.md")
+        self.assertNotIn("\n## Closed\n", reopened)
+        self.assertIn("\n## Opened again\n", reopened)
+        self.assertIn("orders/002-bug-1-reproduce.md", self.git(kernel, "ls-tree", "-r", "--name-only", "main", "orders"))
         # A bug its CEO dropped stays dropped: a later lesson files nothing and waits in the inbox.
-        with (kernel / "bugs" / "2.md").open("a") as dropped:
+        with (kernel / "bugs" / "1.md").open("a") as dropped:
             dropped.write("\n## Closed\n\n2026-11-08 12:00: dropped on its CEO's word.\n")
-        self.git(kernel, "commit", "-qam", "Bug 2: closed")
+        self.git(kernel, "commit", "-qam", "Bug 1: closed")
         head = self.git(kernel, "rev-parse", "main")
         self.finished(blog, "008-feed", codex_log("Lesson: the door restarts yet again."))
         said = self.chute(blog, kernel)

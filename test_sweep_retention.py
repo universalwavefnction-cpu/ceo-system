@@ -278,6 +278,48 @@ class DiskPressure(SweepCase):
         self.assertIn("ceo: removed .ceo/wt/130-clean, ", out.getvalue())
         self.assertEqual([name for name, wt in trees.items() if not wt.exists()], ["130-clean"])
 
+    def test_below_the_disk_floor_sweep_frees_a_freshly_cut_checkout_while_keeping_records_and_guards(self):
+        names = ("140-cut-fresh", "141-cut-dirty", "142-cut-unsaved", "143-cut-live")
+        for name in names:
+            self.run_done(name)
+            (self.repo / "orders" / f"{name}.cut").touch()
+        self.commit_all("cut orders")
+        trees = {name: self.repo / ".ceo" / "wt" / name for name in names}
+        note = trees["141-cut-dirty"] / "notes.txt"
+        note.write_text("uncommitted\n")
+        self.git("-C", str(trees["142-cut-unsaved"]), "commit", "-qm", "later", "--allow-empty")
+        record = self.run_dir("140-cut-fresh") / "result.json"
+        before = record.read_bytes()
+        self.assertNotIn("removed", self.sweep())  # above the floor every young cut checkout stays
+        self.assertTrue(all((wt / ".git").is_file() for wt in trees.values()))
+        self.squeeze()
+        lock = claim(self.repo / ".ceo" / "locks" / "143-cut-live.run")
+        self.assertIsNotNone(lock)
+        try:
+            dry = self.sweep("--dry-run")
+            self.assertIn("ceo: would remove .ceo/wt/140-cut-fresh, ", dry)
+            self.assertTrue((trees["140-cut-fresh"] / ".git").is_file(), "dry-run removed the checkout")
+            out = self.sweep()
+        finally:
+            os.close(lock)
+        self.assertIn("ceo: removed .ceo/wt/140-cut-fresh, ", out)
+        self.assertEqual([name for name, wt in trees.items() if not wt.exists()], ["140-cut-fresh"])
+        self.assertNotIn(str(trees["140-cut-fresh"]), self.git("worktree", "list", "--porcelain"))
+        self.assertEqual(note.read_text(), "uncommitted\n")
+        self.assertEqual(record.read_bytes(), before, "fresh cut records went early")
+        self.assertEqual(self.branches("order/140-*"), ["order/140-cut-fresh"])
+        self.assertFalse((self.repo / ".ceo" / "swept" / "140-cut-fresh").exists(), "fresh cut was closed early")
+        age(self.run_dir("140-cut-fresh"))
+        self.sweep()  # cut file is still fresh, so records and branch wait out their two days
+        self.assertEqual(record.read_bytes(), before)
+        self.assertEqual(self.branches("order/140-*"), ["order/140-cut-fresh"])
+        self.assertFalse((self.repo / ".ceo" / "swept" / "140-cut-fresh").exists())
+        age(self.repo / "orders" / "140-cut-fresh.cut")
+        out = self.sweep()
+        self.assertIn("ceo: removed .ceo/runs/140-cut-fresh, ", out)
+        self.assertEqual(self.branches("order/140-*"), [])
+        self.assertEqual(read_json(self.repo / ".ceo" / "swept" / "140-cut-fresh"), {"merged": None, "failed": True})
+
     def test_a_floor_that_is_no_number_or_a_ceo_toml_that_cannot_be_read_is_no_pressure(self):
         above = int(shutil.disk_usage(self.repo).free / 1e9) + 1000
         with patch.dict(os.environ, self.env):

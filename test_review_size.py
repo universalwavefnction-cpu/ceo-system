@@ -123,6 +123,58 @@ class ReviewSize(TickCase):
         review = self.read("002-app", "review.json")
         self.assertEqual((review["verdict"], review["reason"]), ("survives", ""), review)  # a reviewer read it
 
+    def test_root_and_nested_tests_folder_helpers_do_not_count_and_similar_names_still_count(self):
+        self.commit_order("004-tests-dir.md")
+        raw = (self.repo / "orders" / "004-tests-dir.md").read_bytes()
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests" / "seeded.mjs").write_text("export {};\n" * 152)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "seed helper under tests/")
+        self.git("checkout", "-qb", "work")
+        (self.repo / "src").mkdir()
+        (self.repo / "src" / "approval.mjs").write_text("export {};\n" * 149)
+        for name in ("tests/helper.mjs", "tests/contract-approval/replace-meets-edit-world.mjs",
+                     "packages/web/tests/world.mjs"):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("export {};\n" * 187)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "149 product lines and root plus nested tests/ helpers")
+        base = self.git("rev-parse", "HEAD")
+        head = lambda: {"commit": self.git("rev-parse", "HEAD")}
+        with patch.dict(os.environ, self.env):
+            self.assertEqual(oversized(head(), raw, self.repo), "")
+            for name in ("tests.mjs", "src/tests.mjs", "lib/tests", "tests_extra/a.mjs", "contests/a.mjs"):
+                with self.subTest(name=name):
+                    self.git("checkout", "-q", base)
+                    path = self.repo / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("export {};\n" * 152)
+                    self.git("add", "-A")
+                    self.git("commit", "-qm", f"add {name}")
+                    self.assertEqual(oversized(head(), raw, self.repo), "adds 301 lines: split it")
+            # Moving a file out of tests/ into product code counts its lines.
+            self.git("checkout", "-q", base)
+            self.git("mv", "tests/seeded.mjs", "src/seeded.mjs")
+            self.git("commit", "-qm", "move seeded helper into src/")
+            self.assertEqual(oversized(head(), raw, self.repo), "adds 301 lines: split it")
+
+    def test_a_first_run_with_a_large_helper_under_tests_is_reviewed(self):
+        self.commit_order("005-tests-review.md")
+        worker = self.tmp / "worker.py"
+        worker.write_text("import os, subprocess, sys\nsys.stdin.buffer.read()\nopen('built', 'w').write('built\\n')\n"
+                          "os.makedirs('src', exist_ok=True)\n"
+                          "open('src/approval.mjs', 'w').write('export {};\\n' * 149)\n"
+                          "os.makedirs('tests/contract-approval', exist_ok=True)\n"
+                          "open('tests/contract-approval/replace-meets-edit-world.mjs', 'w').write('export {};\\n' * 187)\n"
+                          "subprocess.run(['git', 'add', '-A'], check=True)\n"
+                          "subprocess.run(['git', 'commit', '-qm', 'build'], check=True)\n")
+        run = self.ceo("run", "orders/005-tests-review.md", "--worker", shlex.join([sys.executable, str(worker)]))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.ceo("review", "orders/005-tests-review.md", "--reviewer", self.model("clean"))
+        review = self.read("005-tests-review", "review.json")
+        self.assertEqual((review["verdict"], review["reason"]), ("survives", ""), review)
+
 
 class NamedData(TickCase):
     """The owner's folder stays on main, where the tick reads ceo.toml; each head is built in a worktree of its own."""
@@ -192,12 +244,12 @@ class NamedData(TickCase):
     def test_a_value_that_is_no_list_of_globs_refuses_the_review_unrecorded_and_mended_it_is_reviewed(self):
         self.built("005-wrong", {"app.py": 5})
         for wrong in ('"data/lists/*.json"', "3", "true", '["data/lists/*.json", ""]'):
-            (self.repo / "ceo.toml").write_text(f'disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\nnight = ""\n'
+            (self.repo / "ceo.toml").write_text(f'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\nnight = ""\n'
                                                 f'cleaner = ""\n[review]\nuncounted = {wrong}\n')
             done, said = self.reviewed("005-wrong")
             self.assertEqual((done.returncode, SENTENCE in done.stderr, said), (2, True, False), f"{wrong}: {done.stderr}")
             self.assertFalse((self.run_dir("005-wrong") / "review.log").exists(), wrong)
-        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\nnight = ""\n'
+        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\nnight = ""\n'
                                             'cleaner = ""\n' + NAMED)
         self.assertEqual(self.reviewed("005-wrong")[1], ("survives", "", 0))
 

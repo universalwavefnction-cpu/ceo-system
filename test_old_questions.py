@@ -16,6 +16,8 @@ def week(at):
     return "asked %d-W%02d" % datetime.fromtimestamp(at, timezone.utc).isocalendar()[:2]
 def asked(text):
     return dict(question=text, decision="d" * 64, choices=ceo.DECIDE_CHOICES)
+def owners(text):  # the owner's ask of one of the three kinds, which alone waits past its deadline
+    return dict(asked(text), kind="taste", shows="mocks/a.png")
 class ChoiceRows(unittest.TestCase):
     def test_malformed_explicit_choices_offer_no_answers_even_for_a_decision(self):
         for choices in (["answer", "cut"], [ceo.DECIDE_CHOICES[0], "cut"], [{}], [{"pick": "cut"}],
@@ -64,14 +66,14 @@ class Old(TickCase):
         self.assertFalse((self.repo / ".ceo" / "answers" / "002-malformed.json").exists())
         self.assertEqual(path.read_bytes(), before)
     def test_five_questions_a_week_old_ring_one_bell_a_week_and_their_rows_stay(self):
-        since, _ = self.ask("001-oldest", 8 * DAY, asked("Which way for the oldest?" + "\nthe log goes on" * 300))
-        rows = {f"00{n}-old": self.ask(f"00{n}-old", 7 * DAY + n * 60, BUG if n == 2 else asked(f"Which way {n}?"))[1]
+        since, _ = self.ask("001-oldest", 8 * DAY, owners("Which way for the oldest?" + "\nthe log goes on" * 300))
+        rows = {f"00{n}-old": self.ask(f"00{n}-old", 7 * DAY + n * 60, BUG if n == 2 else owners(f"Which way {n}?"))[1]
                 for n in range(2, 6)}
         rows["006-fresh"] = self.ask("006-fresh", 600, asked("Which way now?"))[1]
-        self.commit_order("002-old.md")
+        self.commit_order("003-old.md")
         for _ in range(3):
             self.idle_tick()
-        snapshot = ceo.stall_snapshot(self.repo, {"002-old": time.time() - 8 * DAY})["002-old"]
+        snapshot = ceo.stall_snapshot(self.repo, {"003-old": time.time() - 8 * DAY})["003-old"]
         self.assertTrue(snapshot["waiting"])
         self.assertFalse(ceo.stalled(snapshot, time.time() + 7 * DAY), "the order stopped waiting for the owner's word")
         found, rang = self.rung(), time.time()
@@ -91,6 +93,8 @@ class Old(TickCase):
         self.assertEqual(list(self.rung(later + 3600)), [week(later)], "it rang twice in the next week")
         self.assertEqual([one["key"] for one in board.rung(self.repo) if one.get("kind") == "asked"], [week(later)],
                          "the board shows an asked bell older than its week")
+        bug = rows.pop("002-old")  # the CEO's question past its deadline: moved aside, kept whole, for the decider
+        self.assertEqual([one.read_bytes() for one in (self.repo / ".ceo" / "waiting" / "expired").glob("002-old-*.json")], [bug])
         for slug, before in rows.items():
             self.assertEqual((self.repo / ".ceo" / "waiting" / f"{slug}.json").read_bytes(), before, slug)
         status, screen = ((self.repo / name).read_text() for name in ("STATUS.md", "RETURN.md"))
@@ -98,14 +102,14 @@ class Old(TickCase):
             self.assertIn(f"python3 ceo.py answer {slug} ", status)
         self.assertIn("python3 ceo.py answer 006-fresh ", screen, "a new question is not on the return screen")
     def test_a_fresh_question_rings_nothing(self):
-        self.ask("001-fresh", 3600, BUG)
+        self.ask("001-fresh", 600, BUG)
         for _ in range(2):
             self.idle_tick()
         self.assertEqual(self.rung(), {})
         self.assertIn("python3 ceo.py answer 001-fresh ", (self.repo / "STATUS.md").read_text())
     def test_the_weeks_bell_leaves_once_no_question_is_old_and_rings_again_for_a_new_one(self):
         self.commit_order("001-oldest.md")
-        self.ask("001-oldest", 3 * DAY, asked("Which way?"))
+        self.ask("001-oldest", 3 * DAY, owners("Which way?"))
         self.idle_tick()
         self.assertEqual(len(self.rung()), 1, "the old question rang no bell")
         self.assertEqual(self.ceo("answer", "001-oldest", "cut").returncode, 0)
@@ -127,7 +131,7 @@ class Old(TickCase):
             ceo.write_json(self.bells / f"{ceo.slugify(key)}.json", {"key": key, "kind": key.split()[0], "line": line,
                                                                      "time": ceo.now()})
         kept = {key: (self.bells / f"{ceo.slugify(key)}.json").read_bytes() for key in others}
-        self.ask("001-oldest", 9 * DAY, asked("Which way?"))
+        self.ask("001-oldest", 9 * DAY, owners("Which way?"))
         self.idle_tick()
         self.assertEqual(list(self.rung()), [week(time.time())], "a daily bell of before outlived the first pass")
         for key, before in kept.items():
@@ -192,7 +196,8 @@ class Short(TickCase):
         """A real decider whose CEO asks the owner whole; the decision's folder and key."""
         self.commit_order("001-stopped.md", TEXT)
         (answer := self.tmp / "answer.json").write_text(json.dumps(dict(decision="ask", reason="red", question=whole, pick="Go on.",
-                                                                 why_yours="The signed intent is silent on it.")))
+                                                                 why_yours="The signed intent is silent on it.",
+                                                                 kind="taste", shows="drafts/mocks/page.png")))
         stub(self, "print(open(sys.argv[1]).read())", answer)
         self.git("add", "-A")
         self.git("commit", "-qm", "a CEO that asks")

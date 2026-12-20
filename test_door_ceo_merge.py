@@ -26,7 +26,8 @@ accepts = [{"claim": one["claim"], "why": "The owner accepts it: it does not hol
 print(json.dumps({"merge": {"decision": "merge", "reason": "Its done-when passed; the owner said merge it.",
                             "accepts": accepts},
                   "ask": {"decision": "ask", "reason": "The door could not merge it.", "question": "What now?",
-                          "pick": "Cut it.", "why_yours": "The signed intent says nothing of a door that cannot merge."}}
+                          "pick": "Cut it.", "why_yours": "The signed intent says nothing of a door that cannot merge.",
+                          "kind": "blocker", "act": "Unlock the protected branch"}}
                  [modes[min(n, len(modes)) - 1]]))
 '''
 
@@ -35,7 +36,9 @@ class CeoMerge(DoorCase):
     def scene(self, slug, done_when, modes=("merge",), moved="moved.txt", gate_body="", reviewer="doubt", timeout=1800):
         self.gate(gate_body)
         self.slug, self.ran = slug, self.tmp / "done-when-ran"
-        self.commit_order(f"{slug}.md", order_text(f"{done_when} && git rev-parse HEAD >> {shlex.quote(str(self.ran))}"))
+        text = order_text(f"{done_when} && git rev-parse HEAD >> {shlex.quote(str(self.ran))}").replace(
+            "\n## Goal", "\nRevises: orders/000-prior.md\n\n## Goal", 1)  # already revised: at round_cap=1 a failed review goes to the CEO
+        self.commit_order(f"{slug}.md", text)
         self.ceo("run", f"orders/{slug}.md", "--worker", self.model("own"))
         if self.read(slug)["state"] == "done":
             self.ceo("review", f"orders/{slug}.md", "--reviewer", self.model(reviewer), f"--timeout={timeout}")
@@ -113,9 +116,10 @@ class CeoMerge(DoorCase):
         for _ in range(3):
             self.tick()
         entries, briefs = self.decided(), self.asked()
-        self.assertEqual([one["decision"] for one in entries], ["ask"])
+        self.assertEqual(entries[0]["decision"], "ask")  # its echo waits for no one past stall_minutes: the decider again
         self.assertTrue(entries[0]["reason"].startswith(decisions.REFUSED))
-        self.assertEqual(len(briefs), 2)
+        self.assertNotIn("merge", [one["decision"] for one in entries])
+        self.assertGreaterEqual(len(briefs), 2)
         self.assertIn("The kernel refused your last answer", briefs[1].read_text())
         self.assertFalse(self.on_main(self.read(self.slug)["head"]))
         self.assertEqual((self.server(), self.door_tests(), self.merge_events()), ([], 0, []))
@@ -164,6 +168,71 @@ class CeoMerge(DoorCase):
         self.assertEqual((len(self.asked()), len(self.decided()), self.door_tests(), len(self.merge_events())), (2, 2, 1, 1))
         self.assertTrue(self.waiting.exists())
         self.assertEqual(self.server()[0]["state"], "OPEN")
+
+    def test_a_failed_ceo_merge_gate_carries_its_cause_and_last_twenty_lines_to_attention_the_stop_and_status(self):
+        slug = "906-gate-tail"
+        gate = (
+            "i=1; while [ $i -le 5 ]; do printf 'gate-early-%02d\\n' $i; i=$((i + 1)); done\n"
+            "while [ $i -le 43 ]; do printf 'gate-tail-%02d\\n' $i; i=$((i + 1)); done\n"
+            "printf '## Fake heading\\r\\n'\n"
+            "echo 'gate-stderr-45: over its cap' >&2\n"
+            "printf '\\n   \\n'\n"
+            "exit 1"
+        )
+        self.scene(slug, f"echo done-when-ok && test -f {slug}.txt", ("merge", "ask"), gate_body=gate)
+        self.tick_while(self.waiting.exists, "the gate failure went back to the CEO")
+        self.tick()
+        result, briefs = self.read(slug), self.asked()
+        joined, = self.marks.read_text().splitlines()
+        prefix = f"./gate.sh exited 1 on the joined commit {joined}: gate-test: "
+        self.assertTrue(result["attention"].startswith(prefix), result["attention"])
+        self.assertEqual(result["door_refusal"]["cause"], "gate-test")
+        self.assertEqual(result["door_refusal"]["evidence"]["output"][-3:], ["gate-tail-43", "## Fake heading", "gate-stderr-45: over its cap"])
+        self.assertNotIn("door_failures", result)  # the CEO's own merge: its one try, back to the CEO
+        self.assertEqual(result["ceo_merge"]["outcome"], result["attention"])
+        self.assertNotIn("\n", result["attention"])
+        self.assertNotIn("\r", result["attention"])
+        records = json.loads(briefs[1].read_text().split("Quoted records:\n", 1)[1])
+        for text in (result["attention"], records["stall"]["last_log"]):
+            self.assertNotIn("done-when-ok", text)
+            for early in ("gate-early-01", "gate-early-05", "gate-tail-25"):
+                self.assertNotIn(early, text)
+            for kept in ("gate-tail-26", "gate-tail-43", "## Fake heading", "gate-stderr-45: over its cap"):
+                self.assertIn(kept, text)
+        held_line = f"- `orders/{slug}.md` is held: {result['attention']}"
+        status = (self.repo / "STATUS.md").read_text().splitlines()
+        self.assertIn(held_line, status)
+        self.assertNotIn("## Fake heading", status)
+        (self.repo / "orders" / f"{slug}.cut").touch()
+        self.tick()
+        self.assertNotIn(held_line, (self.repo / "STATUS.md").read_text().splitlines())
+
+    def test_a_failed_ceo_merge_gate_keeps_silent_failures_clean_and_caps_long_tails(self):
+        for slug, gate, marker in (
+            ("907-silent", "exit 1", None),
+            ("908-long", "printf '%5000s\\n' x | tr ' ' a\necho 'final-cap-line'\nexit 1", "final-cap-line"),
+        ):
+            with self.subTest(slug=slug):
+                case = CeoMerge()
+                case.setUp()
+                try:
+                    case.scene(slug, f"echo done-when-noise && test -f {slug}.txt", ("merge", "ask"), gate_body=gate)
+                    case.tick_while(case.waiting.exists, f"{slug} went back to the CEO")
+                    result, briefs = case.read(slug), case.asked()
+                    joined, = case.marks.read_text().splitlines()
+                    base = f"./gate.sh exited 1 on the joined commit {joined}"
+                    stall = json.loads(briefs[1].read_text().split("Quoted records:\n", 1)[1])["stall"]
+                    if marker is None:
+                        self.assertEqual(result["attention"], base + ": gate-test: (no output)")
+                        self.assertNotIn("done-when-noise", result["attention"])
+                        self.assertNotIn("done-when-noise", stall["last_log"])
+                    else:
+                        self.assertTrue(result["attention"].startswith(base + ": "))
+                        self.assertLessEqual(len(result["attention"]) - len(base + ": "), 4000)
+                        self.assertTrue(result["attention"].endswith(marker))
+                        self.assertTrue(stall["last_log"].endswith(marker))
+                finally:
+                    self.assertTrue(case.doCleanups(), "fixture cleanup failed")
 
     def test_a_merge_recorded_on_main_whose_decider_died_is_honoured_once_after_a_restart(self):
         for before_follow in (False, True):

@@ -1,5 +1,5 @@
 from ceo_release import *  # The tick: one pass over orders, answers, stalls and the night; the loop; the daily sweep.
-import ceo_decisions  # loaded with the tick's own image: its dispatcher stays if its source changes later
+import book, ceo_decisions, ceo_drop, ceo_movers, ceo_staff  # loaded with the tick's own image: its dispatcher stays if its source changes later
 from tools import score, week  # `ceo.py score` and `week`, and the tick's weekly records: the pass rate, the report
 # The macOS hold: no idle sleep (-i) or sleep on mains power (-s), until this pid ends (-w).
 HOLD = ("caffeinate", "-i", "-s", "-w")
@@ -8,16 +8,6 @@ RUNNING = "## Running now"
 NO_CEO = "- `ceo.toml` names no `ceo` command: no held order is decided until it names one"
 IDLE = re.compile(r"- an intent is open \(`intents/.*`\) and nothing has run since \S+$")  # each pass's own: an idle intent
 UNMAPPED = re.compile(r"- `((?:intents|plans)/.*)` (?:is open and draws no (?:map|plan)|is filed and no open intent names it): .*$")
-def footprint(path, fresh=float("inf")):
-    """(newest change, bytes on disk) of path and all in it, links not followed, until one at fresh."""
-    newest, size, todo = 0, 0, [path]
-    while todo and newest < fresh:
-        here = todo.pop()
-        with contextlib.suppress(OSError):
-            info = here.lstat()
-            newest, size = max(newest, info.st_mtime), size + info.st_blocks * 512
-            todo += here.iterdir() if stat.S_ISDIR(info.st_mode) else []
-    return newest, size
 @contextlib.contextmanager
 def pinned(tree, head):
     """Hold git's lock on a checkout's HEAD while it goes; OSError once HEAD has left the commit judged retained."""
@@ -34,7 +24,7 @@ def sweep(repo, dry=False, tight=False):
     tight (the disk is below its floor): a finished run's clean checkouts, kept on main or origin, go at once."""
     ceo, old = repo / ".ceo", time.time() - 2 * DAY
     locks, doomed, branches, swept, kept = ceo / "locks", [], [], {}, []
-    origin_tips = None  # A cached origin ref may outlive its remote branch; read live tips without changing refs.
+    origin_tips = None  # A cached origin ref may outlive its remote branch: live tips, no ref moved.
     unshown = {path.parent for path, _ in attention_lines(repo)}
     orders, failed, judged, stays = order_snapshot(repo), set(), {}, set()  # judged: checkout: (HEAD, its run's paths)
     families = order_families(orders)  # read once a sweep
@@ -42,10 +32,10 @@ def sweep(repo, dry=False, tight=False):
         slug, result = record.parent.name, read_json(record)
         result = result or read_json(locks / f"{slug}.json")  # an interrupted run may never have written its result
         wt, cut = ceo / "wt" / slug, (repo / result.get("order", "-")).with_suffix(".cut")
-        merged, family = result.get("merged"), families.get(result.get("order"), {})
+        merged, family, is_cut = result.get("merged"), families.get(result.get("order"), {}), cut.is_file()
         # Once its family is finished, even a try with stale run or review records can go as finished work.
         settled = bool(family.get("finished") and not merged and not asked_choices(read_json(ceo / "waiting" / f"{slug}.json")))
-        retired = not (merged and result.get("cleared") or cut.is_file() or settled)
+        retired = not (merged and result.get("cleared") or is_cut or settled)
         if retired and (round_active(orders, families, f"orders/{slug}.md") or not (wt / ".git").is_file()): continue
         if (merged and git("merge-base", "--is-ancestor", merged, "refs/heads/main", cwd=repo).returncode or record.parent in unshown):
             continue  # keep a merge pull() still needs and a line STATUS.md has not shown yet
@@ -58,8 +48,8 @@ def sweep(repo, dry=False, tight=False):
         rounds = [path for member in family.get("members", ()) if settled for name in [slugify(Path(member).stem)] for path in (
                   ceo / "runs" / name, ceo / "landed-by-hand" / name, ceo / "ready" / f"{name}.json", (repo / member).with_suffix(".cut"))]
         young = any(footprint(path, old)[0] >= old for path in [*mine, cut])
-        settling = any(footprint(path, old)[0] >= old for path in rounds)  # a try's two days run from its order's settling, tight too
-        if (young and not tight or settling or any(held(locks / f"{slug}.{kind}") for kind in ("run", "review"))
+        settling = any(footprint(path, old)[0] >= old for path in rounds)  # a try's two days run from its order's settling; tight, a cut try's checkout may go
+        if (young and not tight or settling and not (tight and is_cut) or any(held(locks / f"{slug}.{kind}") for kind in ("run", "review"))
                 or groups_alive(read_json(locks / f"{slug}.json")) or held(locks / "door.lock") and not result.get("cleared")): continue
         dirty = [str(tree.relative_to(repo)) for tree in trees if (tree / ".git").is_file() and (
             (status := git(*CHANGES, cwd=tree)).returncode or status.stdout.strip())]
@@ -71,14 +61,14 @@ def sweep(repo, dry=False, tight=False):
             origin_tips = [line.split()[0] for line in live.stdout.splitlines()] if live.returncode == 0 else []
         judged.update({tree: (rev(tree, "HEAD"), mine) for tree in trees if (tree / ".git").is_file()})
         unsaved = wt in judged and not on(repo, judged[wt][0], *origin_tips)
-        if retired or unsaved:  # A head origin lacks may be the only copy: the run stays. A retired run keeps its records and branches for a later round.
+        if retired or unsaved:  # A head origin lacks may be the only copy: the run stays. A retired run keeps records and branches for a later round.
             doomed += [] if unsaved else [wt]
             continue
         tips = [line.split() for line in git("for-each-ref", "--format=%(objectname) %(refname:short)", *(
             f"refs/heads/order/{slug}{tail}" for tail in ("", "-cut-*", "-spin-*")), cwd=repo).stdout.splitlines()]
         heads = {*(judged[tree][0] for tree in trees if tree in judged), *(tip for tip, _ in tips)}
-        if not all(on(repo, head, "refs/heads/main", *origin_tips) for head in heads): continue  # none goes while a head or tip it holds is on neither
-        if young:  # tight: only its checkouts, now; its records and branches keep their two days
+        if not all(on(repo, head, "refs/heads/main", *origin_tips) for head in heads): continue  # none goes while a head or tip is on neither
+        if young or settling:  # tight: only its checkouts, now; its records and branches keep their two days
             doomed += [tree for tree in trees if (tree / ".git").is_file()]
             continue
         doomed += [path for path in mine if os.path.lexists(path)]
@@ -123,7 +113,7 @@ def sweep(repo, dry=False, tight=False):
         freed += size - (0 if dry else footprint(path)[1])
     for slug in [] if dry else swept:
         if (ceo / "runs" / slug).exists(): continue  # a failed removal still needs its interrupted-run metadata on retry
-        for kind in ("run", "json", "review"): (locks / f"{slug}.{kind}").unlink(missing_ok=True)
+        for kind in ("run", "json", "review", "cut"): (locks / f"{slug}.{kind}").unlink(missing_ok=True)
     git("worktree", "prune", *(["--dry-run"] if dry else []), cwd=repo)
     attached = git("worktree", "list", "--porcelain", cwd=repo)  # keep branches held by surviving worktrees
     for tip, name in branches:
@@ -134,14 +124,13 @@ def sweep(repo, dry=False, tight=False):
             + (f"; kept, with uncommitted changes: {', '.join(kept)}" if kept else ""))
     if not dry: stamp(repo, sweep=line)
     return line
-HOLD_OF = re.compile(r"- `(orders/[^`]+\.md)` (?:is held: |needs attention: |the review |not started: )")  # a run's or a review's stop, or a round-cap refusal, in today's or an older kernel's words, kept until its family ends
+HOLD_OF = re.compile(r"- `(orders/[^`]+\.md)` (?:is held: |needs attention: |the review |not started: )")  # a run's or review's stop, or a round-cap refusal, in any kernel's words, kept until its family ends
 def settled(line, families):
     """Whether a Held line is a stop of an order whose family has finished, merged or cut: it holds nothing now."""
     return bool((found := HOLD_OF.match(line)) and families.get(found[1], {}).get("finished"))
-def settled_holds(repo, families):
-    """The lines of STATUS.md's Held section that settled(): read from where each family stands now, not from when it stopped."""
-    text, inside = (repo / "STATUS.md").read_text(encoding="utf-8").split("\n") if (repo / "STATUS.md").is_file() else [], False
-    return [line for line in text if (inside := line in (NEEDS, "## Needs attention") or inside and not line.startswith("## ")) and settled(line, families)]
+def settled_holds(repo, families, orders=None):  # Held lines of STATUS.md that settled(), or cap refusals that no longer hold
+    lines = (repo / "STATUS.md").read_text(encoding="utf-8").split("\n") if (repo / "STATUS.md").is_file() else []
+    return [line for line, held_ in zip(lines, in_held(lines)) if held_ and (settled(line, families) or ceo_asks.stale_cap(repo, line, orders, families, older))]
 def write_return(repo, snapshot, running):
     """Rewrite the 40-line return screen each pass; exclude it and its temp file in this checkout only."""
     exclude = repo / git("rev-parse", "--git-path", "info/exclude", cwd=repo).stdout.strip()
@@ -149,7 +138,7 @@ def write_return(repo, snapshot, running):
         exclude.parent.mkdir(parents=True, exist_ok=True)
         with open(exclude, "ab") as out:  # the owner's lines kept byte for byte; write_whole's own name, too
             out.write(b"\n/RETURN.md\n/.RETURN.md.tmp\n")
-    families, plans = order_families(snapshot["orders"]), []
+    families, plans = own_families(snapshot["orders"]), []  # a line counts by its own rounds, never a namesake's
     for name, plan in snapshot["plans"].items():
         found = [families.get(one["path"], {}) for one in plan["orders"]]
         if plan.get("error"):
@@ -173,7 +162,7 @@ def write_return(repo, snapshot, running):
 def tick_pass(repo, args, children):
     """Sweep daily, and at once below the disk floor, recover, take cuts and answers, push, review, merge, pull,
     start eligible orders and write status."""
-    started = now()  # read once: the retry day and both status times come from this instant, not from a later reading
+    started = now()  # read once: the retry day and both status times come from this instant
     ceo, remote = repo / ".ceo", origin(repo)
     cache = {}
     heal(repo)
@@ -187,11 +176,10 @@ def tick_pass(repo, args, children):
         print(f"ceo: recovered {slug}: {outcome}", flush=True)
         if (found := read_json(ceo / "runs" / slug / "result.json")).get("recovered"):
             event(repo, "done", slug, f"{found.get('title')}: built, and its test passes.")
+    cut_seen = {row.get("slug") for row in events(repo)[0] if row.get("event") == "cut"}
     for cut in sorted((repo / "orders").glob("*.cut")):  # an order cut on the owner's word, told once
         slug = slugify(cut.stem)
-        if not any((seen.get("event"), seen.get("slug")) == ("cut", slug) for seen in events(repo)[0]):
-            found = read_json(ceo / "runs" / slug / "result.json") or read_json(ceo / "locks" / f"{slug}.json")
-            event(repo, "cut", slug, f"{found.get('title') or cut.stem}: cut; no more work goes into it.")
+        if stop_cut(repo, cut.stem, children, cut_seen): continue  # its live run was told to stop; recover() settles it next
         # Reclaim cut checkouts now, except parked conflicts; records and branches wait for the sweep.
         wt, locks = ceo / "wt" / slug, ceo / "locks"
         if (not (wt / ".git").is_file() or read_json(ceo / "runs" / slug / "result.json").get("conflicts")
@@ -202,6 +190,7 @@ def tick_pass(repo, args, children):
             continue
         if (head := rev(wt, "HEAD")) and on(repo, head, "refs/heads/main", f"refs/remotes/origin/order/{slug}"):
             git("worktree", "remove", "--force", str(wt), cwd=repo)
+    for said in ceo_drop.retag_drops(repo): print(f"ceo: {said}.", flush=True)  # a ref lock held
     if unpushed(repo) and not held(ceo / "locks" / "night.lock"):  # a night at work pushes its own
         with recording(repo):  # what a night recorded here and could not push, before any other record
             for said in push_nights(repo):
@@ -225,7 +214,7 @@ def tick_pass(repo, args, children):
             if ended is None:
                 ended = {}
                 for seen in events(repo)[0]:
-                    if seen.get("event") in ("done", "failed", "cut", "merged"):
+                    if seen.get("event") in ("done", "failed", "merged"):  # a cut, by its marker's path: ceo_asks.ended
                         with contextlib.suppress(ValueError, TypeError, KeyError):
                             slug, at = seen["slug"], datetime.fromisoformat(seen["time"]).timestamp()
                             ended[slug] = max(ended.get(slug, 0), at)
@@ -239,13 +228,14 @@ def tick_pass(repo, args, children):
                     waiting.unlink(missing_ok=True)
         if found.get("night"):  # the night asks nothing: its old row goes (ring() takes the bell), its draft stays
             waiting.unlink(missing_ok=True)
-    for key in [key for key, proc in children.items() if proc.poll() is not None]:
-        del children[key]  # collected, so no finished child stays behind as a zombie
+    reap_children(children)
     busy = {key for key in children if key[0] != "door"} | {(kind, slug) for kind, slug, _ in at_work(repo)}
     busy |= {("night", "")} if held(ceo / "locks" / "night.lock") else set()  # a night another tick started
     working = set(busy)  # before this pass starts any agent
     results = sorted((ceo / "runs").glob("*/result.json"), key=lambda path: path.stat().st_mtime)
-    healthy(repo, worker := args.worker or default_worker(repo))  # on every pass, idle or not, before anything starts
+    settings(repo); healthy(repo, worker := args.worker or default_worker(repo))
+    fetched = remote and git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", cwd=repo, timeout=NET).returncode == 0
+    behind = pull(repo) if remote else 0
     queued = {}  # each review a capacity floor holds: why it did not start
     for result in results:  # reviews, the oldest result first
         slug, found = result.parent.name, read_json(result)
@@ -256,8 +246,6 @@ def tick_pass(repo, args, children):
             queued.update({slug: why} if why and FLOOR.match(why) else {})  # a floor's queue, said as a run's, kept off ## Plans
     if (remote and ("door", "") not in children and not held(ceo / "locks" / "door.lock") and door_runs(repo, busy)):
         start(repo, "door", None, args, children, busy, "")
-    fetched = remote and git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", cwd=repo, timeout=NET).returncode == 0
-    behind = pull(repo) if remote else 0
     # After the pull and before filed orders start, so a run started next has the page; an origin unread waits.
     seed_lessons(repo, main_ref := "refs/remotes/origin/main" if fetched else None if remote else "refs/heads/main")
     score.weekly(repo, main_ref)  # last week's first-review pass rate, once, on a main that keeps results/
@@ -267,14 +255,19 @@ def tick_pass(repo, args, children):
     join_moves(repo, cache)  # and the join round of each conflict the door met
     fix_moves(repo, cache)  # and the fix round of each fresh failed review below round_cap
     rebuild_moves(repo, cache)  # and the next round of each dependent whose parent's work will not land
-    source = rev(repo, "refs/remotes/origin/main") if fetched else None
-    if source:
+    recheck_moves(repo, args.timeout)  # and the done-when, once more, of each dependent whose parent's work landed
+    scale_moves(repo, main_ref, cache)
+    if source := rev(repo, "refs/remotes/origin/main") if fetched else None:
+        cache["origin", repo] = source
+        for path in sorted(p for p in source_orders(repo, source, cache) if p.endswith(".cut")): stop_cut(repo, Path(path).stem, children, cut_seen, tell=False)
         local = git("status", "--porcelain", "--", ":!STATUS.md", ":!.ceo", cwd=repo).stdout.strip()
         local = local or git("symbolic-ref", "-q", "HEAD", cwd=repo).stdout.strip() != "refs/heads/main"
         source_line = ("your folder has local changes; orders run from origin" if local else "Orders: orders run from origin")
     else:
+        cache.pop(("origin", repo), None)
         source_line = "Orders: orders run from your folder; " + ("origin fetch failed" if remote else "no origin")
     snapshot = plan_snapshot(repo, source, cache)
+    ceo_asks.ended(repo, snapshot["orders"], order_families(snapshot["orders"]), source, cache)  # no question waits on an ended stop
     decision, tried = decide_plans(snapshot), {}  # each eligible order: why it did not start, "" once it did
     after = next((f"{why}; that review goes before a new build" for why in queued.values()), "")  # a share freed since is its own
     for path in [*decision["start"], *decision["alone"], *decision["capped"]]:
@@ -283,8 +276,11 @@ def tick_pass(repo, args, children):
             (reading := parent_reading(repo)) and reading(carry["order"])[1] == carry) else start(
             repo, "run", repo / path, args, children, busy, slug, source=source, planned=path in decision["start"], cache=cache, carries=carry and carry["slug"], after=after)
         if why is not None: tried[path] = why
+    ceo_movers.redraft(repo, children)
+    if main_ref: book.close_built(repo); book.put_unbooked(repo); book.put_missing(repo)  # after the starts: a done record never delays a start nor moves its commit
+    book.wake(repo, main_ref, children)  # after the starts too: the checker's count when due, and the pins a merge fixed
     if not after: night_due(repo, args, children, busy)  # last: the owner's orders go first
-    if busy <= working: healthy(repo, worker, answers=False)  # no agent started to meet a dead login: no answer stands in, so it shows as soon as ever
+    if busy <= working: healthy(repo, worker, answers=False)  # no agent started to meet a dead login: no answer stands in, so it shows at once
     shown = list(attention_lines(repo))
     retries = sum(when[:10] == started[:10] for name in RECORD.values() for path in (ceo / "runs").glob(f"*/{name}") for when in read_json(path).get("retries", ()))
     login = login_health(repo)
@@ -294,18 +290,18 @@ def tick_pass(repo, args, children):
         running += [f"- Below the disk floor: `{path.relative_to(repo)}`, {footprint(path)[1] / GB:.2f} GB."
                     for kind, slug, _ in at_work(repo) for path in [ceo / ("review" if kind == "review" else "wt") / slug]]
     snapshot = plan_snapshot(repo, source, cache)
-    plans = list(plan_lines(snapshot, decision := decide_plans(snapshot), tried))
+    plans, ended = list(plan_lines(snapshot, decision := decide_plans(snapshot), tried)), order_families(snapshot["orders"])
     live = {slugify(Path(path).stem) for path in [*decision["start"], *decision["alone"]]} | {  # a capped round is not eligible
-        slugify(Path(one["latest"]).stem) for one in order_families(snapshot["orders"]).values() if not one["finished"]
-        and any(snapshot["orders"][one["latest"]][key] for key in ("started", "phase"))}  # eligible, it ran, or a child is at work
+        slugify(Path(one["latest"]).stem) for one in ended.values() if not one["finished"]
+        and any(snapshot["orders"][one["latest"]][key] for key in ("started", "phase"))}
     unfiled = [f"- `{name}` lists `{one['path']}`, which is not in orders/: file it there, or mend the line"
                for name, plan in snapshot["plans"].items() for one in plan["orders"] if one["path"] not in snapshot["orders"]]
     unfiled += [f"- `{path}` is filed and cannot start: {snapshot['orders'][path]['invalid'].rstrip('.')}: mend it" for path in decision["invalid"]]
     unfiled += shared_numbers(snapshot["orders"])
-    readiness(repo, {**queued, **{slugify(Path(path).stem): why for path, why in tried.items()}}, live)
-    ended = order_families(snapshot["orders"])
-    stamp(repo, [line for _, line in shown if not settled(line, ended)] + unfiled,
-          {"## Plans": plans, RUNNING: running, WAITING: asks, THEIRS: theirs}, remove=settled_holds(repo, ended), anew=ANEW,
+    readiness(repo, {**ceo_movers.stuck(repo, snapshot, decision), **ceo_asks.join_capped(snapshot["orders"], ended), **queued, **{slugify(Path(path).stem): why for path, why in tried.items()}}, live)
+    missing = unlisted(repo)  # off the fleet: no card, no bell reaches the owner
+    stamp(repo, [line for _, line in shown if not settled(line, ended)] + unfiled + [UNLISTED] * missing,
+          {"## Plans": plans, RUNNING: running, WAITING: asks, THEIRS: theirs}, remove=settled_holds(repo, ended, snapshot["orders"]) + [UNLISTED] * (not missing), anew=ANEW,
           tick=f"Last tick: {started}", health=f"Health: {started}, {login}, {retries} retries today",
           free=f"Free: disk {shutil.disk_usage(repo).free / GB:.1f} GB, RAM {free_ram() / GB:.1f} GB",
           behind=f"main is {behind} behind origin" if behind else "", night=night_line(repo), orders=source_line)
@@ -314,11 +310,12 @@ def tick_pass(repo, args, children):
     write_return(repo, snapshot, running)  # from what this pass wrote: the owner's screen on his return
     for path, line in shown:  # after the line is written: a pass cut off between writes it once more
         edit_record(path, lambda record: {**record, "shown": line})
+    return source
 def hold_awake():
     """On macOS, start caffeinate for this process's lifetime; report its absence and keep working."""
     if sys.platform != "darwin": return
     try:
-        # Never waited for, as the tick's lock is never closed; should it end first, subprocess collects it.
+        # Never waited for, as the tick's lock is never closed; ended first, subprocess collects it.
         subprocess.Popen([*HOLD, str(os.getpid())], stdin=subprocess.DEVNULL)
     except OSError as err:  # not found, or not runnable
         print(f"ceo: caffeinate cannot start ({err.strerror}), so this tick does not hold the machine awake", file=sys.stderr, flush=True)
@@ -332,29 +329,33 @@ def awake(repo):
     # Its parent, then its command; a zombie has already exited.
     return any(row[:1] + row[2:] == [tick, *HOLD, tick] and not row[1].startswith("Z") for row in map(str.split, out.splitlines()))
 def tick(args):
+    import board  # loaded with the tick's image for idle_spell; at the top it would import a half-made ceo_tick
     repo = toplevel()
-    import board  # as ceo_decisions, loaded with the tick's own image, for idle_spell; at the top it would import a half-made ceo_tick
-    started = ({name: hashlib.sha256(data).digest() for name, data in kernel_code().items()} if args.every is not None else None)
+    started = started_code() if args.every is not None else None
     rejected, seen = set(), []
     lock = claim(repo / ".ceo" / "tick.lock")  # held until this process exits
     if lock is None: raise Refused("another tick is running on this repository")
     sign(lock)  # its pid, by which awake() finds its hold
     if not awake(repo): hold_awake()
-    # Saved by every start, so that the tick ceo.py keep writes for the owner to load is this one.
+    # Saved by every start: the tick ceo.py keep writes for the owner to load is this one.
     write_json(repo / ".ceo" / "tick.json", {flag: getattr(args, flag) for flag in TICK_FLAGS})
     register(repo)
-    children = {}  # (kind, slug) -> what this tick started that may still be running
+    children = {}  # (kind, slug) -> running children
     try:
         while True:
-            try:
-                tick_pass(repo, args, children)
+            stopped = ""
+            read = []  # the main this pass held orders from: plan refusals read it
+            try: read = [tick_pass(repo, args, children)]
             except (OSError, Refused) as err:  # a ceo.toml that cannot be read stops one pass
+                stopped = str(err)
                 print(f"ceo: this pass stopped early: {err}", file=sys.stderr, flush=True)
             try:
                 spell = idle_spell(repo, snapshot := watch_stalls(repo), time.time())
                 stamp(repo, ["- " + spell["said"]] if spell else [], anew=IDLE)  # once while it lasts, gone after
+                ceo_movers.aside(repo)
+                stop = [one for one in (spell, ceo_movers.stop(repo), *ceo_movers.broken(repo, *read)) if one]
                 pending = (any((repo / ".ceo/stalls").glob("*.json")) or any(not path.with_name("applied.json").exists()
-                           for path in (repo / ".ceo/decisions").glob("*/stall.json"))) or spell
+                           for path in (repo / ".ceo/decisions").glob("*/stall.json"))) or bool(stop)
                 # An empty ceo command decides nothing: said once, in the log and STATUS.md, until ceo.toml names one.
                 status, empty = repo / "STATUS.md", ceo_decisions.unnamed(repo)
                 lines = status.read_text(encoding="utf-8").splitlines() if status.is_file() else []
@@ -366,13 +367,17 @@ def tick(args):
                 elif (said or older(NO_CEO) in lines) and not empty:
                     stamp(repo, remove=[NO_CEO])
                 if pending and not empty:
-                    ceo_decisions.dispatch(repo, args.timeout, children, spell)
+                    ceo_decisions.dispatch(repo, args.timeout, children, stop)
                 ring(repo, snapshot)  # last: an idle intent's bell counts from its wake
+                ceo_staff.tend(repo, children)
             except (OSError, Refused) as err:
-                print(f"ceo: stalls could not be read: {err}", file=sys.stderr, flush=True)
+                if str(err) != stopped: print(f"ceo: stalls could not be read: {err}", file=sys.stderr, flush=True)
+            update_kernel(repo, failed=stopped)
             if args.every is None: return 0
             if started is not None:
                 restart_kernel(repo, children, started, rejected, seen)
             time.sleep(args.every)
     except KeyboardInterrupt:
         return 130
+    except Exception as err:  # any pass that fails: a kernel copy on trial goes back before this tick dies
+        update_kernel(repo, failed=repr(err)); raise

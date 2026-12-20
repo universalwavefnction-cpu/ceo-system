@@ -1,4 +1,5 @@
 from ceo_base import *  # A project's setup: init, open, and the CEO's session.
+import ceo_pen
 # What `init` gives a project: the vision the owner writes, and the words of another agent system's
 # CLAUDE.md or AGENTS.md, which would bind every worker of this one.
 VISION_SKELETON = ("# Vision\n\n## What this project is for\n\n## What done looks like\n\n"
@@ -45,6 +46,10 @@ def session(again=False):
         if not command: raise Refused("session is empty")
         lock = claim(repo / ".ceo" / "session.lock")
         if lock is None: raise Refused(f"a CEO session is already running in {repo}")
+        # A chat is open: the guard and the decider only look until its pen goes stale, and no ruling read before lands after.
+        if not ceo_pen.beat(repo, NET, "ceo: a ruling's save to main is in flight; the chat opens once it lands."):
+            raise Refused(f"a ruling's save to main has been in flight over {NET} s and may still land on main: the chat "
+                          "did not open; open it again once that save lands")
         if again and Path(command[0]).name == "claude":
             config = claude_home() / "projects"
             again = any(path.is_file() for path in (config / re.sub(r"[^a-zA-Z0-9]", "-", str(repo))).glob("*.jsonl"))
@@ -54,11 +59,24 @@ def session(again=False):
         given = "developer_instructions=" + json.dumps(prompt, ensure_ascii=False)
         flags = {"codex": [*["resume", "--last"] * again, "-c", given], "gemini": ["-i", prompt]}.get(
             program, [*["--continue"] * again, "--append-system-prompt", prompt])
+        if program in ("claude", "claude-auto") and not any(one.split("=")[0] == "--settings" for one in command):
+            flags += ["--settings", json.dumps({"hooks": pen_hooks(repo)})]  # a working chat keeps its pen fresh
         return subprocess.run([*command, *flags], cwd=repo, pass_fds=(lock,)).returncode  # held even if the wrapper dies
     except (OSError, UnicodeDecodeError) as err: raise Refused(f"the session cannot start: {err}") from None
     except (AttributeError, TypeError, ValueError) as err: raise Refused(f"session is not a valid command: {err}") from None
     finally:
-        if lock is not None: os.close(lock)
+        if lock is not None:
+            ceo_pen.drop(repo)
+            os.close(lock)
+
+def pen_hooks(repo):
+    """Claude Code's hooks that run `ceo.py pen <repo> <event>` after each prompt the owner sends and each tool the chat
+    runs: the project named, since a hook runs wherever the chat's shell stands, a worktree or another clone. Each may wait
+    out a ruling's save to main in flight (ceo_pen.WAIT), so the chat goes on only once it lands; Claude Code waits that
+    long for it. One that still finds the pen stale stops the chat, in the way its event allows (ceo_pen.main)."""
+    beat = lambda event: [{"type": "command", "command": shlex.join([sys.executable, str(KERNEL), "pen", str(repo), event]),
+                           "timeout": ceo_pen.WAIT + 60}]
+    return {"UserPromptSubmit": [{"hooks": beat("UserPromptSubmit")}], "PostToolUse": [{"matcher": "*", "hooks": beat("PostToolUse")}]}
 
 def commit_alone(repo, paths, line, message):
     """Commit the files at paths as they are and, given line, .gitignore as HEAD has it with line added,

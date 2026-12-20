@@ -2,6 +2,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,8 @@ from unittest.mock import patch
 import ceo_agents
 import ceo_review as review
 import test_ceo
+
+HOST_PATH = os.environ.get("PATH", os.defpath)
 
 
 class Replay(unittest.TestCase):
@@ -173,6 +176,162 @@ print('CONTROL_OK')
             why, record, _ = self.judge(f"exit {code}")
             self.assertEqual((why, record["verdict"]), ("", "survives" if code == 0 else "fails"))
 
+    def test_an_npm_fetch_network_failure_blocks_without_counting_and_ordinary_failures_still_count(self):
+        box = review.replay_box
+        token = "ghp_" + "A" * 36
+        blocked_cases = [
+            ("npm10-eai-again", "EAI_AGAIN",
+             "npm error code EAI_AGAIN\nnpm error syscall getaddrinfo\nnpm error errno EAI_AGAIN\n"
+             f"npm error request to https://registry.npmjs.org/p.tgz?token={token} failed, "
+             "reason: getaddrinfo EAI_AGAIN registry.npmjs.org\n"
+             "npm error A complete log of this run can be found in: /tmp/debug.log\n"),
+            ("npm8-err-bang", "ENOTFOUND",
+             "npm ERR! code ENOTFOUND\nnpm ERR! network request to https://registry.npmjs.org/p.tgz failed, "
+             "reason: getaddrinfo ENOTFOUND registry.npmjs.org\n"
+             "npm ERR! A complete log of this run can be found in: /tmp/debug.log\n"),
+            ("verbose-and-notice", "EAI_AGAIN",
+             "npm error code EAI_AGAIN\nnpm verbose exit 1\nnpm verbose code 1\n"
+             "npm error A complete log of this run can be found in: /tmp/debug.log\n"
+             "npm notice New minor version of npm available!\n"),
+            ("macos-connect-eperm", "connect",
+             "npm error code EPERM\nnpm error syscall connect\n"
+             "npm error request to https://127.0.0.1/p.tgz failed, reason: connect EPERM 127.0.0.1:443\n"
+             "npm error A complete log of this run can be found in: /tmp/debug.log\n"),
+            ("offline-uncached", "ENOTCACHED",
+             "npm error code ENOTCACHED\nnpm error request to https://registry.npmjs.org/p.tgz failed: "
+             "cache mode is 'only-if-cached' but no cached response is available.\n"),
+            ("git-dep-dns", "Could not resolve host",
+             "npm error code 128\nnpm error fatal: unable to access 'https://example.invalid/a.git/': "
+             "Could not resolve host: example.invalid\n"),
+            ("ansi-crlf-spinner", "ENETUNREACH",
+             "spin\r\x1b[31mnpm error code ENETUNREACH\x1b[0m\r\nnpm error A complete log of this run "
+             "can be found in: /tmp/debug.log\r\n"),
+            ("make-wrapper", "EAI_AGAIN",
+             "npm error code EAI_AGAIN\nnpm error A complete log of this run can be found in: /tmp/debug.log\n"
+             "make[1]: *** [Makefile:2: test] Error 1\nmake: *** [Makefile:4: all] Error 2\n"),
+            ("python-wrapper", "EAI_AGAIN",
+             "npm error code EAI_AGAIN\nnpm error A complete log of this run can be found in: /tmp/debug.log\n"
+             "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n"
+             "subprocess.CalledProcessError: Command '['npm', 'ci']' returned non-zero exit status 1.\n"),
+            ("node-cjs-inherit", "EAI_AGAIN",
+             "npm error code EAI_AGAIN\nnpm error A complete log of this run can be found in: /tmp/debug.log\n"
+             "node:child_process:955\n    throw err;\n    ^\n\nError: Command failed: npm ci --offline\n"
+             "    at checkExecSyncError (node:child_process:916:11)\n"
+             "    at Object.execFileSync (node:child_process:952:15) {\n  status: 1,\n  stderr: null\n}\n\nNode.js v22.23.5\n"),
+            ("node-esm-inherit", "ENOTFOUND",
+             "npm error code ENOTFOUND\nnpm error A complete log of this run can be found in: /tmp/debug.log\n"
+             "node:internal/errors:983\n  const err = new Error(message);\n              ^\n\nError: Command failed: npx vitest\n"
+             "    at checkExecSyncError (node:child_process:916:11)\n    at execFileSync (node:child_process:952:15) {\n"
+             "  status: 1,\n  stderr: null,\n  pid: 9\n}\n\nNode.js v22.23.5\n"),
+            ("node-pipe-embedded", "EAI_AGAIN",
+             "node:internal/errors:983\n  const err = new Error(message);\n              ^\n\n"
+             "Error: Command failed: echo go >&2; npm ci --offline\ngo\nnpm error code EAI_AGAIN\n"
+             "npm error A complete log of this run can be found in: /tmp/debug.log\n\n"
+             "    at ChildProcess.exithandler (node:child_process:417:12) {\n  code: 1,\n  stderr: 'npm error code EAI_AGAIN\\n'\n}\n\nNode.js v22.23.5\n"),
+            ("node-console-error-and-make", "EAI_AGAIN",
+             "npm error code EAI_AGAIN\nError: Command failed: npm ci\n"
+             "    at checkExecSyncError (child_process.js:686:15) {\n  status: 1,\n  stderr: null\n}\nmake: *** [Makefile:2: check] Error 1\n"),
+        ]
+        for label, tag, text in blocked_cases:
+            with self.subTest(blocked=label):
+                self.assertEqual(box.npm_fetch_failure(text), tag)
+        counted_cases = [
+            ("eusage", "npm error code EUSAGE\nnpm error missing package-lock.json\n"),
+            ("e404", "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/x\n"),
+            ("epipe", "npm error code EPIPE\nnpm error syscall write\n"),
+            ("js-error", "Error: getaddrinfo EAI_AGAIN registry.npmjs.org\n    at lookup (node:dns:1:1)\n"),
+            ("indented-traceback", "Traceback (most recent call last):\n    assert 'npm error code EAI_AGAIN' == 'x'\nAssertionError\n"),
+            ("postinstall-echo", "npm error code EAI_AGAIN\nnpm error code 1\nnpm error command failed\n"),
+            ("earlier-npm-run", "npm error code EAI_AGAIN\nnpm error A complete log of this run can be found in: /tmp/a.log\nnpm error bad config\n"),
+            ("swallowed-then-assert", "npm error code EAI_AGAIN\nnpm error A complete log of this run can be found in: /tmp/a.log\nAssertionError: real\n"),
+            ("python-other-cmd", "npm error code EAI_AGAIN\nTraceback (most recent call last):\n  File \"x\", line 1\nsubprocess.CalledProcessError: Command '['false']' returned non-zero exit status 1.\n"),
+            ("node-other-cmd", "npm error code EAI_AGAIN\nnode:child_process:955\n    throw err;\n    ^\n\n"
+             "Error: Command failed: false\n    at checkExecSyncError (node:child_process:916:11) {\n  stderr: null\n}\n\nNode.js v22.23.5\n"),
+            ("node-assertion-after-npm", "npm error code EAI_AGAIN\n[eval]:1\nthrow new Error('real');\n^\n\n"
+             "Error: real\n    at [eval]:1:7\n\nNode.js v22.23.5\n"),
+            ("node-pipe-non-net", "npm error code EAI_AGAIN\nError: Command failed: npm test\nAssertionError: real\n\n"
+             "    at checkExecSyncError (node:child_process:916:11) {\n  stderr: 'AssertionError: real\\n'\n}\n"),
+            ("node-pipe-empty-stderr", "npm error code EAI_AGAIN\nError: Command failed: npm test\n"
+             "    at checkExecSyncError (node:child_process:916:11) {\n  stderr: Buffer(0) [Uint8Array] []\n}\n"),
+            ("node-typeerror-cp", "Error: Command failed: npm ci\nnpm error code EAI_AGAIN\n"
+             "TypeError [ERR_INVALID_ARG_TYPE]: bad\n    at Object.execFileSync (node:child_process:952:15)\n"),
+        ]
+        for label, text in counted_cases:
+            with self.subTest(counted=label):
+                self.assertEqual(box.npm_fetch_failure(text), "")
+        emit = ("python3 -c " + shlex.quote(f"import sys; sys.stderr.write({blocked_cases[0][2]!r}); sys.exit(1)"))
+        why, record, _ = self.judge("exit 1", emit, "exit 1")
+        self.assertTrue(why.startswith(review.NO_REPLAY), why)
+        self.assertIn("EAI_AGAIN", why)
+        self.assertNotIn(token, why)
+        self.assertEqual(record["verdict"], "blocked")
+        self.assertEqual([(row["exit"], row["counts"]) for row in record["findings"]], [(1, True), (1, False)])
+        # Output from a prior log entry or earlier passing finding never leaks into a later finding's verdict.
+        log_path = self.root / "append.log"
+        log_path.write_bytes(b"npm error code EAI_AGAIN\n")
+        copy = self.root / "append-copy"
+        copy.mkdir()
+        (copy / "REVIEW.json").write_text(json.dumps(dict(summary="Checked", findings=[
+            dict(claim="Ignored fetch", command=f"({emit} || true)"),
+            dict(claim="Real failure", command="echo real && exit 1")])))
+        record = dict(commit=self.head, verdict="blocked", findings=[], survivors=[])
+        with open(log_path, "a+b", buffering=0) as log, tempfile.TemporaryFile() as lock:
+            why = review.judge(record, self.repo, copy, log, lock.fileno(), 15)
+        self.assertEqual((why, record["verdict"]), ("", "fails"))
+        self.assertEqual([(row["exit"], row["counts"]) for row in record["findings"]], [(0, False), (1, True)])
+        # A sliced tail drops any leading partial line instead of matching mid-line text.
+        with tempfile.TemporaryFile() as log:
+            mid, row = b"npm error code EAI_AGAIN\n", b"npm error x\n"
+            rem = (box.TAIL - len(mid)) % len(row)
+            pad = row * ((box.TAIL - len(mid)) // len(row) - 1) + b"npm error " + b"x" * (rem + 1) + b"\n"
+            self.assertEqual(len(mid) + len(pad), box.TAIL)
+            log.write(b"prefix " + mid + pad)
+            self.assertEqual(box.unstarted(1, log, 0), "")
+        with tempfile.TemporaryFile() as log:
+            log.write(b"x" * (box.TAIL + 16) + b"\nnpm error code EAI_AGAIN\n")
+            self.assertIn("EAI_AGAIN", box.unstarted(1, log, 0))
+            self.assertEqual(box.unstarted(0, log, 0), "")
+            self.assertEqual(box.unstarted(None, log, 0), "")
+            self.assertEqual(box.unstarted(-9, log, 0), "")
+        if shutil.which("npm", path=HOST_PATH):
+            pkg = dict(name="replay-net", version="1.0.0", dependencies={"is-number": "7.0.0"})
+            lock = dict(name="replay-net", version="1.0.0", lockfileVersion=3, packages={
+                "": pkg, "node_modules/is-number": dict(
+                    version="7.0.0", resolved="https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz")})
+            (self.repo / "package.json").write_text(json.dumps(pkg))
+            (self.repo / "package-lock.json").write_text(json.dumps(lock))
+            self.git("add", "--", "package.json", "package-lock.json")
+            self.git("commit", "-qm", "Network npm fixture")
+            self.head = self.git("rev-parse", "HEAD")
+            flags = "--ignore-scripts --no-audit --no-fund --fetch-retries=0 --fetch-timeout=5000"
+            node_args = json.dumps(["ci", *flags.split()])
+            with patch.dict(os.environ, {"PATH": HOST_PATH}):
+                for label, command in (
+                    ("real-dns", f"npm ci {flags} && exit 2"),
+                    ("real-offline", "npm ci --offline --ignore-scripts --no-audit --no-fund && exit 2"),
+                    ("real-connect", f"npm ci --registry=https://127.0.0.1:1 {flags} && exit 2"),
+                    ("real-verbose", f"npm ci --loglevel=verbose {flags} && exit 2"),
+                    ("real-node-inherit", "node -e " + shlex.quote(
+                        f"require('node:child_process').execFileSync('npm', {node_args}, {{stdio: 'inherit'}})")),
+                    ("real-node-pipe", "node -e " + shlex.quote(
+                        f"require('node:child_process').execFileSync('npm', {node_args}, {{stdio: 'pipe'}})")),
+                ):
+                    with self.subTest(npm=label):
+                        why, record, _ = self.judge(command, timeout=20)
+                        self.assertTrue(why.startswith(review.NO_REPLAY), why)
+                        self.assertEqual(record["verdict"], "blocked")
+                        self.assertEqual([(row["exit"], row["counts"]) for row in record["findings"]], [(1, False)])
+                for label, command in (
+                    ("shell-fallback", f"(npm ci {flags} || true) && python3 -c 'raise AssertionError(1)'"),
+                    ("node-fallback", "node -e " + shlex.quote(
+                        f"try {{ require('node:child_process').execFileSync('npm', {node_args}, {{stdio: 'inherit'}}); }} "
+                        "catch {} throw new Error('real assertion');")),
+                ):
+                    with self.subTest(fallback=label):
+                        why, record, _ = self.judge(command, timeout=20)
+                        self.assertEqual((why, record["verdict"]), ("", "fails"))
+                        self.assertEqual([(row["exit"], row["counts"]) for row in record["findings"]], [(1, True)])
+
     def test_a_failed_copy_keeps_all_findings_and_prior_replay_results(self):
         clone = review.clone
         commands = ("exit 1", "exit 0", "exit 3")
@@ -219,6 +378,33 @@ print('CONTROL_OK')
             found = json.loads(path.read_text())
             self.assertEqual((found["verdict"], len(found.get("retries", []))), (verdict, used))
             path.write_text(json.dumps({**found, **blocked}))  # its next review met the same fault
+        self.assertEqual(list((self.repo / ".ceo").glob(".probe-*")), [])
+
+    def test_an_in_box_unstarted_command_is_retried_at_most_once_across_utc_days(self):
+        self.assertIn("offline", review.review_brief(self.head).decode("utf-8"))
+        for slug, why in (
+            ("002-offline", review.NO_REPLAY + review.replay_box.COMMAND_UNSTARTED
+             + "1 because a package fetch could not reach the network (EAI_AGAIN)"),
+            ("003-missing", self.judge("no-such-command-in-the-box")[0]),
+        ):
+            with self.subTest(slug=slug):
+                path = self.repo / ".ceo" / "runs" / slug / "review.json"
+                path.parent.mkdir(parents=True)
+                blocked = dict(order=f"orders/{slug}.md", verdict="blocked", reason=why, retries=[])
+                path.write_text(json.dumps(blocked))
+                with patch.object(ceo_agents, "now", return_value="2026-12-12T12:00:00+00:00"):
+                    ceo_agents.heal(self.repo)
+                    first = json.loads(path.read_text())
+                    self.assertEqual((first["verdict"], first["retries"]), ("retry", ["2026-12-12T12:00:00+00:00"]))
+                    path.write_text(json.dumps({**blocked, "retries": first["retries"]}))
+                    with patch.object(ceo_agents.replay_box, "starts", side_effect=AssertionError("should not probe")):
+                        ceo_agents.heal(self.repo)
+                self.assertEqual(json.loads(path.read_text())["verdict"], "blocked")
+                with patch.object(ceo_agents, "now", return_value="2026-12-13T12:00:00+00:00"), \
+                        patch.object(ceo_agents.replay_box, "starts", side_effect=AssertionError("should not probe")):
+                    ceo_agents.heal(self.repo)
+                after = json.loads(path.read_text())
+                self.assertEqual((after["verdict"], after["retries"]), ("blocked", ["2026-12-12T12:00:00+00:00"]))
         self.assertEqual(list((self.repo / ".ceo").glob(".probe-*")), [])
 
     def test_git_spawn_errors_keep_the_saved_failed_review_and_all_findings(self):
@@ -279,7 +465,7 @@ sys.exit(code)
                             f"Path('REVIEW.json').write_text({json.dumps(answer)!r})\n")
         (self.repo / "orders").mkdir()
         (self.repo / ".gitignore").write_text(".ceo/\n")
-        (self.repo / "ceo.toml").write_text("disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\n")
+        (self.repo / "ceo.toml").write_text("disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\n")
         for failed_at in (1, 2):
             with self.subTest(failed_at=failed_at):
                 slug = f"00{failed_at}-probe"

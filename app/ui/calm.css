@@ -1,0 +1,109 @@
+/* The calm column (calm.js), the lean cut of the owner's pick of 2026-12-16 (design/2026-12-16-calm-column): three lanes
+   on top, one bar a project under them, one quiet stamp in the foot. Colour only for the three kinds and the bar,
+   everything else ink; every size is the mock's, every colour a front.css token. */
+.drag { position: fixed; top: 0; left: 0; right: 0; height: 52px; z-index: 5; }
+.main.front { overflow: auto; align-items: center; padding: 52px 22px 20px; }
+.front > .note { flex: none; width: 860px; max-width: 100%; margin: 0 0 12px; }
+.col { position: relative; flex: none; width: 860px; margin: auto 0; padding-bottom: 30px; display: flex; flex-direction: column; gap: 22px; }
+
+/* the three lanes: one line each, kind, what, one button; each wash lies on glass (the try
+   wash, the strongest, on the fuller one), so every ink holds 4.5:1 on it, wherever the aurora drifts */
+.lanes { display: flex; flex-direction: column; gap: 8px; }
+.ln { display: grid; grid-template-columns: 92px minmax(0, 1fr) auto; align-items: center; column-gap: 14px; height: 50px;
+  padding: 0 9px 0 18px; border-radius: 16px; background: var(--lw), var(--lg, var(--glass-quiet)); box-shadow: inset 0 0 0 1px var(--lr); }
+.ln[data-k="try"] { --lw: var(--try-wash); --lg: var(--glass); --lr: var(--try-rim); --li: var(--try-ink); }
+.ln[data-k="taste"] { --lw: linear-gradient(var(--taste-wash), var(--taste-wash)); --lr: var(--taste-rim); --li: var(--taste); }
+.ln[data-k="blocker"] { --lw: linear-gradient(var(--well), var(--well)); --lr: var(--well-rim); --li: var(--you-ink); }
+.ln .lk { justify-self: start; padding: 0; font-size: 11px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; color: var(--li); }
+.ln .lk i { font-style: normal; display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: 7px; border-radius: 50%;
+  font-size: 10px; letter-spacing: 0; vertical-align: 1px; background: rgba(255, 255, 255, .7); box-shadow: inset 0 0 0 1px var(--lr); }
+.ln .lw { display: flex; align-items: center; gap: 9px; min-width: 0; white-space: nowrap; }
+.ln .pj { font-size: 12px; font-weight: 550; color: var(--ink-3); }
+.ln .lt { font-size: 14px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; }
+.ln .pic { position: relative; flex: none; width: 38px; height: 26px; border-radius: 6px; overflow: hidden;
+  background: linear-gradient(160deg, #fbf7f4, #ece9f6); box-shadow: inset 0 0 0 1px rgba(32, 28, 64, .12); }
+.ln .pic::before { content: ""; position: absolute; left: 5px; top: 5px; width: 18px; height: 16px; border-radius: 4px;
+  background: linear-gradient(140deg, rgba(250, 192, 152, .9), rgba(176, 156, 242, .9)); }
+.ln .pic::after { content: ""; position: absolute; right: 4px; top: 7px; width: 9px; height: 3px; border-radius: 2px;
+  background: rgba(32, 28, 64, .22); box-shadow: 0 4px 0 rgba(32, 28, 64, .14), 0 8px 0 rgba(32, 28, 64, .14); }
+/* a long act ends in "…" at 280px, so the words beside it keep 380px or more at the window's narrowest; its title says it whole */
+.ln .pill { display: inline-block; height: 32px; max-width: 280px; padding: 0 16px; border-radius: 999px; font: 650 13px/32px var(--font);
+  color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: .005em; }
+.ln .pill.try { background: var(--act); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), var(--act-glow); }
+.ln .pill.taste { background: var(--taste); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 0 6px 14px -6px rgba(120, 52, 170, .6); }
+.ln .pill.blocker { background: var(--you-ink); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 0 6px 14px -6px rgba(166, 47, 29, .55); }
+.ln .pill:disabled { opacity: .45; cursor: default; box-shadow: none; }
+.ln span.pill.local { cursor: default; }
+/* asks of an old form, counted on one quiet line under the three lanes, never drawn word for word */
+.lanes .oldform { margin: 0; height: 40px; line-height: 40px; padding: 0 18px; border-radius: 16px; font-size: 12px; color: var(--ink-3);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ln[hidden] { display: none; } .ln.sub { height: 44px; margin-top: -4px; } .ln.sub .lk { visibility: hidden; }
+
+/* one bar per project: its live intent, merged of planned */
+.glass { border-radius: var(--r-card); background-color: var(--glass); background-image: var(--sheen); border: 1px solid var(--rim);
+  box-shadow: var(--edge), var(--lift); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
+.plist { padding: 8px 10px; max-height: 500px; overflow: auto; scrollbar-width: thin; }
+.pr { width: 100%; display: grid; grid-template-columns: 12px 150px minmax(0, 1fr) 64px 162px; align-items: center; column-gap: 14px;
+  height: 46px; padding: 0 14px 0 12px; border-radius: 12px; }
+.pr:hover { background: rgba(255, 255, 255, .4); }
+.pr + .pr, .pdet + .pr { box-shadow: 0 -1px 0 var(--hair); }
+.pr[aria-expanded="true"] { background: rgba(255, 255, 255, .5); }
+.pd { width: 8px; height: 8px; border-radius: 50%; }
+.pd[data-k="try"] { background: var(--try-ink); } .pd[data-k="taste"] { background: var(--taste); } .pd[data-k="blocker"] { background: var(--you-ink); }
+.pd[data-k="other"] { box-shadow: inset 0 0 0 1.5px var(--ink-3); }
+.pn { font-size: 14px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lb { position: relative; height: 8px; border-radius: 99px; background: var(--track); overflow: hidden; }
+.lb .m { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; background: var(--sunset); }
+.grow .lb .m { animation: lb-fill .8s .1s var(--ease-out) both; }  /* first draw of a shown, focused window only */
+@keyframes lb-fill { from { max-width: 0; } to { max-width: 100%; } }  /* on the main thread, so a still shot shows it done */
+@media (prefers-reduced-motion: reduce) { .grow .lb .m { animation: none; } }
+.pf { font: 600 13px var(--num); color: var(--ink-3); text-align: right; white-space: nowrap; } .pf b { color: var(--ink); }
+/* a row with no count says why where its track would be */
+.nc { font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* the row's percent, then how fresh its board's numbers are (design/2026-12-19-row-percent, B): green and quiet, warm from an hour */
+.pc { font: 700 18px var(--num); color: var(--ink); text-align: right; white-space: nowrap; }
+.pu { justify-self: start; font-size: 14px; font-weight: 400; color: var(--ink-3); white-space: nowrap; }
+.pu i { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; vertical-align: 1px;
+  background: #3b8f5a; }  /* the mock's #4aa56b held 2.8:1 on the glass, under 3:1; its hue darkened (no green token) */
+.pu.warm { font-weight: 600; color: var(--num-1); } .pu.warm i { background: var(--num-1); }
+
+/* the foot: the old CEOs folded, and the one honesty stamp, the smallest text on screen */
+.pfoot { display: flex; align-items: center; justify-content: space-between; padding: 9px 268px 3px 38px; margin-top: 2px; box-shadow: 0 -1px 0 var(--hair); }
+.pfoot .oldt { padding: 0; font-size: 11.5px; font-weight: 550; color: var(--ink-3); }
+.pfoot .oldt i { font-style: normal; font-size: 9px; }
+.hs1 { font-size: 8.5px; line-height: 1; letter-spacing: .02em; color: var(--ink-3); opacity: .7; white-space: nowrap; }
+.olds { padding: 4px 0 2px; }
+.po { position: relative; display: grid; grid-template-columns: 12px 150px minmax(0, 1fr) 22px; align-items: center; column-gap: 14px; height: 38px; padding: 0 14px 0 12px; }
+.po .pn { font-weight: 550; color: var(--ink-2); } .po .pq { font-size: 12px; color: var(--ink-3); }
+
+/* behind a project's click: its own needs, its intents, its bug fixes */
+.pdet { padding: 6px 14px 14px 38px; display: flex; flex-direction: column; gap: 10px; }
+.dasks { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 4px -24px; } .dasks .ln { height: 42px; }
+.di { position: relative; display: grid; grid-template-columns: 230px minmax(0, 1fr) 108px 130px 22px; align-items: center; column-gap: 14px; font-size: 12.5px; }
+.di .t { color: var(--ink); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.di .lb { height: 6px; } .di .w { color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* delete, behind a click or a fold: a quiet "…", one word in its menu, and nothing red until he types (remove.js) */
+.plist .more { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; padding: 0 0 4px; font-size: 14px;
+  letter-spacing: .05em; color: var(--ink-3); }  /* the mock's .75 opacity held 3.1:1, under the column's 4.5:1 */
+.plist .more:hover { background: rgba(32, 28, 64, .06); }
+.plist .mmenu { position: absolute; right: 0; top: calc(100% + 2px); z-index: 6; scroll-margin: 8px; padding: 4px; border-radius: 10px; background: #fffdfd;
+  box-shadow: 0 0 0 .5px rgba(32, 28, 64, .14), 0 12px 28px -14px rgba(32, 28, 64, .45); }
+.plist .mdel { font-size: 12.5px; font-weight: 600; color: var(--ink); padding: 6px 16px; border-radius: 7px; }
+.plist .mdel:hover { background: rgba(32, 28, 64, .06); }
+.confirm { display: flex; align-items: center; gap: 10px; padding: 8px 10px; margin: 2px 0 4px; border-radius: 12px;
+  background: rgba(255, 255, 255, .7); box-shadow: inset 0 0 0 1px var(--hair); }
+.confirm .cq { flex: 1; min-width: 0; font-size: 12.5px; color: var(--ink-2); } .confirm .cq b { color: var(--ink); font-weight: 650; }
+.confirm input, .plist .confirm input:focus-visible { width: 110px; height: 28px; border: 0; border-radius: 8px; padding: 0 10px; background: #fff; box-shadow: inset 0 0 0 1px var(--hair);
+  font: 13px var(--font); color: var(--ink); outline: none; user-select: text; -webkit-user-select: text; }
+.plist .confirm .kill { height: 28px; padding: 0 14px; border-radius: 99px; font-size: 12.5px; font-weight: 650; color: var(--ink-3);
+  box-shadow: inset 0 0 0 1px var(--hair); }
+.plist .confirm .cancel { font-size: 12.5px; color: var(--ink-3); padding: 0 4px; }
+.confirm.typing input { box-shadow: inset 0 0 0 1.5px var(--you-ink); }
+.plist .confirm.typing .kill { color: var(--you-ink); box-shadow: inset 0 0 0 1.5px var(--you-ink); }
+.plist .confirm.typing .kill:not(:disabled) { background: var(--you-ink); color: #fff; box-shadow: none; }
+.plist .confirm .kill:disabled { cursor: default; }
+.going { display: flex !important; align-items: center; transition: opacity .4s, height .4s, margin .4s; overflow: hidden; }
+.going .gone { font-size: 12.5px; font-style: italic; color: var(--ink-3); padding-left: 2px; }
+.going.out { opacity: 0; height: 0 !important; margin: 0; padding-top: 0; padding-bottom: 0; }
+.said { padding: 2px 10px 4px; font-size: 12.5px; color: var(--ink-2); }

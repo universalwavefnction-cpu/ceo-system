@@ -1,0 +1,63 @@
+/* The Kernel's glance on Rhythm's wall: the lean calm column (design/2026-12-16-calm-column, lean.css with its .rh rules and
+   wall.css) in the wall's ink, on a see-through ground. Gold is only for what waits on him: the kind words, the buttons, the dots. */
+:root{--ink:#fbf9ff;--soft:#d6d0ee;--pick:#ffd166;--dark:#17122f;--edge:rgba(255,255,255,.24);--hair:rgba(255,255,255,.13);
+  --body:"Instrument Sans","Helvetica Neue",Arial,sans-serif}
+:root{color-scheme:dark}
+html,body{background:transparent!important}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{padding:40px 22px 20px;color:var(--ink);font-family:var(--body);font-size:14px;line-height:1.3;-webkit-font-smoothing:antialiased}
+summary{list-style:none;cursor:pointer}
+summary::-webkit-details-marker{display:none}
+.col{width:860px;max-width:100%;margin:0 auto;display:flex;flex-direction:column;gap:22px}
+.lanes{display:flex;flex-direction:column;gap:8px}
+.ln{display:grid;grid-template-columns:92px minmax(0,1fr) auto;align-items:center;column-gap:14px;min-height:50px;padding:0 9px 0 18px;
+  border-radius:16px;background:rgba(8,6,28,.26);box-shadow:inset 0 0 0 1px rgba(255,209,102,.4)}
+.lk{justify-self:start;font-size:11px;font-weight:750;letter-spacing:.1em;text-transform:uppercase;color:var(--pick)}
+.lk i{font-style:normal;display:inline-grid;place-items:center;width:18px;height:18px;margin-left:7px;border-radius:50%;font-size:10px;
+  letter-spacing:0;vertical-align:1px;background:rgba(255,255,255,.1);box-shadow:inset 0 0 0 1px rgba(255,209,102,.4)}
+.lw{display:flex;align-items:center;gap:9px;min-width:0;white-space:nowrap}
+/* a name or a line too long for one line wraps to a second, and only past two is it cut */
+.pj,.lt,.pn{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal;overflow-wrap:break-word}
+.pj{flex:none;max-width:40%;overflow:hidden;font-size:12px;font-weight:550;color:var(--soft)}
+.lt{font-size:14px;font-weight:600;color:var(--ink);overflow:hidden}
+.thumb{flex:none;position:relative;overflow:hidden;width:38px;height:26px;border-radius:6px;background:linear-gradient(160deg,#fbf7f4,#ece9f6)}
+.thumb::before{content:"";position:absolute;left:5px;top:5px;width:18px;height:16px;border-radius:4px;
+  background:linear-gradient(140deg,rgba(250,192,152,.9),rgba(176,156,242,.9))}
+.pill{display:inline-block;height:32px;max-width:min(480px,40vw);padding:0 16px;border:0;border-radius:999px;font:650 13px/1 var(--body);
+  line-height:32px;color:var(--dark);background:var(--pick);text-decoration:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill:disabled{opacity:.6;cursor:default}
+.ln.sub{min-height:44px;margin-top:4px}
+.ln.sub .lk{visibility:hidden}
+.lane:not([open])>.sub,.lane:not([open])>.lx,.olds:not([open])>.po{display:none}
+.lx{display:grid;gap:4px;padding:8px 18px 10px 124px;white-space:normal;overflow-wrap:anywhere;line-height:1.35;font-size:13px}
+.lq{font-weight:600;color:var(--ink)}.la{font-weight:650;color:var(--pick)}
+.list{padding:8px 10px;border:1px solid var(--hair);border-radius:18px;background:rgba(8,6,28,.18);
+  -webkit-backdrop-filter:blur(24px) saturate(140%);backdrop-filter:blur(24px) saturate(140%)}
+.list:empty{display:none}
+.pr{display:grid;grid-template-columns:12px 150px minmax(0,1fr) 64px 118px;align-items:center;column-gap:14px;min-height:46px;
+  padding:0 14px 0 12px;border-radius:12px}
+.pr+.pr{box-shadow:0 -1px 0 var(--hair)}
+.pd{width:8px;height:8px;border-radius:50%}
+.pd[data-k]{background:var(--pick)}
+.pd[data-k="other"]{background:none;box-shadow:inset 0 0 0 1.5px var(--soft)}
+.pn{font-size:14px;font-weight:600;color:var(--ink);overflow:hidden}
+.lb{position:relative;height:8px;border-radius:99px;background:rgba(255,255,255,.13);overflow:hidden}
+.lb .m{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:var(--soft)}
+/* the percent, then how fresh the board's numbers are: green and quiet, warm from an hour (design/2026-12-19-row-percent, B) */
+.pc{font-size:18px;font-weight:700;color:var(--ink);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.pu{justify-self:start;font-size:14px;font-weight:400;color:var(--soft);white-space:nowrap}
+.pu i{display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;vertical-align:1px;background:#4aa56b}
+.pu.warm{font-weight:600;color:#d6641f}.pu.warm i{background:#d6641f}
+.pfoot{display:flex;align-items:center;justify-content:space-between;padding:9px 224px 3px 38px;margin-top:2px;box-shadow:0 -1px 0 var(--hair)}
+.oldt{font-size:11.5px;font-weight:550;color:var(--soft)}
+.oldt i{font-style:normal;font-size:9px}
+.hs1{margin-left:auto;font-size:8.5px;line-height:1;letter-spacing:.02em;color:var(--soft);opacity:.7;white-space:nowrap}
+.olds{padding:0 0 2px}
+.po{display:grid;grid-template-columns:12px 150px 1fr;align-items:center;column-gap:14px;min-height:38px;padding:0 14px 0 12px}
+.po .pn{font-weight:550}
+.pq{font-size:12px;color:var(--soft)}
+/* An iPhone held upright: the same rows, tighter, so every bar, percent, question and button stays on the screen; the age is its dot. */
+@media (max-width:600px){body{padding:24px 10px 14px}.list{padding:6px 4px}.ln{grid-template-columns:84px minmax(0,1fr);gap:6px 8px;
+  padding:9px 6px 9px 12px}.lw{flex-wrap:wrap;row-gap:2px}.lt{flex-basis:100%}.ln .pill{grid-column:2;justify-self:start}.pill{padding:0 12px}.pr{grid-template-columns:8px 84px minmax(0,1fr) 92px 24px;column-gap:8px;padding:0 6px}.pu{font-size:0}
+  .po{grid-template-columns:8px 84px 1fr;column-gap:8px;padding:0 6px}.lx{padding:8px 6px 10px 12px}.pfoot{padding:9px 6px 3px}}

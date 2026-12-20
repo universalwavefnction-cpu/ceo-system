@@ -2,9 +2,10 @@
 A day is the UTC day of a commit's committer date. A merge is a first-parent commit of HEAD whose subject ends in
 ` (#<pull request>)`, the door's name for it; the title before that links it to its order, as does each rider's line
 of a merge train, which is one merge. Nothing is fetched.
-With --passes, one repository's first-review pass rate instead, read from its HEAD alone; the tick records last
-week's on main once a week, where main keeps results/."""
+With --passes, one repository's first-review pass rate instead, read from its HEAD, and by reviewer from the ledger
+of its .ceo folder; the tick records last week's on main once a week, where main keeps results/."""
 import contextlib
+from fractions import Fraction
 import re
 import statistics
 from datetime import date, datetime, timedelta, timezone
@@ -100,12 +101,29 @@ def measure(repo, start, end):
                                         if (when := utc(read_json(row).get("time")))]
     return found
 
-def passes(repo, ref, start, end):
-    """The first-review pass rate over start..end, read from ref's history and tree alone, as its lines. A family, the
-    order files of one number, is merged on the UTC day of the oldest first-parent merge of one of its files, a subject
-    `<title> (#<n>)` that one order file is titled, or such a line of a merge train's message, whose every line is one;
-    it passed with no `orders/<n>-round-<k>.md`, a join being no round.
-    Not merged, a family with a .cut counts as cut on the day the oldest commit added it; any other counts nowhere."""
+def rate(passed, merges):
+    return f"{round(100 * passed / merges)} %" if merges else "–"
+
+def follow_on(n, path, text):
+    """Whether path is a round or join file of family n, by its name or header (same-family REPLACES or ROUND > 1)."""
+    if re.fullmatch(r"orders/\d+-(?:round-\d+(?:-try-\d+)?|join-[0-9a-f]{7,}(?:-try-\d+)?)\.md", path):
+        return True
+    head = text.split("\n## ", 1)[0]
+    return bool(re.search(rf"^REPLACES:[ \t]*orders/{re.escape(n)}-", head, re.M)
+                or any(k.lstrip("0") not in ("", "1") for k in re.findall(r"^ROUND:[ \t]*(\d+)[ \t]*\r?$", head, re.M)))
+
+def table_cell(text):
+    """Render text for one Markdown table cell: a single line with backslashes and pipes escaped."""
+    return re.sub(r"[\r\n\x0b\x0c\x85\u2028\u2029]+", " ", text).replace("\\", "\\\\").replace("|", "\\|")
+
+def mean_tenths(turns):
+    """Mean of integer turns rounded half-to-even to one decimal place without float overflow."""
+    tenths = round(Fraction(sum(turns) * 10, len(turns)))
+    whole, frac = divmod(abs(tenths), 10)
+    return f"{'-' if tenths < 0 else ''}{whole}.{frac}"
+
+def families(repo, ref, start, end):
+    """Each family in ref merged or cut over start..end: (number, when, counts, group), by passes()'s rule."""
     files = source_orders(repo, ref)
     if lost := [path for path, data in files.items() if data is None]:
         raise Refused(f"the blob of {lost[0]} cannot be read")
@@ -130,6 +148,28 @@ def passes(repo, ref, start, end):
         at, *paths = block.splitlines()
         for n in (number(path) for path in paths if path in files and path.endswith(".cut")):
             cut[n] = min(int(at), cut.get(n, int(at)))
+    for n in sorted(set(filter(None, map(number, files)))):
+        if n in merged:
+            passed = all(not re.fullmatch(rf"orders/{n}-round-\d+\.md", path) for path in files)
+            when, counts = merged[n], (int(passed), 1, 0)
+        elif n in cut:
+            when, counts = day(cut[n]), (0, 0, 1)
+        else:
+            continue  # open: neither merged nor cut
+        if not start <= when <= end:
+            continue
+        yield n, when, counts, {path: texts[path] for path in sorted(texts) if number(path) == n}
+
+def passes(repo, ref, start, end):
+    """The first-review pass rate over start..end, read from ref's history and tree alone, as its lines. A family, the
+    order files of one number, is merged on the UTC day of the oldest first-parent merge of one of its files, a subject
+    `<title> (#<n>)` that one order file is titled, or such a line of a merge train's message, whose every line is one;
+    it passed with no `orders/<n>-round-<k>.md`, a join being no round. Its reviewer table counts each family by
+    who gave its first completed review, the oldest .ceo/reviews.jsonl row of any of its order files (the wrapper's
+    hash and its model), and by that review's own verdict, a merged or cut family being one attempt there: a failed
+    first review is no pass, merged with no round file or cut; builds that ended before a review count nowhere.
+    Not merged, a family with a .cut counts as cut on the day the oldest commit added it; any other counts nowhere."""
+    found = list(families(repo, ref, start, end))
     plans = {}  # each family's plans: every plans/*.md with a line starting `- orders/<n>-`
     for path in filter(re.compile(r"plans/[^/]+\.md").fullmatch,
                        read(repo, "ls-tree", "--name-only", ref, "plans/").splitlines()):
@@ -137,34 +177,66 @@ def passes(repo, ref, start, end):
             plans.setdefault(n, set()).add(path)
     again = re.compile(r"orders/\d+-(?:round-\d+|join-[0-9a-f]{7})\.md")
     total, tally = [0, 0, 0], {}  # passed, merged and cut, of all and of each (table, label)
-    for n in sorted(set(filter(None, map(number, files)))):
-        if n in merged:
-            passed = all(not re.fullmatch(rf"orders/{n}-round-\d+\.md", path) for path in files)
-            when, counts = merged[n], (passed, 1, 0)
-        elif n in cut:
-            when, counts = day(cut[n]), (0, 0, 1)
-        else:
-            continue  # open: neither merged nor cut
-        if not start <= when <= end:
-            continue
-        first = next((path for path in sorted(texts) if number(path) == n and not again.fullmatch(path)), "")
+    judged = {}  # each family's first completed review, by its place in the append-only ledger: who and its verdict
+    for row in events(repo, "reviews.jsonl")[0]:
+        if isinstance(row.get("order"), str) and isinstance(row.get("reviewer"), dict):
+            if family := re.match(r"orders/(\d+)-", row["order"]):
+                judged.setdefault(family[1], row)
+    for n, when, counts, group in found:
+        first = next((path for path in group if not again.fullmatch(path)), "")
         worker = ""  # its builder as the kernel reads the order; a bad order has the default one
         with contextlib.suppress(Refused):
-            worker = parse_order(texts.get(first, ""))[2]
+            worker = parse_order(group.get(first, ""))[2]
         labels = [("builder", worker or "default"),
                   *(("plan", plan) for plan in sorted(plans.get(n, ["no plan"]))),
                   ("week", "%d-W%02d" % when.isocalendar()[:2])]
         for one in [total, *(tally.setdefault(label, [0, 0, 0]) for label in labels)]:
             one[:] = [have + more for have, more in zip(one, counts)]
-    rate = lambda passed, merges: f"{round(100 * passed / merges)} %" if merges else "–"
+        who = judged.get(n, {}).get("reviewer", {})
+        if isinstance(sha := who.get("sha256"), str):  # by its first review's wrapper and model, and that review's verdict
+            one = tally.setdefault(("reviewer", table_cell(f"{sha[:12]} {who.get('model') or 'unknown'}")), [0, 0, 0])
+            tried = counts[1] + counts[2]  # merged or cut, either is one first review judged
+            one[:] = [one[0] + tried * (judged[n].get("verdict") == "survives"), one[1] + tried, one[2] + counts[2]]
     lines = [f"First-review pass, {start} to {end}: {total[0]} of {total[1]} merged families had no round file "
              f"({rate(*total[:2])}); {total[2]} cut."]
-    for table in ("builder", "plan", "week"):
+    for table in ("builder", "plan", "week", "reviewer"):
         lines += ["", f"| {table} | first-review pass | cut |", "|---|---|---|"]
         for label in sorted((label for kind, label in tally if kind == table), key=lambda one: (one == "no plan", one)):
             passed, merges, cuts = tally[table, label]
             shown = f"{rate(passed, merges)} ({passed} of {merges})" if merges else rate(passed, merges)
             lines.append(f"| {label} | {shown} | {cuts} |")
+    return "".join(f"{line}\n" for line in lines)
+
+def drafters(repo, ref, start, end):
+    """Per drafter model over start..end: drafts, mean turns, limit/failed counts and first-review pass rate, at ref."""
+    import book, book_check
+    rows = book.draft_rows(repo, ref)
+    strip = lambda name: re.sub(r"^[0-9]+-", "", name)
+    finished = sorted((row for row in rows if row["ended"] == "finished"), key=book_check.moment)
+    owner = {strip(row["draft"]): row["model"] for row in finished}
+    in_window = [row for row in rows if (when := utc(row["at"])) and start <= when.date() <= end]
+    tally = {}  # model -> [drafts, turns list, limits, failed, passed, merges, cuts]
+    slot = lambda model: tally.setdefault(model, [0, [], 0, 0, 0, 0, 0])
+    for row in in_window:
+        one = slot(row["model"])
+        one[0] += 1
+        if row["turns"] is not None:
+            one[1].append(row["turns"])
+        one[2] += row["ended"] == "limit"
+        one[3] += row["ended"] == "failed"
+    for n, _, counts, group in families(repo, ref, start, end):
+        first = next((path for path in group if not follow_on(n, path, group[path])), "")
+        slug = strip(Path(first).stem) if first else ""
+        one = slot(owner[slug] if slug and slug in owner else "no record")
+        one[4:] = [have + more for have, more in zip(one[4:], counts)]
+    lines = [f"Drafters, {start} to {end}: {len(in_window)} drafts in the book.", "",
+             "| drafter | drafts | turns, mean | stopped by a limit | failed | first-review pass | cut |",
+             "|---|---|---|---|---|---|---|"]
+    for model in sorted(tally, key=lambda one: (one == "no record", one)):
+        count, turns, limits, fails, passed, merges, cuts = tally[model]
+        mean = mean_tenths(turns) if turns else "–"
+        shown = f"{rate(passed, merges)} ({passed} of {merges})" if merges else rate(passed, merges)
+        lines.append(f"| {table_cell(model)} | {count} | {mean} | {limits} | {fails} | {shown} | {cuts} |")
     return "".join(f"{line}\n" for line in lines)
 
 def weekly(repo, main):
@@ -211,15 +283,18 @@ def main(args):
         raise Refused("--from and --to take a day as YYYY-MM-DD") from None
     if start > end:
         raise Refused("--from must not be after --to")
-    if args.passes and len(args.paths) > 1:
-        raise Refused("--passes reads one repository")
+    by_drafters = getattr(args, "drafters", False)
+    if args.passes and by_drafters:
+        raise Refused("--passes and --drafters cannot both be given")
+    if (args.passes or by_drafters) and len(args.paths) > 1:
+        raise Refused(f"{'--drafters' if by_drafters else '--passes'} reads one repository")
     repos = []
     for path in args.paths:
         if not (top := read(Path.cwd(), "-C", path, "rev-parse", "--show-toplevel").strip()):
             raise Refused(f"{path} is not a git repository")
         repos.append(Path(top).resolve())
-    if args.passes:
-        print(passes(repos[0], "HEAD", start, end), end="")
+    if args.passes or by_drafters:
+        print((drafters if by_drafters else passes)(repos[0], "HEAD", start, end), end="")
         return 0
     columns, names = [measure(repo, start, end) for repo in repos], [repo.name for repo in repos]
     if len(repos) > 1:

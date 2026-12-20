@@ -105,7 +105,7 @@ class TickCase(unittest.TestCase):
         self.git("config", "maintenance.auto", "false")
         (self.repo / ".gitignore").write_text(".ceo/\n")
         # Not under test: host space, load (test_sweep, test_flaky) and night (test_night).
-        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n')
+        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n')
         (self.repo / "orders").mkdir()
         # Each pass probes claude-auto's login: stubs answer, not this machine's.
         agent = self.tmp / "agent"
@@ -766,7 +766,7 @@ class Restart(TickCase):
         self.kernel.write_bytes(b'import os, sys\nif sys.argv[1:2] == ["tick"]:\n'
                                 b'    print(f"new code in pid {os.getpid()}", flush=True)\n' + self.original)
 
-    def test_the_kernels_own_tick_restarts_on_its_folders_new_code_once_nothing_of_it_is_at_work(self):
+    def test_the_kernels_own_tick_restarts_on_its_folders_new_code_while_work_runs(self):
         slug = "001-hold"
         self.commit_order(f"{slug}.md")
         reviewer_ready, reviewer_release = self.tmp / "reviewer", self.tmp / "review-release"
@@ -774,25 +774,18 @@ class Restart(TickCase):
             "--worker", self.model("wait", str(self.tmp / "pid"), str(self.release)),
             "--reviewer", self.model("review-wait", str(reviewer_ready), str(reviewer_release)))
         self.addCleanup(reviewer_release.touch)
-        self.wait_for((self.tmp / f"pid-{slug}").exists, "the kernel's worker started")
+        pid_file = self.tmp / f"pid-{slug}"
+        self.wait_for(pid_file.exists, "the kernel's worker started")
         self.new_code()
-        self.passes()
-        self.assertEqual(self.restarted(), [])
-        self.assertNotIn("new code in pid", output.read_text())
-        # A run may finish after a pass decided what to start. Keep work active across that
-        # handoff, so this test checks the review itself rather than relying on its timing.
-        handoff = ceo.claim(self.repo / ".ceo" / "decisions" / "handoff" / "launch")
-        try:
-            self.release.touch()
-            self.wait_for(reviewer_ready.exists, "the kernel's review started")
-        finally:
-            os.close(handoff)
-        self.assertEqual(self.read(slug)["state"], "done")
-        self.passes()
-        self.assertEqual(self.restarted(), [], output.read_text())
-        reviewer_release.touch()
         self.wait_for(lambda: f"new code in pid {proc.pid}\n" in output.read_text(),
-                      "the same tick process ran the new code")
+                      "the same tick process ran the new code while work ran")
+        os.kill(int(pid_file.read_text()), 0)
+        self.assertFalse(self.release.exists())
+        self.release.touch()
+        self.wait_for(reviewer_ready.exists, "the kernel's review started")
+        self.assertEqual(self.read(slug)["state"], "done")
+        reviewer_release.touch()
+        self.wait_for(lambda: (self.run_dir(slug) / "review.json").exists(), "the review finished")
         self.passes()
         self.assertEqual(self.read(slug, "review.json")["verdict"], "survives")
         self.assertEqual(len(self.restarted()), 1)
@@ -891,35 +884,32 @@ class Restart(TickCase):
         self.assertEqual(self.restarted()[0]["sentence"],
                          "the kernel's code changed (ceo_decisions.py), so this tick restarts")
 
-    def test_each_live_agent_decision_and_child_keeps_a_restart_waiting_silently(self):
+    def test_live_agents_decisions_and_children_do_not_hold_a_restart(self):
+        (self.repo / ".ceo").mkdir()
         started = {path.name: hashlib.sha256(path.read_bytes()).digest()
                    for path in self.repo.glob("*.py")}
         self.new_code()
-        output = io.StringIO()
         with kernel_patch("KERNEL", self.kernel), patch.object(ceo.os, "execv") as execute, \
-                patch.object(ceo.sys, "stdout", output):
+                patch.object(ceo.sys, "stdout", io.StringIO()):
             child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
             try:
                 ceo.restart_kernel(self.repo, {("run", "new"): child}, started, set())
-                execute.assert_not_called()  # the child has not claimed a lock yet
+                execute.assert_called_once_with(sys.executable, [sys.executable, *sys.argv])
             finally:
                 child.terminate()
                 child.wait(timeout=10)
             for name in ("locks/other.run", "locks/other.review", "locks/door.lock", "locks/night.lock",
                          "decisions/one/launch", "decisions/two/lock"):
                 with self.subTest(lock=name):
+                    execute.reset_mock()
                     lock = ceo.claim(self.repo / ".ceo" / name)
                     try:
                         ceo.sign(lock)
                         ceo.restart_kernel(self.repo, {}, started, set())
-                        execute.assert_not_called()
-                        self.assertEqual(self.restarted(), [])
-                        self.assertEqual(output.getvalue(), "")
+                        execute.assert_called_once_with(sys.executable, [sys.executable, *sys.argv])
                     finally:
                         os.close(lock)
-            ceo.restart_kernel(self.repo, {("run", "done"): child}, started, set())
-            execute.assert_called_once_with(sys.executable, [sys.executable, *sys.argv])
-        self.assertEqual(len(self.restarted()), 1)
+        self.assertEqual(len(self.restarted()), 7)
 
     def test_hashes_ignore_touches_and_tests_but_find_same_size_edits_new_and_removed_files(self):
         (self.repo / ".ceo").mkdir()

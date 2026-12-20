@@ -5,7 +5,7 @@ import shlex
 import subprocess
 import sys
 
-from test_ceo import order_text
+from test_ceo import CEILING_GATE, order_text
 from test_door import DoorCase
 
 
@@ -81,7 +81,8 @@ class RecordsMoved(DoorCase):
 
     def test_code_or_any_other_path_landing_during_the_gate_defers_the_door_as_today(self):
         for path in ("palette", "README.md", "board/pick.png", "test_other.py", "orders/README.md", "bugs/2/repro.sh",
-                     "routines/night.md"):
+                     "bugs/217/repro.sh", "bugs/218/repro.sh", "bugs/219/repro.sh", "bugs/221/repro.sh", "bugs/223/repro.sh",
+                     "bugs/225/repro.sh", "bugs/227/repro.sh", "bugs/229/repro.sh", "routines/night.md"):
             with self.subTest(path=path):
                 c = RecordsMoved()
                 c.setUp()
@@ -99,6 +100,42 @@ class RecordsMoved(DoorCase):
                 self.assertEqual(c.on_origin(f"{tested[1]}^2"), knocked)
                 self.assertEqual(c.server()[0]["state"], "MERGED")
                 self.assertTrue(c.settled(c.slug))
+
+    def test_removing_a_gate_dependency_during_the_check_requires_a_fresh_check(self):
+        self.check_changed_dependency('bugs/218/repro.sh', remove=True)
+
+    def test_editing_the_scale_reproduction_during_the_check_requires_a_fresh_check(self):
+        self.check_changed_dependency('bugs/228/repro.sh', remove=False)
+
+    def test_editing_the_map_credit_reproduction_during_the_check_requires_a_fresh_check(self):
+        self.check_changed_dependency('bugs/244/repro.sh', remove=False)
+
+    def check_changed_dependency(self, path, *, remove):
+        dependency = self.repo / path
+        dependency.parent.mkdir(parents=True)
+        dependency.write_text('exit 0\n')
+        self.commit_all('A reproduction used by the gate')
+        self.scene([path])
+        # The first check passes, then its input changes on main before the door pushes.
+        target = shlex.quote(path)
+        change = f'rm {target}' if remove else f'echo "exit 1" > {target}'
+        self.knock.write_text(f'set -e\ncd {shlex.quote(str(self.repo))}\n{change}\n'
+                              f'git commit -qm "Change the reproduction" -- {target}\ngit push -q origin main\n'
+                              f'git rev-parse HEAD >> {shlex.quote(str(self.knocks))}\n')
+        self.gate(f'sh {target} || exit 1\nsh {shlex.quote(str(self.knock))}')
+        door = self.door()
+        self.refused(door)
+        self.assertIn('main moved outside the record paths', door.stdout)
+        tested = self.marks.read_text().split()
+        self.assertEqual(len(tested), 1)
+        knocked = self.main()
+        again = self.door()
+        self.assertEqual(again.returncode, 2, again.stdout + again.stderr)
+        self.assertEqual(len(self.marks.read_text().split()), 2)
+        self.assertEqual(self.main(), knocked)
+        self.assertFalse(self.read(self.slug).get('merged'))
+        self.assertEqual(self.server()[0]['state'], 'OPEN')
+        self.assertEqual([row['what'] for row in self.read(self.slug)['door_failures']], ['./gate.sh'])
 
     def test_the_merged_tree_outside_the_record_paths_is_the_tested_joined_tree(self):
         self.scene(self.records)
@@ -201,3 +238,24 @@ class RecordsMoved(DoorCase):
         door = self.door()
         self.refused(door)
         self.assertIn("the records conflict", door.stdout)
+
+    def test_legacy_draft_archives_on_main_leave_with_the_join_and_main_fits_the_ceiling(self):  # bug 242
+        (self.repo / "gate.sh").write_text(CEILING_GATE)
+        (self.repo / "gate.sh").chmod(0o755)
+        self.commit_all("a 400-line ceiling")
+        result = self.reviewed("971-first")
+        self.assertEqual(result.get("done_when_exit"), 0, result)
+        archived = self.repo / "drafts/dropped/old/brief-946.md"
+        archived.parent.mkdir(parents=True)
+        archived.write_text("Supporting detail.\n" * 946)
+        (self.repo / "drafts/dropped/brief.txt").write_text("kept in history\n")
+        self.commit_all("main gets the old kernel's archives after the review")
+        before = self.main()
+        door = self.door()
+        self.assertEqual(door.returncode, 0, door.stdout + door.stderr)
+        self.assertEqual(self.server()[0]["state"], "MERGED")
+        self.assertEqual(self.git("--git-dir", str(self.origin), "ls-tree", "-r", "--name-only", "main", "--", "drafts"), "")
+        self.assertEqual(self.git("--git-dir", str(self.origin), "show", f"{before}:drafts/dropped/brief.txt"), "kept in history")
+        self.git("pull", "-q", "--ff-only", "origin", "main")
+        green = subprocess.run(["./gate.sh"], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual((green.returncode, green.stdout), (0, ""), green)

@@ -1,33 +1,10 @@
 """The ground of every layer: constants, the refusals, the clock, git, processes, records, locks, settings."""
-import argparse
-import ast
-import contextlib
-import ctypes
-import difflib
-import fcntl
-import functools
-import glob
-import hashlib
-import io
-import json
-import mmap
-import os
-import plistlib
-import re
-import shlex
-import shutil
-import signal
-import socket
-import stat
-import subprocess
-import sys
-import tempfile
-import time
+import argparse, ast, contextlib, ctypes, difflib, fcntl, functools, glob, hashlib, io, json, mmap
+import os, plistlib, re, shlex, shutil, signal, socket, stat, subprocess, sys, tempfile, time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from tools import ledger
+from tools import ledger, runtime
 HOST = socket.gethostname().split(".")[0]  # this machine's name, on each event line
-
 KERNEL = Path(__file__).resolve().with_name("ceo.py")  # what every tick and child runs
 GRACE = 5  # seconds a stopped process gets to exit cleanly before it is killed
 NET = 300  # seconds a call to the server gets before it counts as failed
@@ -40,10 +17,10 @@ HELD = {signal.SIGINT, signal.SIGTERM}
 GB, DAY = 10**9, 86400  # the floors' and the sweep's gigabyte, in bytes; a day, in seconds
 THREE_TODAY = "ended with an api error after three retries today: "  # a block heal() may retry
 NO_WORKER = "no `worker` is set in ceo.toml, and no claude program is on PATH"  # nothing to start
+WRITTEN_WRONG = "its order is written wrong:"  # how a run's reason begins when its worker called the order unpassable
 CHANGES = ("status", "--porcelain", "--untracked-files=all")  # all uncommitted, whatever the config
 class Refused(Exception):
     """The order cannot run; nothing has been created."""
-
 class Stopped(Exception):
     """ceo.py itself was told to stop."""
 def on_sigterm(signum, _frame):
@@ -117,49 +94,43 @@ def subreaper(on):
     return False
 def reap(procs):
     """Collect the dead among the adopted, never procs: a zombie still looks alive to whoever awaits its end."""
-    for pid in own_children() - {proc.pid for proc in procs}:
-        os.waitpid(pid, os.WNOHANG)
-def tree(group, known, orphans=False):
-    """Every live process in known, in group, or below one of them, including ones that left; with orphans, also the
+    for pid in own_children() - {proc.pid for proc in procs}: os.waitpid(pid, os.WNOHANG)
+def tree(group, known, orphans=False, skip=()):
+    """Every live process in known, in group(s), or below one of them, including ones that left; with orphans, also the
     adopted: children outside this process's own group, where the ps that lists them is."""
-    rows = process_table()
-    found = {pid for pid, ppid, pgid in rows if pid in known or pgid == group
-             or orphans and ppid == os.getpid() and pgid != os.getpgrp()}
-    while children := {pid for pid, ppid, _ in rows if ppid in found} - found:
-        found |= children
+    rows, groups, skip = process_table(), {group} if isinstance(group, int) else set(group), set(skip)
+    found = {pid for pid, ppid, pgid in rows if pid not in skip and (pid in known or pgid in groups
+             or orphans and ppid == os.getpid() and pgid != os.getpgrp())}
+    while children := {pid for pid, ppid, _ in rows if ppid in found} - found - skip: found |= children
     return found
 def signal_all(pids, group, sig):
-    for kill, target in [(os.kill, pid) for pid in pids] + [(os.killpg, group)]:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            kill(target, sig)
-def stop(proc, orphans=False):
-    """Stop proc and everything it started. Return the ids of those still seen alive after."""
-    group = proc.pid  # proc leads a session of its own, so its group id is its pid
+    groups = (group,) if isinstance(group, int) else group
+    for kill, target in [(os.kill, pid) for pid in pids] + [(os.killpg, one) for one in groups]:
+        with contextlib.suppress(ProcessLookupError, PermissionError): kill(target, sig)
+def stop(proc, orphans=False, *, known=(), groups=(), skip=()):
+    """Stop proc (or orphaned known pids and groups) and everything below. Return ids still alive after."""
+    group = proc.pid if proc is not None else set(groups)  # proc leads a session of its own, so its group id is its pid
     # Snapshot first: once a parent dies its children are re-parented and the tree is lost.
     # A reaped proc's pid is free for reuse, so it is only known while proc still runs.
-    victims = tree(group, {proc.pid} if proc.poll() is None else set(), orphans)
-    if not victims:
-        return []  # nothing to stop, and the group id may already belong to another process
+    victims = tree(group, ({proc.pid} if proc.poll() is None else set()) if proc is not None else set(known), orphans, skip)
+    if not victims: return []  # nothing to stop, and the group id may already belong to another process
     signal_all(victims, group, signal.SIGTERM)
     deadline = time.monotonic() + GRACE
     # Keep looking: a process started while the tree is being stopped is stopped too.
-    while time.monotonic() < deadline and (found := tree(group, victims, orphans)):
-        victims |= found
-        time.sleep(0.1)
+    while time.monotonic() < deadline and (victims := tree(group, victims, orphans, skip)): time.sleep(0.1)
     # Freeze before the kill, so nothing can start a process between the last look and the kill.
     frozen = set()
-    while fresh := tree(group, victims, orphans) - frozen:
+    while fresh := tree(group, victims, orphans, skip) - frozen:
         signal_all(fresh, group, signal.SIGSTOP)
         frozen |= fresh
-    signal_all(frozen, group, signal.SIGKILL)
-    proc.wait()
+    if frozen: signal_all(frozen, group, signal.SIGKILL)
+    if proc is not None: proc.wait()
     # Look once more: whatever is still seen alive now is reported, not hidden.
     deadline = time.monotonic() + GRACE
-    while (left := tree(group, victims | frozen, orphans)) and time.monotonic() < deadline:
+    while (left := tree(group, victims | frozen, orphans, skip)) and time.monotonic() < deadline:
         signal_all(left, group, signal.SIGKILL)
         time.sleep(0.1)
     return sorted(left)
-
 def run_bounded(cmd, cwd, log, timeout, survivors, stdin=None, **more):  # more: run_all's keep, started, env, errors
     """Run cmd under its clock; return exit code or None, report its group to started and leftover PIDs to survivors."""
     return run_all([(cmd, cwd, log, stdin or b"")], timeout, survivors, **more)[0]
@@ -173,8 +144,7 @@ def run_all(jobs, timeout, survivors, keep=(), started=None, env=None, errors=su
                 given.seek(0)  # below, a session of its own: its group is stopped without touching ceo.py itself
                 procs.append(subprocess.Popen(cmd, cwd=cwd, stdin=given, stdout=log, stderr=errors,
                                               start_new_session=True, pass_fds=keep, env=env))
-            if started:
-                started(procs[-1].pid)
+            if started: started(procs[-1].pid)
         deadline = time.monotonic() + timeout
         while any(proc.poll() is None for proc in procs) and time.monotonic() < deadline:
             if orphans: reap(procs)
@@ -183,8 +153,7 @@ def run_all(jobs, timeout, survivors, keep=(), started=None, env=None, errors=su
     finally:
         # A signal to ceo.py must not cut a stop short; it is handled once the stop is done.
         signal.pthread_sigmask(signal.SIG_BLOCK, HELD)
-        for proc in procs:
-            survivors.extend(stop(proc, orphans))
+        for proc in procs: survivors.extend(stop(proc, orphans))
         if orphans:
             reap(procs)
             subreaper(False)  # between jobs nothing is adopted
@@ -192,7 +161,6 @@ def run_all(jobs, timeout, survivors, keep=(), started=None, env=None, errors=su
 def mark(log, message):
     log.write(f"\n== ceo {now()}: {message}\n".encode())
     log.flush()
-
 def last_result(raw):
     """The last result line of a CLI's stream-json, or {}: it writes one for each turn, so the last says how it ended."""
     end = {}
@@ -201,7 +169,6 @@ def last_result(raw):
             found = json.loads(line)
             end = found if found.get("type") == "result" else end
     return end
-
 def api_error(log, since, began, code, answered):
     """Explain the last CLI result's api_error, or any exit within a minute without an answer; otherwise ""."""
     log.seek(since)
@@ -219,7 +186,6 @@ def retry(record, field, role, why):
     record[field] = "retry"
     record["retries"].append(now())
     return f"the {role} ended with an api error, so the next pass runs it again: {why}"
-
 def api_blocked(repo, record):
     """(day, why) for a review blocked by three api errors that day; other blocks and cut orders are final."""
     said, reason = f"the reviewer {THREE_TODAY}", record.get("reason")
@@ -259,6 +225,19 @@ def read_json(path, *none):
             return data
     return none[0] if none else {}
 read_json.there = Path.exists
+def read_hand(path):
+    """(exists, opening commit sha or None) for a landed-by-hand marker, from one nonblocking descriptor."""
+    try: fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except (FileNotFoundError, NotADirectoryError): return False, None
+    except OSError: return path.exists(), None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode): return True, None
+        with open(fd, "rb", closefd=False) as file: raw = file.read(257)
+    except OSError: return True, None
+    finally: os.close(fd)
+    found = re.match(rb"[ \t\r\n]*([0-9a-fA-F]{4,64})(?:[:,;.]?([ \t\r\n])|\Z)", raw)
+    return True, found[1].decode("ascii") if found and (found[2] or len(raw) <= 256) else None
+read_json.hand = read_hand
 def read_answer(path):
     """The object in a file a model wrote, or {}: only a regular file at path itself, never through a link, never
     waiting on a FIFO, and nothing raised for any bytes the model left there, nested past the parser's depth too."""
@@ -275,9 +254,9 @@ def read_answer(path):
     return {}
 def once():
     """A read_json that looks at each path once: all that share it take one version of a record, there or not."""
-    kept = functools.cache(lambda path: (path.exists(), read_json(path, None)))
+    kept, hands = functools.cache(lambda path: (path.exists(), read_json(path, None))), functools.cache(read_hand)
     read = lambda path, *none: found if (found := kept(path)[1]) is not None else none[0] if none else {}
-    read.there = lambda path: kept(path) != (False, None)
+    read.there, read.hand = lambda path: kept(path) != (False, None), hands
     return read
 def to_make(path, read=read_json):
     """True while the record at path is still to be made: there is none, or it says retry."""
@@ -289,18 +268,26 @@ def run_recorded(repo, slug, read=read_json):
     ran = {path.name for path in (ceo / "runs" / slug).glob("*")} != {"owner.json"}
     return any((ceo / where / slug).exists() and (where != "runs" or ran)
                for where in (("swept",) if again else ("runs", "wt", "swept")))
-
 def event(repo, kind, slug, sentence, at=None):
-    """Append one surface event to .ceo/events.jsonl, timestamped to the microsecond."""
-    line = json.dumps({"time": at or datetime.now(timezone.utc).isoformat(timespec="microseconds"),
-                       "event": kind, "slug": slug, "sentence": " ".join(sentence.split()), "host": HOST},
-                      ensure_ascii=False)  # one line, whatever a reason quoted from git held
+    """Append one surface event to .ceo/events.jsonl, timestamped to the microsecond, whole or rolled back."""
+    line = json.dumps({"time": at or datetime.now(timezone.utc).isoformat(timespec="microseconds"), "event": kind,
+                       "slug": slug, "sentence": " ".join(sentence.split()), "host": HOST}, ensure_ascii=False)
     try:
-        with open(repo / ".ceo" / "events.jsonl", "a", encoding="utf-8") as events:
-            events.write(line + "\n")
+        with open(repo / ".ceo" / "events.jsonl", "a+b", buffering=0) as log:
+            fcntl.flock(log, fcntl.LOCK_EX)
+            fd, written = log.fileno(), 0
+            size = st.st_size if stat.S_ISREG((st := os.fstat(fd)).st_mode) else None
+            view = memoryview((b"\n" if size and os.pread(fd, 1, size - 1) != b"\n" else b"") + f"{line}\n".encode())
+            try:
+                while written < len(view):
+                    if not (step := os.write(fd, view[written:])): raise OSError("short write")
+                    written += step
+            except BaseException:
+                if size is not None and written:
+                    with contextlib.suppress(OSError): os.ftruncate(fd, size)
+                raise
     except OSError as err:  # the work and its record stand without the line
         print(f"ceo: the event was not written: {line}: {err}", file=sys.stderr, flush=True)
-
 def events(repo, name="events.jsonl"):
     """The events of .ceo/<name> in the order written, and how many of its lines cannot be read."""
     path, found = repo / ".ceo" / name, []
@@ -325,7 +312,6 @@ def one_turn(work):  # work(repo, ...) in .ceo/asks.lock's turn: a CEO's ask che
         with open(repo / ".ceo" / "asks.lock", "a") as lock:  # flock is per open file: a turn taken inside a turn waits forever
             return fcntl.flock(lock, fcntl.LOCK_EX) or work(repo, *args, **kwargs)
     return turn
-
 def claim(path):
     """Hold path's lock or return None; inherited descriptors retain it until the last holder exits, including crashes."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -338,11 +324,9 @@ def claim(path):
     return fd
 def held(path):
     """True while some process holds the lock at path."""
-    if not path.exists():
-        return False
+    if not path.exists(): return False
     fd = claim(path)
-    if fd is not None:
-        os.close(fd)
+    if fd is not None: os.close(fd)
     return fd is None
 def sign(lock):
     """Write this holder's PID for agents(); the write dates the lock to when the agent began."""
@@ -363,7 +347,6 @@ def home():
 def claude_home():
     """$CLAUDE_CONFIG_DIR when not empty, else ~/.claude, made absolute: Claude Code's folder, never written."""
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude").expanduser().absolute()
-
 def register(repo):
     """List repo, one path a line, in $CEO_HOME/projects.txt, which the ears and ceo.py open read."""
     path = home() / "projects.txt"
@@ -377,7 +360,15 @@ def register(repo):
                 listed.write(("" if text.endswith("\n") or not text else "\n") + f"{repo}\n")
     except OSError as err:  # the work goes on unlisted: only the surfaces miss it
         print(f"ceo: {repo} is not listed in {path}: {err}", file=sys.stderr, flush=True)
-
+UNLISTED = "- this folder is not in `$CEO_HOME/fleet.json`, so the desk draws no card for it and the owner hears nothing it says: add it there"
+def own_entry(repo):
+    """This folder's own entry (no ssh) of $CEO_HOME/fleet.json, {} when it has none; None when no fleet here can be read,
+    which says nothing: a desk elsewhere pulls by ssh, and the pull says what it lacks. The one reader of the fleet's file."""
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):  # RecursionError and link loops too
+        ceos = json.loads((home() / "fleet.json").read_text(encoding="utf-8"))["ceos"]
+        return next((one for one in ceos if "ssh" not in one and Path(one["folder"]).expanduser().resolve() == repo.resolve()), {})
+def unlisted(repo):
+    return own_entry(repo) == {}
 def owner():
     """Read $CEO_HOME/OWNER.md (~/.ceo), creating it empty if absent; return its heading and text, or b"" if empty."""
     path = home() / "OWNER.md"
@@ -389,7 +380,6 @@ def owner():
     except (OSError, UnicodeDecodeError) as err:
         raise Refused(f"the owner's file {path} cannot be read: {err}") from None
     return f"# From the owner, for every project\n\n{text}\n\n".encode() if text else b""
-
 def lessons_page(repo, commit):
     """LESSONS.md as commit holds it, what this project's work has taught, under its heading; b"" if none or empty."""
     text = blob(repo, commit, "LESSONS.md").strip()
@@ -401,25 +391,36 @@ def shelf():
 def text_of(path):
     """The text of path, its line ends as written, a byte UTF-8 cannot read replaced; "" when there is no such file."""
     return path.read_bytes().decode("utf-8", "replace") if path.is_file() else ""
-
-def settings(repo, name="ceo.toml"):
-    """Parse repo/file (ceo.toml by default) as dotted keys: comments, tables, numbers, strings and booleans."""
-    path, conf, table = repo / name, {}, ""
-    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-    word = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*')"""  # a string; a value may also be a list of them on one line
+class Settings(dict):
+    """Parsed settings dict that also records declared [table] headers, empty or not."""
+    def __init__(self):
+        super().__init__()
+        self.tables = set()
+def parse_settings(text, name="ceo.toml"):
+    """Parse TOML text as dotted keys: comments, tables, numbers, strings, booleans and flat lists."""
+    conf, table = Settings(), ""
+    word = r"""(?:"(?:[^"\\]|\\.)*"|'[^']*')"""  # a string; a value may also be a list of scalars on one line
+    item = rf"(?:{word}|[\w.+-]+)"
     for number, line in enumerate(text.splitlines(), 1):
         found = re.fullmatch(rf"""\s*(?:\[\s*([\w.-]+)\s*\]|([\w.-]+)\s*=\s*({word}"""
-                             rf"""|\[\s*(?:{word}\s*,\s*)*(?:{word}\s*)?\]|[\w.+-]+))?\s*(?:#.*)?""", line)
+                             rf"""|\[\s*(?:{item}\s*,\s*)*(?:{item}\s*)?\]|[\w.+-]+))?\s*(?:#.*)?""", line)
         try:  # a line that is none of these leaves found None, and found[1] raises TypeError
-            table = found[1] + "." if found[1] else table
+            if "" in (found[1] or found[2] or "x").split("."): raise ValueError
+            if found[1]:
+                conf.tables.add(found[1])
+                table = found[1] + "."
             if found[2]:  # true and false as TOML writes them, a number or a string as Python reads it,
                 # but a single-quoted one, TOML's literal string, as written: its backslash escapes nothing.
-                value = re.sub(word, lambda s: repr(s[0][1:-1]) if s[0][0] == "'" else s[0], found[3])
-                conf[table + found[2]] = (found[3] == "true" if found[3] in ("true", "false")
-                                          else ast.literal_eval(value))
+                value = re.sub(rf"{word}|\b(?:true|false)\b", lambda s: repr(s[0][1:-1]) if s[0][0] == "'"
+                               else s[0].title() if s[0] in ("true", "false") else s[0], found[3])
+                conf[table + found[2]] = ast.literal_eval(value)
         except (TypeError, ValueError, SyntaxError):
             raise Refused(f"{name} cannot be read at line {number}: {line.strip()}") from None
     return conf
+def settings(repo, name="ceo.toml"):
+    """Parse repo/file (ceo.toml by default) as dotted keys: comments, tables, numbers, strings and booleans."""
+    path = repo / name
+    return parse_settings(path.read_text(encoding="utf-8", errors="replace") if path.is_file() else "", name)
 def origin(repo):
     """(url, owner/name) of origin, or None; a URL that is not GitHub's is its own name."""
     url = git("remote", "get-url", "origin", cwd=repo).stdout.strip()
@@ -444,7 +445,6 @@ def blob(repo, commit, path):
 def listed(repo, commit, *paths):
     """The files of commit, under paths when given, one path a line, never quoted (-z)."""
     return git("ls-tree", "-rz", "--name-only", commit, "--", *paths, cwd=repo).stdout.replace("\0", "\n")
-
 def commit_files(repo, base, files, message, what, *joined):
     """Commit {path: text or None} on base using an isolated index, joining parents; leave the folder untouched or refuse."""
     with tempfile.TemporaryDirectory() as away:
@@ -456,15 +456,23 @@ def commit_files(repo, base, files, message, what, *joined):
                 raise Refused(f"{what} is not saved: git {args[0]}: {' '.join(done.stderr.split())}")
             return done.stdout.strip()
         must("read-tree", base)
+        modes = {}
+        if existing := [path for path, text in files.items() if text is not None]:
+            seen = git("ls-tree", "-z", base, "--", *existing, **given)
+            if seen.returncode:
+                raise Refused(f"{what} is not saved: git ls-tree: {' '.join(seen.stderr.split())}")
+            for entry in filter(None, seen.stdout.split("\0")):
+                meta, path = entry.split("\t", 1)
+                if (mode := meta.split()[0]) in ("100644", "100755"):
+                    modes[path] = mode
         for path, text in files.items():
             if text is None:
                 must("update-index", "--force-remove", "--", path)
                 continue
             made = must("hash-object", "-w", "--stdin", input=text)
-            must("update-index", "--add", "--cacheinfo", f"100644,{made},{path}")
+            must("update-index", "--add", "--cacheinfo", f"{modes.get(path, '100644')},{made},{path}")
         parents = [arg for one in (base, *joined) for arg in ("-p", one)]
         return must("commit-tree", must("write-tree"), *parents, "-m", message)
-
 def follow(repo, commit, here, keep=()):
     """Move local main and its checkout from here to commit; delay stops until git finishes so no lock files remain."""
     on_main = git("symbolic-ref", "-q", "HEAD", cwd=repo).stdout.strip() == "refs/heads/main"

@@ -1,5 +1,6 @@
 """CPU progress between stall observations, kept apart from the files that clock a run."""
 from ceo_base import *
+from ceo_serves import JOIN_CAP, join_count
 
 def cpu_processes():
     """pid -> (parent, group, birth identity, CPU consumed). Zombies have finished their work."""
@@ -85,3 +86,55 @@ def run_activity(repo):
             live[run.stem] = progress
         write_json(path, samples)
     return live
+
+def decidable(repo, orders, families, rows):
+    """Mark stops the kernel cannot advance (written wrong, a round past round_cap, a merge check cut off three times in a
+    row, or at cap with door red twice or failed review) decidable now."""
+    import ceo_recheck  # a check cut off three times in a row
+    try:
+        cap = settings(repo).get("round_cap", 3)
+    except Refused:
+        cap = 3
+    if type(cap) is not int or cap < 1:
+        cap = 3
+    try:
+        from ceo_train import FIX_SINCE, can_revise
+    except ImportError:
+        FIX_SINCE = can_revise = None
+    ceo = repo / ".ceo"
+    log = text_of(ceo / "tick.log") if can_revise else ""
+    for path, order_row in orders.items():
+        slug = slugify(Path(path).stem)
+        row = rows.get(slug)
+        if not row or row.get("decidable") or row["state"] == "wait":
+            continue
+        family = families[path]
+        if order_row["cut"] or family["finished"] or family["latest"] != path:
+            continue
+        result = read_json(ceo / "runs" / slug / "result.json")
+        if "round_cap" in str(order_row.get("capped") or "") and not result:  # a round past the cap never starts
+            row["decidable"] = True
+            continue
+        if result.get("state") == "failed" and str(result.get("reason")).startswith(WRITTEN_WRONG):
+            row["decidable"] = True
+            continue
+        if ceo_recheck.held(result):  # its merge check cut off three times in a row: the decider's at once
+            row["decidable"] = True
+            continue
+        if result.get("state") != "done" or not (head := result.get("head")):
+            continue
+        review = read_json(ceo / "runs" / slug / "review.json")
+        at_cap = order_row["round"] >= cap or join_count(orders, family["members"]) > JOIN_CAP
+        failures = result.get("door_failures")
+        door_twice = isinstance(failures, (list, tuple)) and len(failures) >= 2
+        review_failed = review.get("verdict") == "fails" and review.get("commit") == head
+        if not (at_cap and (door_twice or review_failed)):
+            continue
+        if not door_twice and can_revise and can_revise(orders, family, path, review):
+            fresh = False
+            with contextlib.suppress(TypeError, ValueError):
+                fresh = datetime.fromisoformat(review.get("ended")) >= FIX_SINCE
+            if fresh and f": cannot revise {slug}:" not in log:
+                continue
+        row["decidable"] = True
+    return rows

@@ -13,11 +13,15 @@ default). An entry with `ssh`, a target as ssh takes it, so an alias of ~/.ssh/c
 is python3 by default, and all three pass as written, so a leading ~ expands there. `timeout` is the seconds any one
 command may take, 120 by default; each of `copies`, {"ssh": ..., "folder": ...}, gets the status files by scp, for a
 board kept on another host. Overlapping pulls of the same CEO into the same board are refused while one runs.
-A CEO's file is replaced, whole, only by output that is a status file of that CEO;
-else its last good file stays and one line says why. The file it writes gains `check`: what tools/recount.py, beside
-that kernel, counts of the plan at the commit the file names, else {"why": ...}; a failed recount never holds a file up. A file there that fails the same test, as an older pull could
-leave one, is said, kept and never copied. The pull exits 0 whatever CEO or copy failed; it fails when fleet.json
-cannot be pulled from (then nothing is pulled), and when no CEO has a status file.
+A CEO's file is replaced, whole, only by output that is a status file of that CEO and that counts no older commit
+than the file holds: the same one, or one the CEO's folder, knowing both, finds no ancestor of it (a clone that has
+not fetched the commit the file holds shows nothing); else its last good file stays and one line says why, naming the
+entry that is behind. It writes each file exactly as its kernel printed it. A file there that
+fails the same test, as an older pull could leave one, is said, kept and never copied. The pull exits 0 whatever
+CEO or copy failed; it fails when fleet.json cannot be pulled from (then nothing is pulled), and when no CEO has a
+status file. An empty `ceos` is pulled from only beside `deleted`, the list `ceo.py drop --project` keeps of the CEOs
+it deleted: the fleet whose last CEO was deleted pulls nothing and exits 0. A CEO that leaves fleet.json while it is
+pulled has no file written: the pull checks the list again under the CEO's lock, the one that delete takes too.
 
 It also writes the drawer $CEO_HOME/modules/tokens/ (contract v1: manifest.json, data.json), whole, every pull: what
 each CEO whose status file was pulled spent this week, at list price, from its project's .ceo/ledger*.jsonl, read by
@@ -26,6 +30,12 @@ is the ISO week by UTC days; the drawer is true for 30 minutes, or until the nex
 pull's clock, as `2026-12-02T10:00:00+03:00`; without it the host's clock is read. The drawer folder holds those two
 files and no more: one pull at a time writes them, and a temp file a killed pull left is removed. Dollars are summed,
 ranked and written exactly, never as floats, which overflow and round two different sums into one.
+
+Each pull also takes the roll call's reading once, by tools/rollcall.py's reading(), and leaves it, whole, as
+rollcall.json in the CEO home of every host an ssh entry names (CEO_HOME there, ~/.ceo by default): one more ssh a host,
+by the entry whose status file was pulled when one was, in its folder by its python as that file is read, its text on
+stdin; a folder gone or not entered leaves it in the login's home, where a python not named from that folder still
+keeps it. There, with no list of projects, the roll call prints it. A reading not taken, or a host that cannot be reached or refuses it, is one line and changes nothing else.
 
 install <folder> writes <folder>/ceo-kernel.fleet.plist, the LaunchAgent that runs pull every 300 s with this
 CEO_HOME and logs to $CEO_HOME/board/fleet.log, and prints the launchctl line that loads it (when a job of that
@@ -46,6 +56,7 @@ import re
 import secrets
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -62,8 +73,32 @@ LABEL = "ceo-kernel.fleet"
 SSH = ("-o", "BatchMode=yes", "-o", "ConnectTimeout=10")  # never a prompt; a host that does not answer fails in 10 s
 TIMEOUT = 120  # seconds any one command may take, unless fleet.json says otherwise
 GRACE = 5  # seconds a stopped command's process group gets to exit before it is killed
+LEFT = "it left fleet.json while it was pulled"  # deleted: its file is not written, and nothing more is said
 PULLS = 8  # CEOs pulled at once, so a hung host holds up only its own
 TOO_BIG = 10 ** 400  # no float holds a price past 1.8e308, so a week past this is an int no ledger booked
+# What each remote host runs, in a project's folder, to keep the roll call's reading, which arrives on stdin: written
+# beside, then put in place. A relative CEO_HOME names a folder of the login's home, never of the project's.
+LEAVE = """import os, sys, tempfile
+data = sys.stdin.buffer.read(65537)
+if len(data) > 65536 or data.count(b"\\n") != 1 or not data.endswith(b"\\n"):
+    sys.exit("the reading did not arrive whole")
+home = os.path.expanduser(os.environ.get("CEO_HOME") or "~/.ceo")
+home, tmp = os.path.abspath(os.path.join(os.path.expanduser("~"), home)), None
+try:
+    os.makedirs(home, exist_ok=True)
+    handle, tmp = tempfile.mkstemp(prefix=".rollcall.json.", suffix=".tmp", dir=home)
+    with os.fdopen(handle, "wb") as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(tmp, os.path.join(home, "rollcall.json"))
+except OSError as why:
+    try:
+        tmp and os.unlink(tmp)
+    except OSError:
+        pass
+    sys.exit("rollcall.json could not be written in " + home + ": " + (why.strerror or str(why)))
+"""
 
 
 class Wrong(Exception):
@@ -91,7 +126,8 @@ def config(path):
         raise Wrong(f"it cannot be read: {why.strerror}") from None
     except ValueError as why:
         raise Wrong(f"it is not JSON: {why}") from None
-    if not (isinstance(found, dict) and isinstance(found.get("ceos"), list) and found["ceos"]):
+    if not (isinstance(found, dict) and isinstance(found.get("ceos"), list)
+            and (found["ceos"] or isinstance(found.get("deleted"), list) and found["deleted"])):
         raise Wrong("it lists no CEO: it is an object whose `ceos` is a list of entries")
     limit = found.get("timeout", TIMEOUT)
     if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0:
@@ -141,14 +177,15 @@ def signal_group(group, sig):
             time.sleep(.02)
 
 
-def attempt(args, cwd, limit):
-    """What args prints, and None when it exited 0 within limit seconds, else why it failed. Past the limit its whole
-    process group is asked to stop, then killed; a process that left the group on purpose may keep running."""
+def attempt(args, cwd, limit, given=None):
+    """What args prints, given on its stdin, and None when it exited 0 within limit seconds, else why it failed. Past
+    the limit its whole process group is asked to stop, then killed; a process that left the group on purpose may keep
+    running."""
     try:
-        with subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, start_new_session=True) as proc:
+        with subprocess.Popen(args, cwd=cwd, stdin=subprocess.DEVNULL if given is None else subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as proc:
             try:
-                out, err = proc.communicate(timeout=limit)
+                out, err = proc.communicate(given, timeout=limit)
             except subprocess.TimeoutExpired:
                 for sig in (signal.SIGTERM, signal.SIGKILL):
                     signal_group(proc.pid, sig)
@@ -182,6 +219,13 @@ def fault(data, name):
     return None
 
 
+
+def uncounted(data):
+    """Whether a status file's book holds an intent without a whole merged and planned: its kernel predates the count."""
+    book = json.loads(data.decode("utf-8")).get("book")
+    return isinstance(book, dict) and isinstance(book.get("intents"), list) and any(isinstance(i, dict) and not all(
+        type(i.get(key)) is int and i[key] >= 0 for key in ("merged", "planned")) for i in book["intents"])  # a bool is no count
+
 def write_whole(path, data):
     """Atomically write a Path or (directory descriptor, filename), without reopening a pinned directory."""
     directory = None
@@ -203,34 +247,52 @@ def write_whole(path, data):
         raise
 
 
-def recount(entry, main, limit):
-    """What tools/recount.py counts of entry's plan at main, run as its board is; else {"why": why there is no count}."""
-    if not (isinstance(main, str) and re.fullmatch("[0-9a-f]{40,64}", main)):
-        return dict(why="the status file names no commit")
-    if "ssh" in entry:
-        there = f'cd {entry["folder"]} && {entry["python"]} "$(dirname {entry["kernel"]})/tools/recount.py" --at {main}'
-        out, why = attempt(["ssh", *SSH, entry["ssh"], there], None, limit)
-    else:
-        out, why = attempt([os.path.expanduser(entry["python"]), str(HERE / "recount.py"), "--at", main],
-                           os.path.expanduser(entry["folder"]), limit)
-    if why:
-        return dict(why=f"the recount {why}")
+def held(directory, name):
+    """The commit the board's file of name names, else None: a regular file, opened without waiting on a pipe."""
     try:
-        found = json.loads(out.decode("utf-8"))
-        counts = {key: found[key] for key in ("main", "at", "stages", "landed", "all")}
-        counts.update({"live": found["live"]} if "live" in found else {})  # the live intent, which an old kernel names not
-    except (ValueError, RecursionError, KeyError, TypeError):
-        return dict(why="the recount printed no counts")
-    if any(type(counts[key]) is not int or counts[key] < 0 for key in ("stages", "landed", "all")):
-        return dict(why="the recount printed counts that are no whole numbers")
-    if not isinstance(counts["at"], str):
-        return dict(why="the recount printed no time")
-    return counts if counts["main"] == main else dict(why="the recount read another commit")
+        handle = os.open(f"{name}.json", os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            return None
+        with open(handle, "rb", closefd=False) as file:
+            found = json.loads(file.read().decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        os.close(handle)
+    return found.get("main") if isinstance(found, dict) else None
 
 
-def checked(out, check):
-    """The status file out with check added as its last key, every byte before it as the kernel wrote it."""
-    return out.rstrip()[:-1].rstrip() + b',\n  "check": ' + json.dumps(check).encode() + b"\n}\n"
+def behind(entry, counted, last, limit):
+    """Why counted, the commit entry's board counted, may be older than last, the one its file holds; None when entry's
+    folder knows both and finds counted no ancestor of last. A folder that does not know last, as a clone that has not
+    fetched it, cannot show counted is newer: no commit descends from one its folder lacks, so the file stays."""
+    if counted == last or not all(isinstance(one, str) and re.fullmatch("[0-9a-f]{40,64}", one)
+                                  for one in (counted, last)):
+        return None
+    ask = ["merge-base", "--is-ancestor", counted, last]  # exits 0 for an ancestor, 1 for none, else it cannot tell
+    if "ssh" in entry:
+        _, why = attempt(["ssh", *SSH, entry["ssh"], " ".join(["git", "-C", entry["folder"], *ask])], None, limit)
+    else:
+        _, why = attempt(["git", "-C", os.path.expanduser(entry["folder"]), *ask], None, limit)
+    if why is not None and why.partition(":")[0] == "exited 1":
+        return None
+    where = f"{entry['ssh'] if 'ssh' in entry else entry['host']}:{entry['folder']} counted {counted[:12]}"
+    return f"{where}, older than the {last[:12]} that file holds" if why is None else (
+        f"{where}, not shown newer than the {last[:12]} that file holds: git {why}")
+
+
+def gone(name):
+    """Why name's file is not written, as fleet.json, read now, lists no CEO of name; None while it does or cannot
+    be read: a delete rewrites the list whole, so only a list read whole can say a CEO left it."""
+    try:
+        found = json.loads((home() / "fleet.json").read_text(encoding="utf-8"))
+        listed = [one.get("name") for one in found["ceos"] if isinstance(one, dict)]
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return None
+    return None if name in listed else LEFT
 
 
 def pull_one(entry, board, limit):
@@ -263,8 +325,10 @@ def pull_locked(entry, directory, limit):
         out, why = attempt([os.path.expanduser(entry["python"]), str(KERNEL), "board", "--name", name, "--host", host],
                            os.path.expanduser(entry["folder"]), limit)
     why = why or fault(out, name)
+    counted = None if why else json.loads(out).get("main")
+    why = why or behind(entry, counted, held(directory, name), limit)  # an older checkout never rolls the board back
+    why = why or gone(name)  # under the CEO's lock, which delete holds as it moves the file away
     if not why:
-        out = checked(out, recount(entry, json.loads(out).get("main"), limit))
         try:
             write_whole((directory, f"{name}.json"), out)
         except OSError as err:
@@ -385,6 +449,35 @@ def drawer(ceos, whys, limit, now):
         print(f"tokens: the drawer could not be written: {err.strerror or err}")
 
 
+def leave(ceos, whys, limit, now):
+    """Leave the roll call's reading, taken here once at now, on every host an ssh entry names, by one ssh a host: in
+    the entry's folder, by its python, as its status file is read, so a python named from that folder runs there too.
+    A cd that fails is no special builtin, so the shell goes on in the login's home: a folder gone costs the host no
+    reading when its python is named from anywhere else, and one named from that folder fails there in one line."""
+    hosts, rollcall = {}, None  # each ssh target's entry, one whose status file was pulled this time if there is one
+    for entry, why in zip(ceos, whys):
+        if "ssh" in entry and (entry["ssh"] not in hosts or why is None and hosts[entry["ssh"]][1] is not None):
+            hosts[entry["ssh"]] = entry, why
+    if not hosts:
+        return
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        import rollcall  # here, where a fault in the roll call costs the pull one line
+        data = rollcall.reading(home(), now or datetime.now(timezone.utc)).encode("utf-8")
+    except Exception as why:
+        said = str(why) if rollcall and isinstance(why, rollcall.Unread) else f"{type(why).__name__}: {why}"
+        print(f"the roll call's reading was not taken: {' '.join(said.split())}")
+        return
+    with ThreadPoolExecutor(max_workers=min(PULLS, len(hosts))) as pool:
+        whys = list(pool.map(lambda pair: attempt(["ssh", *SSH, pair[0]["ssh"], f"cd {pair[0]['folder']}; "
+                                                   f"{pair[0]['python']} -c {shlex.quote(LEAVE)}"], None, limit, data)[1],
+                             hosts.values()))
+    for target, why in zip(hosts, whys):
+        if why:
+            print(f"the roll call's reading was not left on {target}: {why}")
+
+
 def pull(now=None):
     path = home() / "fleet.json"
     try:
@@ -393,26 +486,34 @@ def pull(now=None):
         sys.exit(f"fleet: {path}: {why}; write it as {EXAMPLE} shows")
     board = home() / "board"
     board.mkdir(parents=True, exist_ok=True)
-    with ThreadPoolExecutor(max_workers=min(PULLS, len(ceos))) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(PULLS, len(ceos)))) as pool:
         whys = list(pool.map(lambda entry: pull_one(entry, board, limit), ceos))
+    for entry in [entry for entry, why in zip(ceos, whys) if why == LEFT]:
+        print(f"{entry['name']}: {LEFT}, so it has no file")
+    kept = [pair for pair in zip(ceos, whys) if pair[1] != LEFT]
+    ceos, whys = [entry for entry, _ in kept], [why for _, why in kept]
     files = []
     for entry, why in zip(ceos, whys):
         file = board / f"{entry['name']}.json"
         if why:
             print(f"{entry['name']}: " + ("kept the last file" if file.exists() else "has no file yet") + f": {why}")
         if file.exists():
+            data = b""
             try:
-                bad = fault(file.read_bytes(), entry["name"])
+                bad = fault(data := file.read_bytes(), entry["name"])
             except OSError as err:
                 bad = f"unreadable: {err.strerror}"
             if bad:  # a file written before this pull, by hand or by an older one
                 print(f"{entry['name']}: its file is kept and not copied: {bad}")
             else:
                 files.append(str(file))
+                if uncounted(data):
+                    print(f"{entry['name']}: its kernel copy is older than the count")
     drawer(ceos, whys, limit, now)
-    if not files:
+    leave(ceos, whys, limit, now)
+    if not files and ceos:
         sys.exit(f"fleet: no CEO of {path} has a status file in {board}")
-    for copy in copies:  # every other host's board folder keeps each status file too
+    for copy in copies if files else ():  # every other host's board folder keeps each status file too
         target = f"{copy['ssh']}:{copy['folder']}"
         for args in (["ssh", *SSH, copy["ssh"], f"mkdir -p {copy['folder']}"],
                      ["scp", "-q", *SSH, *files, f"{target}/"]):

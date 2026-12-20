@@ -67,6 +67,22 @@ name of its own, such as `codex-auto`, needs its line: `vendor.codex-auto = "ope
 `same_vendor_review = true`; so each block maps every vendor it builds with to another. An order with no
 `## Worker` is reviewed by `--reviewer`, else by `worker`, with no vendor check.
 
+## Who judged
+
+The model a reviewer runs lives in its wrapper, outside the repository, so every review records who judged:
+`review.json`'s `reviewer` is `{"command": ..., "sha256": ..., "model": ...}`, the sha256 of the bytes of the file
+the command's first word names (on PATH as the shell finds it), and the one line that file prints for
+`<wrapper> --print-model` (asked alone, in an empty folder, with no input, within 10 s), else `unknown`: a non-zero
+exit, no line or more than one. An agent CLI the kernel isolates (`claude`, `claude-auto`, or a program with an
+`isolation.<program>` line) is never asked, since it would start a session; its model is `unknown`. Readers of
+an older kernel's bare string read it as the command. Every review that ends `survives` or `fails` is also one
+line of `.ceo/reviews.jsonl` (`time`, `order`, `slug`, `commit`, `verdict`, `reviewer`), which no sweep removes;
+a line an earlier writer cut short is ended first, so each appended review reads back on its own.
+`ceo.py score --passes` adds a table `| reviewer | first-review pass | cut |`: each family by the wrapper hash
+(first 12 characters) and model of its first order's first review in `.ceo/reviews.jsonl`, a merged or cut family
+each one attempt, a pass only when that review's own verdict is `survives`. The `--print-model` probe runs in the
+review's own environment, so no kernel credential reaches it.
+
 ## API errors
 
 A run or review that meets an API error is `retry` on the next pass, three times a day, then `blocked`.

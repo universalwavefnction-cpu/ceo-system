@@ -38,7 +38,7 @@ class Week(unittest.TestCase):
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")
         (self.repo / ".gitignore").write_text(".ceo/\n")
-        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nnight = ""\ncleaner = ""\n')
+        (self.repo / "ceo.toml").write_text('disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nnight = ""\ncleaner = ""\n')
         self.git("add", "-A")
         self.git("commit", "-qm", "the kernel")
         self.git("remote", "add", "origin", str(origin))

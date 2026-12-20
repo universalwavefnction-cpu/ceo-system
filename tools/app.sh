@@ -12,7 +12,8 @@
 # Without an identity the build is unsigned and local. The build maps this home folder to /build and this checkout to
 # /src in the paths rustc writes into the binary. The bundle is built once, unsigned, and checked: one that still holds
 # either path stops there, before anything is signed, and codesign signs only that checked bundle. After the build it runs tools/menubar.sh, which puts the menu bar's plugin (app/menubar/) where SwiftBar
-# runs it, so the app and its menu bar come from one commit. It ends by printing the .app's path; nothing is published.
+# runs it, so the app and its menu bar come from one commit. The app finds the kernel at run time by kernel-checkout and
+# app-kernel in the CEO home, which this script writes; no path of it is built in. It ends by printing the .app's path; nothing is published.
 set -euo pipefail
 
 TAURI_CLI=2.12.4  # the one tauri-cli this app is built with
@@ -160,5 +161,14 @@ else
       "(xcrun notarytool store-credentials $profile); $local_note."
   fi
 fi
+# The app finds the kernel it runs tools/reach.py from when it runs, never by a path built into it: this checkout, in
+# kernel-checkout of the CEO home ($CEO_HOME, an empty one counting as unset, else ~/.ceo, as ceo_base.home() reads it).
+ceo_home=${CEO_HOME:-$HOME/.ceo}
+case $ceo_home in "~") ceo_home=$HOME ;; "~/"*) ceo_home=$HOME/${ceo_home#"~/"} ;; esac
+mkdir -p "$ceo_home"
+printf '%s\n' "$checkout" > "$ceo_home/.kernel-checkout.$$"
+mv -f "$ceo_home/.kernel-checkout.$$" "$ceo_home/kernel-checkout"
+printf '%s\n' "$checkout" > "$ceo_home/.app-kernel.$$"  # app-kernel, where the line to a CEO (tell.rs) finds it
+mv -f "$ceo_home/.app-kernel.$$" "$ceo_home/app-kernel"
 "$root/tools/menubar.sh"
 echo "$app"

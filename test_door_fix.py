@@ -98,8 +98,9 @@ class DoorBaseline(DoorCase):
         self.assertEqual(door.returncode, 0, door.stdout + door.stderr)
         self.assertTrue(self.read(second).get("merged"), self.read(second))
         self.assertEqual(bugs(), [f"bugs/{n}.md"], "a second bug was filed")
-        self.assertGreater(len(show(f"bugs/{n}.md")), len(text), "the second piece's report was not added to the bug")
-        self.assertIn(f"Bug {n}: reported again", self.git("--git-dir", str(self.origin), "log", "--format=%s", "main"))
+        self.assertEqual(show(f"bugs/{n}.md"), text, "the second piece's sighting was committed to main")
+        self.assertEqual(ceo.read_json(self.repo / ".ceo" / "bug-sightings.json")[n]["count"], 2)
+        self.assertNotIn(f"Bug {n}: reported again", self.git("--git-dir", str(self.origin), "log", "--format=%s", "main"))
 
     def test_a_piece_cut_while_its_gate_fails_as_main_does_files_no_bug(self):
         self.prepare()  # main's test_clock fails, and the joined gate cuts the order as it starts: each bug would land on main
@@ -200,7 +201,7 @@ class DoorFix(Project):
     def test_at_round_cap_no_round_is_filed_and_the_failure_goes_the_way_of_a_failed_review(self):
         slug = "053-red"
         with (self.repo / "ceo.toml").open("a") as config:
-            config.write("round_cap = 1\n")
+            config.write('round_cap = 1\nceo = ""\n')
         done = lambda: "attention" in self.ran(slug) or self.ran(slug, "review.json").get("verdict") == "fails"
         self.ordered(slug, order_text(f"test -f {slug}.txt"), "red", until=done)
         self.tick("--worker", self.model("red"), "--reviewer", self.model("clean"))  # a pass that could file a round
@@ -208,9 +209,8 @@ class DoorFix(Project):
         self.assertEqual((self.on_origin("main:orders/053-round-2.md"), list(self.repo.glob("orders/*round*"))),
                          ("", []))
         self.assertEqual((self.on_origin("main:test_red.py"), self.server()[0]["state"]), ("", "OPEN"))
-        # The CEO's path: 46 minutes on, it stalls by its readiness clock, and its bell rings.
-        snapshot = ceo.stall_snapshot(self.repo, ceo.ready_times(self.repo))
-        ceo.record_stalls(self.repo, snapshot, snapshot[slug]["last_progress"] + 46 * 60, 45)
-        ceo.ring(self.repo, snapshot, at=snapshot[slug]["state_time"] + 31 * 60)
+        # The CEO's path: marked decidable at once without waiting 45 minutes, and its bell rings.
         self.assertTrue((self.repo / ".ceo" / "stalls" / f"{slug}.json").exists())
+        snapshot = ceo.stall_snapshot(self.repo, ceo.ready_times(self.repo))
+        ceo.ring(self.repo, snapshot, at=snapshot[slug]["state_time"] + 31 * 60)
         self.assertEqual(len(list((self.repo / ".ceo" / "bells").glob(f"attention-{slug}-*"))), 1)

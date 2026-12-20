@@ -92,7 +92,7 @@ class FixCase(unittest.TestCase):
         self.repo = repo
         self.git("init", "-q", "-b", "main")
         (repo / ".gitignore").write_text(".ceo/\nSTATUS.md\n")
-        (repo / "ceo.toml").write_text(f'disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n{config}')
+        (repo / "ceo.toml").write_text(f'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\nnight = ""\ncleaner = ""\n{config}')
         return repo
 
     def git(self, *args, repo=None):
@@ -198,26 +198,27 @@ class Cases(FixCase):
                         (self.repo / ".ceo" / kind / "005-five.json").write_text("{}")
                 self.assertEqual(self.filed(head), [])
 
-    def test_at_round_cap_nothing_is_filed_and_the_stall_goes_to_the_ceo(self):
-        for at, (config, round_, filed) in enumerate((("", 3, False), ("", 2, True), ("round_cap = 2\n", 2, False),
+    def test_at_round_cap_a_revision_is_filed_once_and_a_revised_family_goes_to_the_ceo(self):
+        for at, (config, round_, below) in enumerate((("", 3, False), ("", 2, True), ("round_cap = 2\n", 2, False),
                                                       ("round_cap = 2\n", 1, True), ("round_cap = 1\n", 1, False))):
-            with self.subTest(config=config, round=round_):
-                self.project(f"cap-{at}", config)
-                self.order("003-three", "Three")
-                for n in range(2, round_ + 1):
-                    replaces = "003-three" if n == 2 else f"003-round-{n - 1}"
-                    self.order(f"003-round-{n}", f"Three: round {n}, its review's findings fixed",
-                               head=f"\nORDER: 003\nROUND: {n}\nREPLACES: orders/{replaces}.md\n")
-                head = self.commit()
-                slug = "003-three" if round_ == 1 else f"003-round-{round_}"
-                self.records(slug, head)
-                new = f"orders/003-round-{round_ + 1}"
-                self.assertEqual(self.filed(head), [f"{new}.md"] if filed else [])
-                if filed:  # the earlier round's suffix is taken off before the new one is put on
-                    self.assertEqual(ceo.parse_order(self.git("show", f"main:{new}.md") + "\n")[0],
-                                     f"Three: round {round_ + 1}, its review's findings fixed")
-                    continue
-                self.assertEqual(self.stalls(slug), [slug], "no stall for the CEO")
+            for revised in (False,) if below else (False, True):
+                with self.subTest(config=config, round=round_, revised=revised):
+                    self.project(f"cap-{at}-{int(revised)}", config)
+                    self.order("003-three", "Three", head="\nRevises: orders/001-one.md\n" if revised else "")
+                    for n in range(2, round_ + 1):
+                        replaces = "003-three" if n == 2 else f"003-round-{n - 1}"
+                        self.order(f"003-round-{n}", f"Three: round {n}, its review's findings fixed",
+                                   head=f"\nORDER: 003\nROUND: {n}\nREPLACES: orders/{replaces}.md\n")
+                    head, slug = self.commit(), "003-three" if round_ == 1 else f"003-round-{round_}"
+                    self.records(slug, head)
+                    new = f"orders/003-round-{round_ + 1}.md" if below else "orders/004-three-revised.md"
+                    want = [new] if below else ([] if revised else [f"orders/{slug}.cut", new])
+                    self.assertEqual(self.filed(head), want)
+                    if want:
+                        title = f"Three: round {round_ + 1}, its review's findings fixed" if below else "Three, revised: its last review's findings fixed"
+                        self.assertEqual(ceo.parse_order(self.git("show", f"main:{new}") + "\n")[0], title)
+                    if not below:
+                        self.assertEqual(self.stalls(slug), [slug] if revised else [], "no stall for the CEO")
 
     def test_a_round_already_on_main_is_not_recorded_again(self):
         self.order("004-four", "Four")
@@ -249,7 +250,8 @@ class Cases(FixCase):
         stub.write_text(f"#!{sys.executable}\n{NODE}")
         stub.chmod(0o755)
         env = {**self.env, "PATH": f"{stub.parent}:{self.env['PATH']}"}
-        bash = lambda script: subprocess.run(["bash", "-c", script], cwd=self.repo, env=env, capture_output=True)
+        bash = lambda script: subprocess.run(["bash", "-c", script], cwd=self.repo, env=env, stdin=subprocess.DEVNULL,
+                                             capture_output=True)
         for at, command in enumerate(COMMANDS):
             self.project(f"alone-{at}")
             self.order("002-two", "Two")
@@ -275,11 +277,10 @@ class Cases(FixCase):
                 self.assertIn(f"\n- Claim {i}.: `{command}`\n", made)
 
     def test_a_round_refused_is_suppressed_and_the_others_are_filed(self):
-        self.order("006-six", "Six")
+        (self.repo / "orders" / "006-six.md").write_text("# Six\n\n## Goal\nMissing done-when.\n")
         self.order("007-seven", "Seven")
         head = self.commit()
-        self.records("006-six", head, review={"findings": [{"claim": "A fence.", "command": f"true\n{FENCE}bash",
-                                                            "exit": 1, "counts": True}]})
+        self.records("006-six", head)
         self.records("007-seven", head)
         self.assertEqual(self.filed(head), ["orders/007-round-2.md"])
         self.assertEqual(self.filed(head), ["orders/007-round-2.md"], "tried again, refused")

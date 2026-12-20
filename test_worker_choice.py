@@ -59,7 +59,7 @@ class WorkerChoice(TickCase):
         """ceo.toml with no floor of the machine's: astra and opus are anthropic's, codex is openai's and
         plain, named for no vendor, claude's; anthropic's work is reviewed by the stub named anthropic."""
         (self.repo / "ceo.toml").write_text("\n".join([
-            "disk_floor_gb = 0", "ram_floor_gb = 0", 'night = ""', 'cleaner = ""', *lines,
+            "disk_floor_gb = 0", "ram_floor_gb = 0", "load_cap = 0", 'night = ""', 'cleaner = ""', *lines,
             "[workers]", f'astra = "{self.cmd("astra", "--drive")}"', f'opus = "{self.cmd("opus")}"',
             "[vendor]", 'astra = "anthropic"', 'opus = "anthropic"', 'codex = "openai"',
             "[reviewers]", f'anthropic = "{self.cmd(anthropic, "--review")}"',
@@ -87,10 +87,10 @@ class WorkerChoice(TickCase):
         self.assertEqual((self.repo / astra["worktree"] / "built").read_text(), "astra\n")
         # astra is anthropic's, so the reviewer [reviewers] maps anthropic to reviews it, not --reviewer.
         review = self.read("040-astra", "review.json")
-        self.assertEqual((review["verdict"], review["reviewer"]),
+        self.assertEqual((review["verdict"], review["reviewer"]["command"]),
                          ("survives", self.cmd("codex", "--review")))
         self.assertIn("marker: codex ran as the reviewer", self.log("040-astra", "review.log"))
-        self.assertEqual(self.read("041-plain", "review.json")["reviewer"], self.cmd("plain"))
+        self.assertEqual(self.read("041-plain", "review.json")["reviewer"]["command"], self.cmd("plain"))
         told = [json.loads(line) for line in (self.repo / ".ceo" / "events.jsonl").read_text().splitlines()]
         started = {one["slug"]: one["sentence"] for one in told if one["event"] == "started"}
         self.assertEqual(started, {
@@ -106,7 +106,7 @@ class WorkerChoice(TickCase):
         # codex is openai's, and [reviewers] maps openai to opus, whatever --reviewer says.
         review = self.ceo("review", "orders/042-codex.md", "--reviewer", self.cmd("plain"))
         self.assertEqual(review.returncode, 0, review.stderr)
-        self.assertEqual(self.read("042-codex", "review.json")["reviewer"], self.cmd("opus"))
+        self.assertEqual(self.read("042-codex", "review.json")["reviewer"]["command"], self.cmd("opus"))
         self.assertIn("marker: opus ran as the reviewer", self.log("042-codex", "review.log"))
 
     def test_a_changed_worker_alias_cannot_bypass_the_recorded_builders_vendor(self):
@@ -128,7 +128,7 @@ class WorkerChoice(TickCase):
         review = self.ceo("review", f"orders/{slug}.md")
         self.assertEqual(review.returncode, 0, review.stderr)
         record = self.read(slug, "review.json")
-        self.assertEqual((record["verdict"], record["reviewer"], record["commit"]),
+        self.assertEqual((record["verdict"], record["reviewer"]["command"], record["commit"]),
                          ("survives", self.cmd("opus"), result["head"]))
         self.assertIn("marker: opus ran as the reviewer", self.log(slug, "review.log"))
 
@@ -154,7 +154,7 @@ class WorkerChoice(TickCase):
         self.assertEqual(self.ceo("run", "orders/044-twins.md").returncode, 0)
         review = self.ceo("review", "orders/044-twins.md")
         self.assertEqual(review.returncode, 0, review.stderr)
-        self.assertEqual(self.read("044-twins", "review.json")["reviewer"], self.cmd("opus", "--review"))
+        self.assertEqual(self.read("044-twins", "review.json")["reviewer"]["command"], self.cmd("opus", "--review"))
         # A section of two lines names no one worker.
         self.commit_order("045-two.md", order_text("test -f built") + "\n## Worker\nastra\nopus\n")
         run = self.ceo("run", "orders/045-two.md")
@@ -182,7 +182,7 @@ class WorkerChoice(TickCase):
 
     def toml(self, *lines):
         """ceo.toml with no floor of the machine's and no [vendor] line: codex and gemini are vendors by name."""
-        (self.repo / "ceo.toml").write_text("\n".join(["disk_floor_gb = 0", "ram_floor_gb = 0", 'night = ""', 'cleaner = ""',
+        (self.repo / "ceo.toml").write_text("\n".join(["disk_floor_gb = 0", "ram_floor_gb = 0", "load_cap = 0", 'night = ""', 'cleaner = ""',
                                                        *lines]) + "\n")
 
     def test_ceo_tomls_worker_is_the_default_worker_and_reviewer_and_without_a_worker_section_no_vendor_check(self):
@@ -192,7 +192,7 @@ class WorkerChoice(TickCase):
         self.assertEqual(self.ceo("run", "orders/049-default.md").returncode, 0)
         review = self.ceo("review", "orders/049-default.md")
         self.assertEqual(review.returncode, 0, review.stderr)
-        self.assertEqual((self.read("049-default")["worker"], self.read("049-default", "review.json")["reviewer"]),
+        self.assertEqual((self.read("049-default")["worker"], self.read("049-default", "review.json")["reviewer"]["command"]),
                          (self.cmd("codex", "exec", "-"), self.cmd("codex", "exec", "-")))
         self.assertIn("marker: codex ran as the reviewer", self.log("049-default", "review.log"))
         self.assertEqual(ceo.default_worker(self.repo), self.cmd("codex", "exec", "-"))
@@ -204,7 +204,7 @@ class WorkerChoice(TickCase):
         self.assertEqual(ceo.default_worker(self.repo), ceo.default_worker())
         run = self.ceo("run", "orders/051-unread.md")
         self.assertEqual((run.returncode, run.stderr),
-                         (2, "ceo: refused: ceo.toml cannot be read at line 5: worker = codex exec.\n"))
+                         (2, "ceo: refused: ceo.toml cannot be read at line 6: worker = codex exec.\n"))
 
     def programs(self, folder, *names, kept=None, fails=()):
         """In folder, an executable for each name: a fake claude or claude-auto that fails the probe if named in fails."""
@@ -266,7 +266,7 @@ class WorkerChoice(TickCase):
         self.assertEqual(self.ceo("run", "orders/050-codex.md").returncode, 0)
         review = self.ceo("review", "orders/050-codex.md")
         self.assertEqual(review.returncode, 0, review.stderr)
-        self.assertEqual(self.read("050-codex", "review.json")["reviewer"], self.cmd("gemini", "--yolo"))
+        self.assertEqual(self.read("050-codex", "review.json")["reviewer"]["command"], self.cmd("gemini", "--yolo"))
         self.assertIn("marker: gemini ran as the reviewer", self.log("050-codex", "review.log"))
         # vendor.<program> still wins over the name, and any other program is claude's.
         for conf, model, vendor in (({}, "/x/codex exec -", "openai"), ({}, "gemini --yolo", "google"),

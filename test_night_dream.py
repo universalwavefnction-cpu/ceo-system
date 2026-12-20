@@ -50,7 +50,7 @@ class Scratch(unittest.TestCase):
         self.git(self.tmp, "init", "-q", "-b", "main", str(self.repo))
         at = datetime.now()
         (self.repo / ".gitignore").write_text(".ceo/\nSTATUS.md\n")
-        (self.repo / "ceo.toml").write_text(f'disk_floor_gb = 0\nram_floor_gb = 0\nnight = "{at - timedelta(minutes=1):%H:%M}'
+        (self.repo / "ceo.toml").write_text(f'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nnight = "{at - timedelta(minutes=1):%H:%M}'
                                             f'-{at + timedelta(minutes=59):%H:%M}"\n')
         self.commit("start")
         self.git(self.repo, "remote", "add", "origin", str(self.origin))
@@ -137,7 +137,7 @@ class CleanerAlone(Scratch):
         unless None, cleaner."""
         east = (hour - datetime.now(timezone.utc).hour + 12) % 24 - 12  # hours east of UTC, within half a day either way
         self.env["TZ"] = f"CLEANER{-east:+d}"  # POSIX counts the hours west of UTC
-        (self.repo / "ceo.toml").write_text(f'disk_floor_gb = 0\nram_floor_gb = 0\nnight = "{night}"\n'
+        (self.repo / "ceo.toml").write_text(f'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nnight = "{night}"\n'
                                             + ("" if cleaner is None else f'cleaner = "{cleaner}"\n'))
         self.page(SEEDED)
 

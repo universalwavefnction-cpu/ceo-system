@@ -118,11 +118,19 @@ class Bootstrap(unittest.TestCase):
         self.assertEqual((self.home / ".ceo" / "projects.txt").read_text(), f"{self.project}\n")
         self.assertRegex((self.project / "STATUS.md").read_text(), r"\nHealth: \S+, login ok, ")
         self.assertFalse(held(self.project / ".ceo" / "tick.lock"), "the first tick is still running")
-        agent = next((self.home / "Library" / "LaunchAgents").glob("*.plist"), None) or next(
-            (self.home / ".config" / "systemd" / "user").glob("*.service"))
+        # Each unit by its own name: the tick's agent and, beside it, the heartbeat's (a timer on Linux).
+        mac = self.home / "Library" / "LaunchAgents"
+        units = mac if mac.is_dir() else self.home / ".config" / "systemd" / "user"
+        heartbeat = (".heartbeat.plist", "-heartbeat.service", "-heartbeat.timer")
+        agents = [path for path in units.iterdir() if not path.name.endswith(heartbeat)]
+        self.assertEqual(len(agents), 1, sorted(units.iterdir()))
+        agent = agents[0]
+        beat = units / (f"{agent.stem}.heartbeat.plist" if units == mac else f"{agent.stem}-heartbeat.timer")
+        self.assertTrue(beat.is_file(), sorted(units.iterdir()))
         self.assertIn("--every=60.0", agent.read_text())
-        self.assertEqual(len(self.loaded()), 1, self.loaded())
-        self.assertIn(agent.stem.split(".", 1)[-1], self.loaded()[0])
+        self.assertEqual(len(self.loaded()), 2, self.loaded())
+        self.assertEqual([line.rsplit("/", 1)[-1].rsplit(" ", 1)[-1] for line in self.loaded()],
+                         [agent.name, beat.name], self.loaded())
         # Its one order: the worker's file, naming this host and committed, for a pull request needs a
         # commit, is what its done-when block waits for.
         title, done_when = parse_order((self.project / "orders" / "001-hello.md").read_text())[:2]
@@ -146,7 +154,7 @@ class Bootstrap(unittest.TestCase):
         # Host resource policy is covered elsewhere; this stub worker must actually finish.
         conf = self.project / "ceo.toml"
         self.assertIn("disk_floor_gb = 5\nram_floor_gb = 1\n", conf.read_text())
-        conf.write_text("disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\n")
+        conf.write_text("disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\n")
         self.assertEqual(self.bootstrap().returncode, 0)
         self.assertEqual(len(self.main()), 2)
         self.assertEqual((self.state / "created.log").read_text(), f"owner/ceo-trial-{NAME}\n")

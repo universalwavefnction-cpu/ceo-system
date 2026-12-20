@@ -20,6 +20,24 @@ CEO = Path(__file__).resolve().parent / "ceo.py"
 LIMIT = ("the worker, its process group and every process still below it are stopped; "
          "a process that detached itself on purpose may keep running.")
 
+# A project gate that fails (exit 42) while a tracked .py or .md file outside drafts/orders/ is over 400 lines (bug 242).
+CEILING_GATE = r"""#!/bin/sh
+exec python3 -I -B - <<'CHECK'
+import os, subprocess, sys
+from pathlib import Path
+bad = False
+for name in subprocess.check_output(["git", "ls-files", "-z", "--", "*.py", "*.md"]).split(b"\0"):
+    if not name or name.startswith(b"drafts/orders/"):
+        continue
+    path = Path(os.fsdecode(name))
+    lines = len(path.read_bytes().splitlines())
+    if lines > 400:
+        print(f"over limit: {path}: {lines} lines (limit 400)")
+        bad = True
+sys.exit(42 if bad else 0)
+CHECK
+"""
+
 # One stub worker; its first argument says how to behave.
 STUB = r'''
 import os, signal, subprocess, sys, time
@@ -113,7 +131,7 @@ class CeoRun(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         (self.repo / ".gitignore").write_text(".ceo/\n")
         # Host space and load are not under test here: test_sweep and test_flaky cover their policies.
-        (self.repo / "ceo.toml").write_text("disk_floor_gb = 0\nram_floor_gb = 0\nrecheck_wait = 0\n")
+        (self.repo / "ceo.toml").write_text("disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\n")
         (self.repo / "orders").mkdir()
         self.stub = self.tmp / "stub.py"
         self.stub.write_text(STUB)

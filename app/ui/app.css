@@ -1,5 +1,4 @@
-/* What the wall and the plan sheet (wall.css, plan.css) take from the app's first look: the window, the notes, the
-   questions, the thumbs and the box a thumb down opens. */
+/* The window: the reset, the body's type, #main filling it, and the board's notices (view.js) above the column. */
 :root { --win: #ffffff; --ink: #1d1d1f; --ink-2: #6e6e73; --ink-3: #a1a1a6;
   --text: -apple-system, BlinkMacSystemFont, system-ui, "Helvetica Neue", "Segoe UI", sans-serif; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -11,60 +10,3 @@ body { background: var(--win); font-family: var(--text); color: var(--ink); -web
 .note b { color: var(--ink); font-weight: 600; }
 .note.bad { background: #fdeeed; color: #a3261e; }
 .note code { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
-
-/* the box a thumb down opens, in the colours of the first look's desk */
-.tb-scrim {
-  color-scheme: light; --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", sans-serif;
-  --amber: #efbb78; --rose-b: #d57890; --sage-b: #85b692;
-  --amber-ink: #8a5a14; --rose-ink: #a1354f; --sage-ink: #37704a;
-  --surface: #ffffff; --card: #faf9f7; --ink: #1d2024; --ink-2: #4b5159; --ink-3: #62686f;
-  --ink-zero: #857f77; --line: rgba(29, 32, 36, .085); --line-strong: rgba(29, 32, 36, .15);
-  --pip: #cfcac2; --radius-card: 13px; --wash-rose: #fbecef; --card-hi: #fcfbfa;
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, .95), 0 1px 1px rgba(29, 32, 36, .03), 0 8px 18px -14px rgba(74, 62, 44, .22);
-  --go: var(--sage-b); --go-ink: var(--sage-ink); --wait: var(--amber); --wait-ink: var(--amber-ink);
-  --stop: var(--rose-b); --stop-ink: var(--rose-ink);
-  display: flex; flex-direction: column; height: 100%; background: var(--surface); color: var(--ink);
-  font: 15px/1.5 var(--font); letter-spacing: -.011em; font-variant-numeric: normal;
-}
-[data-standing="green"] { --s: var(--go); --s-ink: var(--go-ink); }
-[data-standing="yellow"] { --s: var(--wait); --s-ink: var(--wait-ink); }
-[data-standing="red"] { --s: var(--stop); --s-ink: var(--stop-ink); }
-[data-standing="grey"] { --s: var(--ink-3); --s-ink: var(--ink-2); }
-.sd { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--s, var(--pip)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--s, var(--pip)) 24%, transparent); }
-
-/* one CEO's questions */
-.r-asks { padding: 14px 20px; border: 1px solid var(--line); border-radius: var(--radius-card); background: linear-gradient(125deg, #fcfbfa, var(--card));
-  box-shadow: var(--shadow-card); font-size: 13.5px; }
-.r-asks h3 { font-size: 17px; font-weight: 500; letter-spacing: -.025em; }
-.r-asks[data-asks="0"] h3 { color: var(--ink-zero); }
-.r-ask { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; gap: 14px; align-items: baseline; padding: 8px 0 0; margin-top: 8px; border-top: 1px solid var(--line); }
-.r-ask b { font-weight: 600; color: var(--amber-ink); }
-.r-ask .q { color: var(--ink); overflow-wrap: anywhere; }
-.r-ask .since { font-size: 12.5px; color: var(--ink-3); white-space: nowrap; }
-/* The two thumbs, pills with a dark pressed one, and the box "I don't" opens over a dim scrim. */
-.thumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 14px; }
-.thumbs .cz-btn[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: var(--surface); }
-.thumbs [data-said] { margin: 0 0 0 6px; color: var(--ink-2); font-size: 13px; }
-.tb-scrim { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; background: rgba(0, 0, 0, .32); }
-.tb-box { width: min(420px, calc(100vw - 48px)); padding: 18px; border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: 0 18px 48px rgba(0, 0, 0, .28); }
-.tb-box h2 { margin: 0 0 6px; font-size: 16px; } .tb-box p { margin: 0 0 10px; color: var(--ink-2); font-size: 13px; }
-.tb-box textarea { box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid var(--line-strong); border-radius: 8px; font: 13px/1.4 var(--font); }
-.tb-box .cz-row { justify-content: flex-end; }
-
-/* dark: <html data-theme="dark">, resolved by the page from the system's */
-:root[data-theme="dark"] { color-scheme: dark; --win: #1b1b1c; }
-[data-theme="dark"] .tb-scrim {
-  color-scheme: dark; --surface: #1b1b1c; --card: #222223;
-  --ink: #edece9; --ink-2: #bab7b1; --ink-3: #908d87; --ink-zero: #6e6c67;
-  --line: rgba(255, 255, 255, .085); --line-strong: rgba(255, 255, 255, .15); --wash-rose: rgba(231, 149, 164, .13);
-  --amber-ink: #f2c792; --rose-ink: #f1a5b5; --sage-ink: #a3d4ae;
-  --shadow-card: inset 0 1px 0 rgba(255, 255, 255, .035), 0 1px 1px rgba(0, 0, 0, .25), 0 8px 18px -14px rgba(0, 0, 0, .6);
-  --card-hi: #272728; --pip: #4a4a4a;
-}
-/* :root weighs this over plan.css's .pl .r-asks, as the old rule's :is(.number-tile.house-row, …) did */
-:root[data-theme="dark"] .r-asks { background: linear-gradient(125deg, var(--card-hi), var(--card)); }
-[data-theme="dark"] .note { background: var(--card); }
-[data-theme="dark"] .note.bad { background: var(--wash-rose); color: var(--rose-ink); }
-.cz-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
-.cz-btn { height: 30px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--ink); font: 500 13px/1 var(--font); cursor: pointer; }
-.cz-btn:hover { border-color: var(--ink-3); }

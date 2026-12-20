@@ -52,8 +52,12 @@ class QueuedReview(TickCase):
         self.tick(*reviewer)
         self.assertEqual(ceo.read_json(self.repo / ".ceo/ready/001-queued.json").get("reason"), "")
         self.assertNotIn(line, (self.repo / "STATUS.md").read_text())
-        self.assertEqual(list((self.repo / ".ceo/decisions").glob("*/stall.json")), [], "a CEO was sent once the review ran")
-        self.assertFalse(mark.exists(), "the CEO command started once the review ran")
+        # Once the review ran the piece holds on a new stop, its attention (this project has no origin), which the guard
+        # hands the decider past its row's deadline (stall_minutes is 0 here); no CEO is ever sent for the queue.
+        sent = [ceo.read_json(one).get("row", {}).get("state") for one in (self.repo / ".ceo/decisions").glob("*/stall.json")]
+        self.assertIn("this project has no origin", ceo.read_json(self.run_dir("001-queued") / "result.json")["attention"])
+        self.assertEqual(set(sent) - {"result.json: attention"}, set(), "a CEO was sent for the queue once the review ran")
+        self.assertTrue(sent or not mark.exists(), "the CEO command started once the review ran")
 
 
 

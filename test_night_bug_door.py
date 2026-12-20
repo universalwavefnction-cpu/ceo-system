@@ -59,6 +59,47 @@ class NightBugDoor(NightCase):
         n = re.fullmatch(r"bugs/(\d+)\.md", bugs[0])[1]
         self.assertRegex(took, rf"ceo: started the run of orders/\d+-bug-{n}-reproduce\.md\n")
         self.assertFalse((self.repo / ".ceo" / "answers").exists())
+    def test_a_night_bug_whose_newest_round_was_cut_lately_opens_again_when_the_night_proves_it_again(self):
+        self.answering(CRASH)
+        first = self.night_now(self.night_at(-12), 60)
+        self.assertIn("bug 2 is filed", first["findings"][0].get("sent", ""), first["findings"])
+        old = next(path for path in self.files() if path.endswith("-bug-2-reproduce.md"))
+        header = f"\n\nORDER: {old[7:10]}\nROUND: 2\nREPLACES: {old}\n\n## Goal"
+        self.commit_order(f"{old[7:10]}-round-2.md", self.shown(old).replace("\n\n## Goal", header, 1))
+        (self.repo / f"orders/{old[7:10]}-round-2.cut").write_text("Cut after the second attempt.\n")
+        self.commit_all("Cut the latest round of bug 2")
+        self.assertIn(old, self.files())
+        self.assertNotIn(f"{old[:-3]}.cut", self.files(), "the first round stands uncut: only the newest is")
+        second = self.night_now(self.night_at(14), 60)
+        finding, = second["findings"]
+        self.assertIn("bug 2 is opened again", finding.get("sent", ""), finding)
+        self.assertNotIn("bugs/3.md", self.files())
+        self.assertEqual(len([p for p in self.files() if re.fullmatch(r"orders/\d+-bug-2-reproduce\.md", p)]), 2)
+    def test_a_cut_night_bug_proved_again_with_its_claim_reworded_opens_again_under_its_number(self):
+        self.answering(CRASH)
+        self.assertIn("bug 2 is filed", self.night_now(self.night_at(-12), 60)["findings"][0].get("sent", ""))
+        old, = [path for path in self.files() if path.endswith("-bug-2-reproduce.md")]
+        (self.repo / old).with_suffix(".cut").write_text("Cut after the last reproduction attempt.\n")
+        self.commit_all("Cut the latest reproduction order")
+        self.answering({**CRASH, "claim": "Parsing a traceback line crashes the program."})
+        finding, = self.night_now(self.night_at(14), 60)["findings"]
+        self.assertEqual((finding["command"], finding["exit"]), (CRASH["command"], 1), finding)
+        self.assertIn("bug 2 is opened again", finding.get("sent", ""), finding)
+        self.assertNotIn("bugs/3.md", self.files())
+    def test_a_night_bug_closed_lately_and_proved_again_by_its_command_respaced_and_reworded_opens_again(self):
+        self.answering(CRASH)
+        self.assertIn("bug 2 is filed", self.night_now(self.night_at(-12), 60)["findings"][0].get("sent", ""))
+        report = self.repo / "bugs" / "2.md"
+        report.write_text(report.read_text() + "\n## Closed\n\n2026-12-01 10:00: fixed by orders/099-bug-2-fix.md.\n")
+        self.commit_all("Bug 2: closed")
+        respaced = CRASH["command"].replace("; ", ";   ").replace("python3 -c", "python3  -c")
+        self.answering({"claim": "A line with no equals sign brings parse() down.", "command": respaced})
+        finding, = self.night_now(self.night_at(14), 60)["findings"]
+        self.assertEqual(finding["exit"], 1, finding)
+        self.assertIn("bug 2 is opened again", finding.get("sent", ""), finding)
+        self.assertNotIn("bugs/3.md", self.files())
+        self.assertIn("\n## Opened again\n", self.shown("bugs/2.md"))
+        self.assertNotRegex(self.shown("bugs/2.md"), r"(?m)^## Closed$")
     def test_a_draft_an_older_night_left_goes_to_the_bug_door_in_one_commit_and_no_finding_is_sent_twice(self):
         (self.repo / "drafts" / "orders").mkdir(parents=True)
         found = f"Claim: {json.dumps(CRASH['claim'])}\nCommand: {json.dumps(CRASH['command'])}\n"

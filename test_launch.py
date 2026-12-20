@@ -180,6 +180,11 @@ class Launch(unittest.TestCase):
     def opened(self, repo=None, again=False, prefix=(), prompt=None):
         last = json.loads(self.records("agent.log")[-1])
         last.pop("at")
+        *last["args"], flag, settings = last["args"]  # a claude chat's hooks keep its pen fresh
+        beats = [one[0]["hooks"][0]["command"] for one in json.loads(settings)["hooks"].values()] if flag == "--settings" else []
+        self.assertEqual([shlex.split(one)[1:] for one in beats], [[str(KERNEL / "ceo.py"), "pen", str(repo or self.repo), event]
+                                                                   for event in ("UserPromptSubmit", "PostToolUse")],
+                         flag)  # the project named: a hook runs wherever the chat's shell stands, and its event
         self.assertEqual(last, {"cwd": str(repo or self.repo),
                                "args": [*prefix, *(["--continue"] if again else []),
                                         "--append-system-prompt",

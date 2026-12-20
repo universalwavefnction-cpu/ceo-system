@@ -84,8 +84,11 @@ class Door(DoorCase):
             self.assertEqual(call["checkout"], "", call)
 
     def test_a_review_that_fails_or_is_blocked_never_merges(self):
-        self.one_round()  # the door's refusal alone is under test: test_fix files the round of a failed review
-        self.reviewed("042-fails", reviewer="doubt")
+        self.one_round()  # the door's refusal alone is under test: already revised at round_cap=1 so fix_moves files nothing
+        self.commit_order("042-fails.md", order_text("test -f 042-fails.txt").replace(
+            "\n## Goal", "\nRevises: orders/000-prior.md\n\n## Goal", 1))
+        self.assertEqual(self.ceo("run", "orders/042-fails.md", "--worker", self.model("own")).returncode, 0)
+        self.ceo("review", "orders/042-fails.md", "--reviewer", self.model("doubt"), "--timeout=1800")
         self.reviewed("043-blocked", reviewer="endless", timeout=1)
         main = self.main()
         door = self.door()
@@ -169,8 +172,8 @@ class Door(DoorCase):
         self.assertEqual(self.door().returncode, 1)
         self.assertNotIn("attention", self.read("047-b"))
         self.assertRegex(self.read("047-b", "review.json")["door"],
-                         r"^\./gate\.sh exited 1 on the joined commit [0-9a-f]{40}; on its retry, "
-                         r"\./gate\.sh exited 1 on the joined commit [0-9a-f]{40}\.\n\n    ")
+                         r"^\./gate\.sh exited 1 on the joined commit [0-9a-f]{40}: gate-test: \(no output\); on its retry, "
+                         r"\./gate\.sh exited 1 on the joined commit [0-9a-f]{40}: gate-test: \(no output\)\.\n\n    ")
         self.assertEqual((self.main(), self.server()[1]["state"]), (main, "OPEN"))
         self.assertTrue((self.repo / ".ceo" / "wt" / "047-b").is_dir())
 

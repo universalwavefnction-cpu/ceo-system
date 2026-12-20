@@ -107,12 +107,10 @@ class Map(DoorCase, Board):
                   row("004-receipt", "queued", "plans/two.md", "The receipt")]
         found = self.board()
         self.assertEqual(found["maps"], [
-            dict(intent="intents/build.md", title="Ship the shop", open=True, words=BUILD.split("\n\n")[1],
-                 scope=dict(signed=6, added=0, cut=0), stages=[
+            dict(intent="intents/build.md", title="Ship the shop", open=True, words=BUILD.split("\n\n")[1], stages=[
                 stage("Foundations", [one], state="done", done_at=max(cart, pay), orders=first),
                 stage("Checkout", [two], ["design studio"], "running", orders=second), *later]),
-            dict(intent="intents/plain.md", title="A plain intent", open=True, words="Outcome: x.", stages=[],
-                 scope=dict(signed=0, added=0, cut=0)),
+            dict(intent="intents/plain.md", title="A plain intent", open=True, words="Outcome: x.", stages=[]),
             dict(intent="intents/old.md", title="The old intent", open=False, closed="by hand", words="",
                  stages=[stage("Long done", [one], state="done", done_at=max(cart, pay), orders=first)])])
         # The stage that finished stays on the map, though its plan has left the wave.
@@ -195,7 +193,7 @@ class Edges(TickCase, Board):
         stuck = dict(blank("plans/stuck.md", "Stuck", "filed"), orders=1)
         gone = [row("001-gone", "cut", "plans/cut.md", "Gone")]
         self.assertEqual(self.board()["maps"], [dict(intent="intents/edge.md", title="edge", open=True,
-                                                         words="Outcome: no title line.", scope=dict(signed=4, added=0, cut=0), stages=[
+                                                         words="Outcome: no title line.", stages=[
             stage("All cut", [cut], state="done", orders=gone),
             stage("Broken", [broken], state="running", orders=unfiled("plans/broken.md", "Filed, though it lists nothing")),
             stage("Stuck", [stuck], state="running", orders=[row("002-stuck", "held", "plans/stuck.md", "Stuck")]),

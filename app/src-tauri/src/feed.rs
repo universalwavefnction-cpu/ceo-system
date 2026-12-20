@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// `$CEO_HOME`, else `$HOME/.ceo`: the CEO home, read as the kernel's `ceo_base.home()` reads `CEO_HOME` (empty counts
-/// as unset; `~` is the home folder, `~name` that user's). The thumbs are kept in it (`thumbs.rs`).
-pub(crate) fn ceo_home() -> PathBuf {
+/// as unset; `~` is the home folder, `~name` that user's).
+pub fn ceo_home() -> PathBuf {
     ceo_home_of(std::env::var_os("CEO_HOME"), std::env::var_os("HOME"), user_home)
 }
 

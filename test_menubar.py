@@ -1,16 +1,9 @@
-"""The menu bar's plugin (app/menubar/build.30s.py) decides nothing: it gives the board folder, as feed.rs gives it, to the
-desk's rulebook (app/ui/model.js) run by Node, and draws the model it returns. On one board folder holding every case of
-the rules, its title and what its panel says (the head, the tiles, the pills and the foot) are what the model says; a
-rulebook and a drawing beside it, `.model.mjs` and `.panel.py` as tools/menubar.sh installs them, are the ones it runs; a
-rulebook that fails still prints a plain title. Each test reads the clock when it builds its folder, never at import. The
-chips and the panel's drawing are stood in for, so Pillow need not be here."""
-import contextlib
+"""The menu bar's plugin (app/menubar/build.30s.py) prints each project's book from the board folder, counting nothing of
+its own, with no external runtime or drawing. Its installer (tools/menubar.sh) places the plugin alone, keeps the
+owner's .swiftbarignore lines, and removes the older rulebook and panel drawing."""
 import importlib.util
-import io
 import json
 import os
-import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,13 +11,11 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest import mock
 
-from test_app import MODEL, NODE, RUN, feed
-
-PLUGIN = Path(__file__).resolve().parent / "app" / "menubar" / "build.30s.py"
-INSTALLER = Path(__file__).resolve().parent / "tools" / "menubar.sh"
-HOUR = 3600
+ROOT = Path(__file__).resolve().parent
+PLUGIN = ROOT / "app" / "menubar" / "build.30s.py"
+INSTALLER = ROOT / "tools" / "menubar.sh"
+IN = "\u2003\u2003"
 
 
 def load(path):
@@ -35,181 +26,143 @@ def load(path):
 
 
 menubar = load(PLUGIN)
+OPEN = f" | {menubar.OPEN}"
 
 
-def status(name, *maps, said=60, ticked=60, rows=(), **more):
-    """A status file stamped `said` seconds before now and ticked `ticked` before; None leaves the stamp out."""
-    return dict(ceo=name, status=dict(rows=[dict(slug=f"{at}", state=state) for at, state in enumerate(rows)]),
-                wave={}, maps=list(maps), said=said, ticked=ticked, **more)
+def book(intents, says=None, needs=(), fixes=None):
+    """A book in the new shape: no percent, built or total (row 1 of order 967)."""
+    return dict(says=says, age=None, needs=list(needs), intents=list(intents), fixes=fixes or dict(built=0, building=0, stuck=0))
 
 
-def intent(*rows, open=True, proven="none", **stage):
-    """One stage of rows: a word is a row in that state, anything else is a row as it stands."""
-    return dict(open=open, stages=[dict(proven=proven, **stage, orders=[dict(state=row) if isinstance(row, str) else row
-                                                               for row in rows])])
+def intent(title, merged, planned, state, **more):
+    return dict(intent=f"intents/{title.lower().replace(' ', '-')}.md", title=title, merged=merged, planned=planned,
+                state=state, **{"steps": [], **more})
 
 
-def board(folder):
-    """Every case of the rules, stamped from the clock read now; returns that clock, in whole seconds."""
-    now = int(time.time())
-    stamp = lambda seconds: datetime.fromtimestamp(now - seconds, timezone.utc).isoformat()
-    files = {
-        "kernel": status("kernel", intent(*["landed"] * 2, *["queued"] * 17, state="running"), intent("landed", proven="passed"),
-                         rows=["waiting", "waiting", "running"]),  # the running intent's 2 of 19, 10%, where rounding says 11
-        "apart": status("Named apart", intent("landed", "cut", "weird", [1]), said=3 * HOUR, ticked=3 * HOUR,
-                        rows=["waiting"]),  # not reached: a cut row, an unknown state, no object
-        "closed": status("closed", intent("landed", "landed", proven="passed"), intent("queued", open=False),
-                         intent("queued", open="true"), ticked=25 * HOUR),  # stopped a day, its plan owed
-        "halted": status("halted", intent("landed", "queued", proven="passed"), ticked=2 * HOUR, rows=["waiting"]),
-        "cut": status("only cut", intent("cut")),  # a map that needs nothing
-        "bare": dict(status("bare", ticked=3 * 24 * HOUR, rows=["waiting"]), maps=None),  # resting: no maps
-        "empty": status("empty", dict(open=True, stages=[]), ticked=2 * HOUR),  # stopped, no stage
-        "spent": status("spent", intent("landed", "queued"), spent=dict(back="5pm")),  # its login spent
-        "zz-kernel": status("kernel", intent("landed")),  # a second file of one CEO
-        "all": status(" ALL ", intent("landed")),
-        "notes": [1, 2],
-        ".hidden": status("hidden", intent("landed")),
-    }
-    for name, one in files.items():
-        if isinstance(one, dict):
-            said, ticked = one.pop("said"), one.pop("ticked")
-            one.update({key: stamp(seconds) for key, seconds in (("time", said), ("last_tick", ticked)) if seconds})
-        (folder / f"{name}.json").write_text(json.dumps(one))
-    (folder / "binary.json").write_bytes(b"\xff\xfe{}")  # not UTF-8
-    (folder / "dir.json").mkdir()
-    return now
-
-
-def said(plugin, home, now=None):
-    """What plugin's main prints with home as the CEO home, each chip stood in for by its look, and what its panel says."""
-    out, panels = io.StringIO(), []
-    with mock.patch.dict(os.environ, CEO_HOME=str(home), OS_APPEARANCE="Light"), \
-            mock.patch.object(plugin, "chip", lambda look, tok: f"chip:{look}"), \
-            mock.patch.object(plugin, "picture", lambda panel, tok: panels.append(panel) or ("panel", 100)), \
-            mock.patch.object(plugin.time, "time", return_value=time.time() if now is None else now), \
-            contextlib.redirect_stdout(out):
-        plugin.main()
-    return out.getvalue().splitlines(), (panels or [None])[0]
-
-
-def words(panel):
-    """The panel a line a part, as the owner reads it: the head, each tile, each pill, the foot."""
-    head, ask = panel["head"], lambda owed: [f"{owed} ask"] if owed else []
-    yield " · ".join([f"{head['share']} {head['said'][0]}", *head["said"][1:], *ask(head["asks"])])
-    for one in panel["tiles"]:
-        yield " · ".join([f"{one['share']} {one['name']} {one['age']} +{one['top']}", *ask(one["asks"]), *[one["tail"]] * bool(one["tail"])])
-    yield from (one["text"] for one in panel["pills"])
-    yield panel["foot"]["text"]
-
-
-def drawn(plugin, home, now=None):
-    """The menu's title and divider, then what its panel says a line a part; or the menu as printed, with no panel."""
-    lines, panel = said(plugin, home, now)
-    return lines if panel is None else [*lines[:2], *words(panel)]
-
-
-@unittest.skipUnless(NODE, "node is not installed, and the app's rules run in it")
-class MenuBar(unittest.TestCase):
+class Book(unittest.TestCase):
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        self.home = Path(scratch.name).resolve()  # as the plugin finds itself: /var is /private/var
-        (self.home / "board").mkdir()
-        self.now = board(self.home / "board")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.folder = self.home / "board"
+        self.folder.mkdir()
+        self.now = time.time()
 
-    def model(self):
-        done = subprocess.run([NODE, "--input-type=module", "-e", RUN % (json.dumps(MODEL.as_uri()), self.now * 1000)],
-                              input=json.dumps(feed(self.home / "board")), capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
+    def put(self, name, book=None, ago=60, **more):
+        stamp = datetime.fromtimestamp(self.now - ago, timezone.utc).isoformat(timespec="seconds")
+        one = dict(ceo=name, time=stamp, status=dict(rows=[]), wave={}, **({} if book is None else {"book": book}), **more)
+        (self.folder / f"{name}.json").write_text(json.dumps(one))
 
-    def test_the_feed_is_feed_rs_and_the_menu_is_what_the_rulebook_says(self):
-        self.assertEqual(menubar.feed(self.home / "board"), feed(self.home / "board"))
-        (printed, panel), m = said(menubar, self.home), self.model()
-        lines, fleet = drawn(menubar, self.home), m["fleet"]
-        self.assertEqual((fleet["percent"], fleet["proven"], fleet["asks"]),
-                         (24, dict(passed=3, stages=6, percent=50), 4))  # kernel's live intent, closed, halted, only cut and spent
-        self.assertEqual(printed, ["24% · 4 need you | image=chip:stopped", "---", " | image=panel width=468 height=100 " + menubar.OPEN])
-        self.assertEqual(lines[2], "24% of the plan has landed · +0 on top · 5 plans · 4 ask")
-        apart, day = (next(one["standing"]["why"] for one in m["ceos"] if one["name"] == name) for name in ("Named apart", "closed"))
-        halted = next(one["standing"]["why"] for one in m["ceos"] if one["name"] == "halted")
-        self.assertEqual(lines[3:9], [
-            "– only cut 1m +0 · not checked", "10% kernel 1m +0 · 2 ask · not checked", "50% spent 1m +0 · login spent · back 5pm",
-            f"50% Named apart 3h +0 · 1 ask · no answer · {apart}", f"100% closed 1m +0 · stopped · {day}",
-            f"50% halted 1m +0 · 1 ask · stopped · {halted}"])  # the desk's order and the desk's words
-        tiles = {one["name"]: one for one in panel["tiles"]}
-        self.assertEqual(tiles["Named apart"]["look"], "lost")  # not reached: its number hollow
-        self.assertEqual([name for name, one in tiles.items() if one["stopped"]], ["closed", "halted"])  # their words in coral
-        self.assertEqual(lines[9:-1], ["empty · stopped", "resting: bare"])
-        self.assertEqual(panel["pills"][0]["red"], True)
-        self.assertRegex(lines[-1], r"^Read \d\d:\d\d · not checked · ")
-        self.assertTrue(lines[-1].endswith(" · 6 of 7 reached · unreadable: all, binary, notes, zz-kernel"), lines[-1])
-        self.assertFalse(panel["foot"]["live"])  # not all reached: the foot's dot is late
-        self.assertEqual([one["name"] for one in m["unreadable"]], ["all", "binary", "notes", "zz-kernel"])
-
-    def test_the_pills_put_a_standing_first_and_say_the_orders_on_top(self):
-        board = self.home / "board"
-        for old in board.iterdir():
-            shutil.rmtree(old) if old.is_dir() else old.unlink()
-        now = int(time.time())
-        stamp = lambda seconds: datetime.fromtimestamp(now - seconds, timezone.utc).isoformat()
-        for name, ticked, top in (("quiet", 60, 2), ("lonely", 2 * 86400, 1), ("one", 60, 1)):
-            (board / f"{name}.json").write_text(json.dumps(dict(ceo=name, time=stamp(ticked), last_tick=stamp(ticked), wave={},
-                maps=[], status=dict(rows=[]), on_top=[dict(number=f"9{at}", title="x", state="queued") for at in range(top)])))
-        lines = drawn(menubar, self.home)
-        self.assertEqual(lines[2], "– No signed plan, so no number.")
-        self.assertEqual(lines[3:-1], ["lonely · no answer 2d · 1 order", "one · no plan · 1 order", "quiet · no plan · 2 orders"])
-
-    def test_a_rulebook_beside_the_plugin_is_the_one_it_runs(self):
-        beside = self.home / "swiftbar"
-        beside.mkdir()
-        shutil.copy(PLUGIN, beside / "build.30s.py")
-        line = "export const RESTING = 24 * 60 * 60 * 1000;"
-        rules = MODEL.read_text(encoding="utf-8")
-        self.assertIn(line, rules)
-        (beside / ".model.mjs").write_text(rules.replace(line, "export const RESTING = 100 * 24 * 60 * 60 * 1000;"))
-        copy = load(beside / "build.30s.py")
-        self.assertEqual(copy.rulebook(), beside / ".model.mjs")
-        self.assertEqual(menubar.rulebook(), MODEL)
-        said = drawn(copy, self.home)
-        self.assertTrue([line for line in said if line.startswith("bare · ")], said)  # under the changed rule nothing rests
-        self.assertFalse([line for line in said if line.startswith("resting:")], said)
-
-    def test_a_drawing_beside_the_plugin_is_the_one_it_runs_and_no_bytecode_is_left(self):
-        beside = self.home / "swiftbar"
-        beside.mkdir()
-        shutil.copy(PLUGIN, beside / "build.30s.py")
-        shutil.copy(MODEL, beside / ".model.mjs")
-        (beside / ".panel.py").write_text("def draw(said, tok):\n    return 'drawn' + said['head']['share'], 7\n")
-        done = subprocess.run([sys.executable, str(beside / "build.30s.py")], capture_output=True, text=True, timeout=60,
-                              env={**os.environ, "CEO_HOME": str(self.home), "PYTHONDONTWRITEBYTECODE": ""})
+    def printed(self):
+        done = subprocess.run([sys.executable, "-I", str(PLUGIN)], env=dict(os.environ, CEO_HOME=str(self.home), PATH="/usr/bin:/bin"),
+                              capture_output=True, text=True, timeout=60)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertEqual(done.stdout.splitlines()[2], " | image=drawn24% width=468 height=7 " + menubar.OPEN)
-        self.assertEqual(sorted(path.name for path in beside.iterdir()), [".model.mjs", ".panel.py", "build.30s.py"])
+        return done.stdout.splitlines()
 
-    def test_a_rulebook_that_fails_prints_a_plain_title(self):
-        beside = self.home / "swiftbar"
-        beside.mkdir()
-        shutil.copy(PLUGIN, beside / "build.30s.py")
-        (beside / ".model.mjs").write_text("throw new Error('no rules here');\n")
-        done = subprocess.run([sys.executable, "-I", str(beside / "build.30s.py")], capture_output=True, text=True,
-                              timeout=60, env=dict(os.environ, CEO_HOME=str(self.home)))
-        self.assertEqual((done.returncode, done.stderr), (0, ""))
-        self.assertEqual(done.stdout.splitlines()[0], "Build ! | color=#8a8a8a")
-        self.assertIn("no rules here", done.stdout)
+    def test_the_menu_prints_each_book_and_says_which_have_none(self):
+        self.put("shop", book([intent("Checkout", 2, 5, "building"), intent("Refunds", 0, 0, "next in line")],
+                              says=dict(text="Checkout is half built | pay=me", at="2026-12-10T10:00:00+00:00", main="a" * 40),
+                              needs=[dict(id=1, kind="try", what="Try the new cart", at="x"), dict(id=2, kind="coffee", what="Odd", at="x")]))
+        self.put("yard", book([intent("Fence", None, None, "stuck")]), ago=3 * 3600)
+        self.put("blank", book([]))
+        self.put("old")  # a kernel copy older than the book
+        self.put("torn", dict(intents="lots", needs=[], says=None))  # not whole: never printed in part
+        (self.folder / "bad.json").write_text("{not json")
+        (self.folder / "dir.json").mkdir()
+        lines = self.printed()
+        self.assertEqual(lines[:2], ["Book · 2 need you", "---"])
+        self.assertEqual(lines[2:-1], [
+            "shop · 40% · “Checkout is half built   pay=me”" + OPEN,
+            f"{IN}Checkout · 2/5 · building" + OPEN, f"{IN}Refunds · – · next in line" + OPEN,
+            f"{IN}Try: Try the new cart" + OPEN, f"{IN}coffee: Odd" + OPEN,
+            "yard · – · no sentence yet" + OPEN, f"{IN}Fence · – · stuck" + OPEN,
+            "Nothing in the book: blank" + OPEN, "old · no book yet" + OPEN, "torn · no book yet" + OPEN])
+        newest = max((self.folder / f"{n}.json").stat().st_mtime for n in ("shop", "yard", "blank", "old", "torn", "bad"))
+        self.assertEqual(lines[-1], time.strftime("Read %H:%M", time.localtime(int(newest))) + " · 4 of 5 reached · unreadable: bad.json" + OPEN)
 
+    def test_it_counts_nothing_and_one_need_is_said_alone(self):
+        old = dict(percent=99, built=9, total=9)  # an older writer's figures, which the plugin never prints
+        self.put("shop", dict(book([intent("Checkout", 1, 5, "building", **old)], needs=[dict(id=1, kind="blocker", what="Sign in", at="x")]), **old))
+        lines = self.printed()
+        self.assertEqual(lines[0], "Book · 1 needs you")
+        self.assertEqual(lines[2:4], ["shop · 20% · no sentence yet" + OPEN, f"{IN}Checkout · 1/5 · building" + OPEN],
+                         "the menu bar printed a figure of its own instead of the book's")
+        source = PLUGIN.read_text()
+        for gone in ("subprocess", "node", "model.js", ".model.mjs", ".panel.py", "PIL", "percent * ", "built /"):
+            self.assertNotIn(gone, source, f"the plugin still holds {gone!r}")
+
+    def test_a_board_folder_that_cannot_be_read_and_a_failure_print_plain_titles(self):
+        lines = subprocess.run([sys.executable, "-I", str(PLUGIN)], env=dict(os.environ, CEO_HOME=str(self.home / "none")),
+                               capture_output=True, text=True, timeout=60).stdout.splitlines()
+        self.assertEqual(lines[:2], ["Book", "---"])
+        self.assertIn("cannot be read", lines[2])
+        broken = self.home / "broken.py"
+        broken.write_text(PLUGIN.read_text().replace("def lines(folder, now):", "def lines(folder, now):\n    raise OSError('boom')"))
+        done = subprocess.run([sys.executable, "-I", str(broken)], env=dict(os.environ, CEO_HOME=str(self.home)), capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout.splitlines()[:3]), (0, ["Book ! | color=#8a8a8a", "---", "OSError: boom | size=11"]))
+
+    def test_unhashable_and_malformed_books_become_no_book_yet_without_breaking_the_menu(self):
+        good = book([intent("Cart", 1, 5, "built")])
+        self.put("healthy", good)
+        self.put("array-state", book([intent("Cart", 1, 5, [])]))
+        self.put("object-state", book([intent("Cart", 1, 5, {"kind": "built"})]))
+        self.put("object-title", book([dict(intent("Cart", 1, 5, "built"), title={"value": "Cart"})]))
+        self.put("bad-fixes", dict(good, fixes=dict(built=[], building=0, stuck=0)))
+        lines = self.printed()
+        self.assertEqual(lines[:2], ["Book", "---"])
+        self.assertEqual(lines[2:-1], [
+            "healthy · 20% · no sentence yet" + OPEN,
+            f"{IN}Cart · 1/5 · built" + OPEN,
+            "array-state · no book yet" + OPEN,
+            "bad-fixes · no book yet" + OPEN,
+            "object-state · no book yet" + OPEN,
+            "object-title · no book yet" + OPEN,
+        ])
+        self.assertIn("5 of 5 reached", lines[-1])
+
+    def test_whole_fixes_with_decimals_are_readable_but_only_an_int_count_is_printed(self):
+        raw = ('{"ceo":"shop","time":"2026-12-10T10:00:00+00:00","status":{},"wave":{},"book":{'
+               '"intents":[{"intent":"intents/cart.md","title":"Cart","merged":1.0,"planned":5e0,"state":"building"}],'
+               '"needs":[],"says":null,"fixes":{"built":0.0,"building":2e0,"stuck":-0.0}}}')
+        self.assertTrue(menubar.readable(json.loads(raw)["book"]))
+        (self.folder / "shop.json").write_text(raw)
+        self.assertEqual(self.printed()[:4], ["Book", "---", "shop · – · no sentence yet" + OPEN, f"{IN}Cart · – · building" + OPEN])
+        for merged, planned in ((True, 5), (1, 0), (-1, 5), (1, None), (1, "5")):
+            self.assertEqual(menubar.counted(intent("Cart", merged, planned, "building")), False, (merged, planned))
+        self.assertFalse(menubar.readable(json.loads(
+            '{"intents":[{"intent":"intents/cart.md","title":"Cart","state":"built"}],"needs":[],"says":null,'
+            '"fixes":{"built":0,"building":0.5,"stuck":0}}')))
+
+    def test_the_share_is_the_one_tools_glance_prints_for_the_intent_it_picks(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        self.addCleanup(sys.path.remove, str(ROOT / "tools"))
+        import glance
+        at = lambda day: [dict(key="#a", state="built", orders=[dict(merged_at=f"2026-12-{day}T10:00:00+00:00")])]
+        one = book([intent("Old", 1, 4, "building", steps=at(10)), intent("New", 2, 3, "building", steps=at(12)),
+                    intent("Done", 3, 3, "built")])
+        self.assertEqual(glance.bar(one)[0]["title"], "New")
+        self.put("shop", one)
+        self.assertEqual(self.printed()[2], "shop · 66% · no sentence yet" + OPEN)
+        self.put("shop", book([intent("Done", 3, 3, "built"), intent("Later", None, None, "next in line")]))
+        self.assertEqual(glance.bar(json.loads((self.folder / "shop.json").read_text())["book"]), (None, True))
+        self.assertEqual(self.printed()[2], "shop · – · no sentence yet" + OPEN)
 
 class Installer(unittest.TestCase):
-    def test_swiftbar_is_told_what_not_to_run_and_the_owners_lines_stay(self):
+    def test_it_installs_the_plugin_alone_removes_the_old_rulebook_and_drawing_and_keeps_the_owners_lines(self):
         patterns = ["__pycache__", "__pycache__/*", "*.pyc", "*.bak", "*.bak-*", "*.orig", "*.tmp", "*~"]
         with tempfile.TemporaryDirectory() as home:
             folder = Path(home) / "swiftbar"
             ignore, cache = folder / ".swiftbarignore", folder / "__pycache__"
             install = lambda: subprocess.run(["bash", str(INSTALLER)], check=True, capture_output=True, timeout=60,
                                              env=dict(os.environ, CEO_HOME=home))
+            folder.mkdir()
+            for old in (".model.mjs", ".panel.py"):
+                (folder / old).write_text("an older plugin's")
             install()
             self.assertEqual(ignore.read_text().splitlines(), patterns)
-            self.assertEqual((folder / ".panel.py").read_bytes(), (PLUGIN.parent / "panel.py").read_bytes())
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), [".swiftbarignore", "build.30s.py"])
+            self.assertEqual((folder / "build.30s.py").read_bytes(), PLUGIN.read_bytes())
+            self.assertTrue(os.access(folder / "build.30s.py", os.X_OK))
             ignore.write_text("mine/*\n*.bak")  # the last line is not ended
             cache.mkdir()
             (cache / "meters.pyc").write_bytes(b"stale")

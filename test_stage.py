@@ -350,7 +350,7 @@ class TodaysReaders(unittest.TestCase):
     # be built need attention, a failed review the CEO said to merge reads as its findings, a hand landing is unread.
     PARTINGS = {"a run retry": "needs attention", "red twice at the door": "needs attention",
                 "the CEO's yes on a failed review": "needs attention", "the CEO's yes after red twice": "needs attention",
-                "landed by hand": "in progress", "landed by hand on the CEO's yes": "needs attention"}
+                "landed by hand": "queued", "landed by hand on the CEO's yes": "needs attention"}
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="stage-")
@@ -405,7 +405,8 @@ class TodaysReaders(unittest.TestCase):
     def word(stage, review):
         """The owner's status word for a blueprint state."""
         return ("finished" if stage in ("cut", "merged") else "needs attention" if stage == "filed"
-                or stage == "reviewing" and review in ("survives", "fails", "blocked", "silent") else "in progress")
+                or stage == "reviewing" and review in ("survives", "fails", "blocked", "silent")
+                else "stopped" if stage == "building" else "queued")  # no process at work, so nothing runs
 
     def test_order_snapshot_door_runs_and_the_desk_agree_but_the_desks_four_partings(self):
         written = []
