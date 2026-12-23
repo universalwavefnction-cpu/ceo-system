@@ -1,26 +1,8 @@
-//! The owner's one line to a CEO, and its thread read back: `python <kernel>/tools/reach.py tell|thread …`, which runs
+//! What the app asks of a project's kernel: `python <kernel>/tools/reach.py <args>`, which runs, for a line to its CEO,
 //! the kernel's `ceo.py tell` where the project lives. The standard library alone, so `rustc` compiles it without Cargo
 //! or Tauri; no shell between, so each argument reaches the program whole.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-
-/// The kernel checkout `tools/app.sh` names in `<home>/app-kernel`: one absolute path whose `tools/reach.py` is a file.
-pub fn kernel(home: &Path) -> Result<PathBuf, String> {
-    let text = std::fs::read_to_string(home.join("app-kernel")).unwrap_or_default();
-    let path = PathBuf::from(text.trim_end_matches(|ch| ch == '\n' || ch == '\r'));
-    if path.is_absolute() && path.join("tools/reach.py").is_file() {
-        return Ok(path);
-    }
-    Err("the app does not know its kernel: build it with tools/app.sh".into())
-}
-
-/// What `reach.py <args>` printed, run by python with `CEO_HOME` set to home; else its last stderr line, with its exit.
-pub fn reach(python: &Path, home: &Path, args: &[&str]) -> Result<String, String> {
-    run(python, &kernel(home)?.join("tools/reach.py"), home, args).map_err(|(how, last)| match last {
-        Some(last) => format!("{how}: {last}"),
-        None => how,
-    })
-}
 
 /// What `python <tool> <args>` printed, with `CEO_HOME` set to home and stdin null; else (how it ended, its last stderr
 /// line). The app's one runner of the kernel's tools that hands back their whole stdout.

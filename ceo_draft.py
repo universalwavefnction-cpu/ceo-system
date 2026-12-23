@@ -11,6 +11,13 @@ def draft_flags(cmd):
             i += 1
     raw = got.get("max-turns")
     return got.get("model") or "unknown", got.get("effort") or None, int(raw) if isinstance(raw, str) and len(raw) <= 4000 and re.fullmatch(r"[+-]?[0-9]+", raw) else None
+def init_model(text):
+    """The model the first stream-json init in text names, or None."""
+    for line in (text or "").splitlines():
+        if not line.startswith('{"type":"system"'): continue
+        with contextlib.suppress(ValueError, RecursionError):
+            if isinstance(obj := json.loads(line), dict) and obj.get("type") == "system" and obj.get("subtype") == "init" and isinstance(obj.get("model"), str): return obj["model"]
+    return None
 def record_draft(repo, rel, name, kind, cmd, end, ended, lock):
     """Append one draft row to book.jsonl on main while lock is held; on failure, report once on stderr and keep going."""
     from book import book_text
@@ -36,14 +43,6 @@ def drafter_command(repo, kind):
         if not shlex.split(command): raise Refused(f"`{key}` in ceo.toml is empty")
     except ValueError as err: raise Refused(f"`{key}` in ceo.toml is not a valid command: {err}") from None
     return command
-def stream_result(raw):
-    """The last stream-json result object in raw, or {} when the drafter prints none."""
-    end = {}
-    for line in raw.splitlines():
-        if line.lstrip().startswith(b"{"):
-            with contextlib.suppress(ValueError, RecursionError):
-                if isinstance(obj := json.loads(line), dict) and obj.get("type") == "result": end = obj
-    return end
 def read_regular(path):
     with contextlib.suppress(OSError): return path.read_bytes() if stat.S_ISREG(os.lstat(path).st_mode) else None
 def write_inplace(path, mode, data, flags=os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW):
@@ -125,7 +124,7 @@ def draft(args, told):
             with open(log_path, "w+b", buffering=0) as log:
                 try: code = run_bounded(cmd, repo, log, args.timeout, [], stdin=told + brief, env=env, keep=(lock, share), started=ran.append)
                 except OSError as err: raise Refused(f"the drafter could not start: {err}") from None
-                log.seek(0); end = stream_result(log.read())
+                log.seek(0); end = last_result(log.read())
             after = read_regular(path)
             why = (f"the drafter ran past its {args.timeout}s timeout" if code is None else
                    f"the drafter exited {code}" if code != 0 else
@@ -135,7 +134,7 @@ def draft(args, told):
                    "it did not change the draft" if after == before else "")
         except (Stopped, KeyboardInterrupt) as err:
             why = f"stopped by {err if isinstance(err, Stopped) else 'SIGINT'}"
-            with contextlib.suppress(OSError): end = end or (stream_result(log_path.read_bytes()) if ran else {})
+            with contextlib.suppress(OSError): end = end or (last_result(log_path.read_bytes()) if ran else {})
         except BaseException: restore(path, before, before_st); raise
         if why:
             for sig in HELD: signal.signal(sig, signal.SIG_IGN)

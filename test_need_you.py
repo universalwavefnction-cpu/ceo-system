@@ -78,10 +78,9 @@ class NeedYou(TickCase):
         def asked(text, heading):
             found = text.split(f"\n{heading}\n", 1)[1].split("\n\n", 1)[0] if f"\n{heading}\n" in text else ""
             return sorted(re.findall(r"`python3 ceo\.py answer (\S+) ", found))
-        status, back = (self.repo / "STATUS.md").read_text(), (self.repo / "RETURN.md").read_text()
-        self.assertEqual((asked(status, "## Waiting for your word"), asked(back, "## Waiting for your word")), (OWNER, OWNER))
+        status = (self.repo / "STATUS.md").read_text()
+        self.assertEqual(asked(status, "## Waiting for your word"), OWNER)
         self.assertEqual(asked(status, "## For the CEO to answer"), THEIRS, status)
-        self.assertNotIn("For the CEO", back, "the owner's screen holds the CEO's questions")
         # The card, the menu bar and the phone line read the status file `ceo.py board` writes.
         board = self.ceo("board", "--name", "scratch")
         self.assertEqual(board.returncode, 0, board.stderr)
@@ -97,7 +96,7 @@ class NeedYou(TickCase):
         # an order whose question asks the owner leaves both, as before.
         found = json.loads(board.stdout)
         self.assertEqual(sorted(one["number"] for one in found["on_top"]), ["002", "004", "005", "006", "007"], found["on_top"])
-        self.assertEqual([one["path"] for one in found["unmapped"]], ["plans/theirs.md"], status)
+        self.assertEqual([row[1] for line in status.splitlines() if (row := ceo.UNMAPPED.fullmatch(line))], ["plans/theirs.md"], status)
         # No bell names the CEO's questions, now or two days on; the old questions' bell counts the owner's alone.
         ceo.ring(self.repo, ceo.stall_snapshot(self.repo, ceo.ready_times(self.repo)), time.time() + 2 * 86400)
         bells = [json.loads(path.read_text()) for path in (self.repo / ".ceo" / "bells").glob("*.json")]

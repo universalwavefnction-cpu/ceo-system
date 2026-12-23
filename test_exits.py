@@ -19,7 +19,7 @@ HAND_SOURCES = {"reason", "record", "condition", "view"}
 SOURCES = DERIVED_SOURCES | HAND_SOURCES
 KINDS = {"piece", "review", "door", "stall", "decision", "plan line", "draft", "machine"}
 MOVERS = {"builder", "reviewer", "door", "decider", "tick", "heartbeat", "watch", "CEO chat", "owner"}
-OWNERS = {"m1b", "m1c", "809", "813"}
+OWNERS = {"m1c", "809", "813"}
 CASE_RE = re.compile(r"OUT|(?:[1-9]|10)(?:/(?:[1-9]|10))*")
 OWNER_ACT = ("taste:", "blocker:", "try:")
 # Refused words match as stems, so every inflection counts (announcements, pre-announced, unsettled, expiry); `settl`
@@ -37,7 +37,6 @@ ECHOES = {
 
 # Rows whose built column is OWED <owner>, keyed by (source, state) as written in EXITS.md.
 OWED = {
-    ("state", "not yet run"): "m1b",
     ("record", ".ceo/ready/<slug>.json: floor"): "m1c",
     ("record", ".ceo/locks/<slug>.run: free, its result written"): "m1c",
     ("condition", "tick silent"): "m1c",

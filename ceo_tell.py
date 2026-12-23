@@ -1,18 +1,18 @@
-"""`ceo.py tell`: one line of the owner's, handed to the project's living CEO chat when one holds the pen in the herdr
-pane this folder's fleet entry names, else to one fresh headless CEO run at a time, which decides alone. A run writes
+"""`ceo.py tell`: one line of the owner's, left for the project's living CEO chat when its window is on this machine (ceo_hand.py
+types it once that window is free), else given to one fresh headless CEO run at a time, which decides alone. A run writes
 its reply and acts into its record, `.ceo/tell/<id>.json`; a chat into its own file, `.ceo/tell/<id>.reply.json`, which
-the kernel only reads: one writer a file.
-The brief, the record and the outcome are pure functions; files, git, herdr and the run are at the edges."""
-import unicodedata
+the kernel only reads: one writer a file. Each reply carries `who` wrote it, in the same file.
+The brief, the record and the outcome are pure functions; files, git and the run are at the edges."""
 from ceo_records import *  # idea, record_on_main, open_intents and the workspace's admit, draw, clean, claim
-from ceo_draft import stream_result
-import book, ceo_base, ceo_decisions, ceo_pen
+import book, ceo_agents, ceo_decisions, ceo_hand
+from ceo_draft import draft_flags, init_model
+from ceo_hand import chat_text, plain
+from ceo_staff import run_logged
 FLAGS = "--permission-mode bypassPermissions --output-format stream-json --verbose --max-turns 80"
 HISTORY, HANDOFF_LINES, TIMEOUT = 10, 3, 7200
-HERDR = ("HERDR_SESSION", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID")  # the teller's own
-HAND, LEFT, BREW = 30, 60, "/opt/homebrew/bin/herdr"  # herdr's bound; a `handing` record this old lost its teller
-NAMED = re.compile(r"(?!-)[!-~]+")  # a herdr session or pane: printable ASCII, no space, never read as a flag
+STAND_IN = "stand-in"  # who a fresh headless run signs as, never the CEO of the living chat
 EXIT = {"finished": 0, "queued": 0, "chat": 0, "failed": 1, "limit": 1, "held": 2}
+GAPS = (120, 300, 900, 1800)  # seconds between login retries when no reset hour is named
 
 
 # The pure part.
@@ -20,22 +20,21 @@ def rel(number):
     return f".ceo/tell/{number}.json"
 
 
-def plain(text):
-    """text on one line: every control character, line or paragraph separator made a space."""
-    return "".join(" " if unicodedata.category(c) in ("Cc", "Zl", "Zp") else c for c in text)
+def stand_in(cmd, raw):
+    """Who a headless run signs as: a stand-in, with the model its stream-json init names, else its --model flag's."""
+    flag = draft_flags(cmd)[0]
+    model = one_line(init_model(raw.decode("utf-8", "replace"))) or ("" if flag == "unknown" else one_line(flag))
+    return f"{STAND_IN} ({model})" if model else STAND_IN
 
 
-def chat_text(line, number, path):
-    """The one line a living chat is handed: the owner's line, its id, where its reply and acts go; never a flag."""
-    return (f"The owner tells you (tell {number}): {plain(line).strip()} | Decide and act as the CEO, then write "
-            f"`reply` (one short paragraph) and `acts` (one sentence per act, added as done) into {path}")
+def signer(record):
+    """Who wrote a record's reply, as its writer signed it; "unknown" when it names nobody, or the owner, who writes none."""
+    who = one_line(record.get("who"))
+    return who if who not in ("", "owner") else "unknown"
 
 
-def pane_of(entry):
-    """(session, pane) a fleet entry names for its chat, each one word no flag reads; None without both."""
-    named = isinstance(entry, dict) and all(isinstance(entry.get(k), str) and NAMED.fullmatch(entry[k])
-                                            for k in ("session", "pane"))
-    return (entry["session"], entry["pane"]) if named else None
+def one_line(name):
+    return " ".join(plain(name).split()) if isinstance(name, str) else ""
 
 
 def next_id(given):
@@ -50,10 +49,6 @@ def thread_of(records, number):
     return next((one for one in named if type(one) is int and one > 0), None)
 
 
-def own_timeout(record):
-    return record["timeout"] if type(record.get("timeout")) is int else TIMEOUT
-
-
 def history(records, thread, number):
     """The thread's last HISTORY earlier exchanges, (line, reply), oldest first: that thread only, each one answered."""
     earlier = [r for r in records if r.get("thread") == thread and r["id"] < number
@@ -64,7 +59,7 @@ def history(records, thread, number):
 def brief(line, number, idea_number, path, earlier, intents, needs):
     """What a fresh headless CEO is told after OWNER.md: the line, its thread, what to read, how it acts and answers."""
     told = "\n".join(f"- The owner: {one!r}\n  You replied: {reply!r}" for one, reply in earlier)
-    asks = "\n".join(f"- `ceo.py need {kind} <words>`" for kind in needs)
+    asks = "\n".join(f"- `ceo.py need {kind} <words>{book.USE * (kind == 'try')}`" for kind in needs)
     return f"""# The owner's line, tell {number}
 
 You are this project's CEO, started for one line of the owner's, told without a terminal. Your memory is the project's
@@ -86,8 +81,8 @@ owner, each with one command: a taste pick, a blocker only he can remove, or his
 {asks}
 You act only through the kernel's own commands: `ceo.py idea`, `ceo.py draft`, `ceo.py answer`, `ceo.py say`,
 `ceo.py need`, and filing drafts on main (`git mv` from `drafts/` into `orders/` or `plans/`, committed and pushed). Never
-edit the product's code yourself. When the owner asks for a real or visible agent, one he can see and talk to, run
-`ceo.py agent --trade "<trade>" "<line>"`: it opens in a herdr pane beside you, in a folder of its own.
+edit the product's code yourself. When the owner asks for an agent, assign it to the project:
+`ceo.py staff assign <name> --trade "<what it is for>" --brief routines/agent.md`; `ceo.py staff run <name> "<line>"` calls it.
 
 ## Your answer
 Your record is `{path}`, a JSON object; keep its other fields. Write `reply` there: one short paragraph to the owner,
@@ -111,17 +106,42 @@ def outcome(code, end, reply, timeout, stopped=""):
     return ("finished", "") if reply else ("failed", "it wrote no reply")
 
 
-def settled(kept, written, state, why, at):
+def clean_acts(record):
+    acts = record.get("acts")
+    return [" ".join(a.split()) for a in acts if isinstance(a, str) and a.strip()] if isinstance(acts, list) else []
+
+
+def wait_until(record):
+    """UTC timestamp a held record waits until, or 0 when ready now."""
+    at = record.get("until")
+    if type(at) in (int, float): return float(at)
+    if isinstance(at, str):
+        with contextlib.suppress(ValueError, TypeError): return datetime.fromisoformat(at).timestamp()
+    return 0
+
+
+def due(record, at=None):
+    return bool(clean_acts(record)) or wait_until(record) <= (time.time() if at is None else at)
+
+
+def login_hold(kind, reset, program):
+    """Plain-English reason a spent or refused login holds or ends a run (never the CLI's raw notice)."""
+    who = one_line(program)
+    prefix = f"the {who} login" if who else "the login"
+    if kind == "auth": return f"{prefix} was refused"
+    return f"{prefix} is spent; resets {back}" if (back := one_line(reset)) else f"{prefix} is spent"
+
+
+def settled(kept, written, state, why, at, who=STAND_IN):
     """The record as the kernel settles it: its own fields kept, reply and acts taken from what the run wrote; the
-    kernel's own reply when the run did not finish, holding the owner's line as undone."""
-    acts = [" ".join(a.split()) for a in written.get("acts") or [] if isinstance(a, str) and a.strip()] \
-        if isinstance(written.get("acts"), list) else []
+    kernel's own reply when the run did not finish, holding the owner's line as undone. Signed who, whatever the run wrote."""
+    acts = clean_acts(written)
     reply = written.get("reply").strip() if isinstance(written.get("reply"), str) else ""
     if state != "finished":
         did = f"It did: {'; '.join(acts)}." if acts else "It did nothing."
         reply = f"The run did not finish: {why}. {did} Undone, your line: {kept['line']}"
-    record = {k: kept[k] for k in ("id", "thread", "line", "idea", "asked", "timeout", "herdr") if k in kept}
-    return {**record, "reply": reply, "acts": acts, "time": at, "state": state}
+    record = {k: kept[k] for k in ("id", "thread", "line", "idea", "asked", "timeout") if k in kept}
+    return {**record, "who": who, "reply": reply, "acts": acts, "time": at, "state": state}
 
 
 def handoff_lines(number, acts, day):
@@ -153,12 +173,12 @@ def given(repo):
 
 
 def records(repo):
-    """Every record here by ID, as read; a `chat` record with the reply and acts its chat wrote into its own file."""
+    """Every record here by ID, as read; a `chat` record with the reply, acts and who its chat wrote into its own file."""
     found = []
     for path in folder(repo).glob("*.json"):
         if path.stem.isdecimal() and path.stem.isascii() and (r := read_json(path)) and r.get("id") == int(path.stem):
             found.append(r if r.get("state") != "chat" else
-                         {**{k: v for k, v in r.items() if k not in ("reply", "acts")}, **answer(repo, r["id"])})
+                         {**{k: v for k, v in r.items() if k not in ("reply", "acts", "who")}, **answer(repo, r["id"])})
     return sorted(found, key=lambda r: r["id"])
 
 
@@ -168,19 +188,11 @@ def answer_path(repo, number):
 
 
 def answer(repo, number):
-    """What the chat wrote into its own file: `reply` when it is a str, `acts` when they are a list of str; nothing else,
-    and nothing from a file that is missing, is no regular file or holds no JSON object. Read without waiting."""
-    data = {}
-    with contextlib.suppress(OSError, ValueError, RecursionError):
-        fd = os.open(answer_path(repo, number), os.O_RDONLY | os.O_NONBLOCK)
-        try:
-            if stat.S_ISREG(os.fstat(fd).st_mode):
-                with open(fd, "rb", closefd=False) as file:
-                    data = json.loads(file.read())
-        finally:
-            os.close(fd)
-    reply, acts = (data.get("reply"), data.get("acts")) if isinstance(data, dict) else (None, None)
-    return {**({"reply": reply} if isinstance(reply, str) else {}),
+    """What the chat wrote into its own file: `reply` and `who` when each is a str, `acts` when they are a list of str;
+    nothing else, and nothing from a file that is missing, is no regular file or holds no JSON object. Read without waiting."""
+    data = read_answer(answer_path(repo, number))
+    acts = data.get("acts")
+    return {**{k: data[k] for k in ("reply", "who") if isinstance(data.get(k), str)},
             **({"acts": acts} if isinstance(acts, list) and all(isinstance(a, str) for a in acts) else {})}
 
 
@@ -195,12 +207,30 @@ def edit(repo, number, change):
     return record
 
 
+def settle(repo, done, hold):
+    """Save a settled record. The login's hold it was under or met passes first to the next line, which no other mark
+    would bring back: the tick runs that line once the login answers, even when this drain is stopped or killed."""
+    with records_lock(repo):
+        rest = [r for r in queued(repo) if r["id"] != done["id"]] if hold else []
+        if rest and ("waits" in hold or not rest[0].get("held")):
+            save(repo, {**{k: v for k, v in rest[0].items() if k != "started"}, "state": "queued", **hold})
+        save(repo, done)
+
+
 def run_one(repo, told, record, lock):
     """Start one fresh headless CEO for a queued record, under the timeout its own tell gave, and settle it: (its state,
-    or "held" while a floor waits; whether draining stops)."""
-    number, timeout = record["id"], own_timeout(record)
-    path, log_path = folder(repo) / f"{number}.json", folder(repo) / f"{number}.log"
-    share, code, end, stopped, why = None, 0, {}, "", ""
+    or "held" while a floor or login waits; whether draining stops)."""
+    number, timeout = record["id"], record["timeout"] if type(record.get("timeout")) is int else TIMEOUT
+    path = folder(repo) / f"{number}.json"
+    hold = {k: record[k] for k in ("held", "until") if k in record} if "until" in record else {}  # a login's, not a floor's
+    if clean_acts(record):  # an earlier run was killed after acting: settle once, never run a second time
+        settle(repo, done := settled(record, record, "failed", "an earlier run ended after it had already acted", now()), hold)
+        print(f"ceo: tell {number}: {done['reply']}")
+        handoff(repo, number, done["acts"], lock)
+        return "failed", False
+    if not due(record):
+        return "held", True
+    share, code, cmd, command, raw, stopped, why, started = None, 0, [], "", b"", "", "", False
     try:
         try:
             command = ceo_decisions.command(repo)
@@ -212,47 +242,46 @@ def run_one(repo, told, record, lock):
                 raise Refused("the machine's memory budget is spent: another tell holds this line's share")
         except (Refused, ValueError) as err:
             if isinstance(err, Refused) and FLOOR.match(str(err)):
-                edit(repo, number, lambda r: {**r, "held": str(err)})
+                edit(repo, number, lambda r: {**{k: v for k, v in (r or record).items()
+                                                 if k not in ("started", "until", "waits")}, "held": str(err)})
                 print(f"ceo: tell {number}: held: {err}.", file=sys.stderr)
                 return "held", True
             why = f"it could not start: {err}"
         if not why:
-            records_now = records(repo)
+            opened = []
+            with contextlib.suppress(Exception):
+                opened = open_intents(repo)[2]
             text = brief(record["line"], number, record.get("idea"), rel(number),
-                         history(records_now, record.get("thread"), number), intents(repo), book.NEEDS)
+                         history(records(repo), record.get("thread"), number), opened, book.NEEDS)
             edit(repo, number, lambda r: {**r, "started": now()})
-            try:
-                with open(log_path, "w+b", buffering=0) as log:
-                    code = run_bounded(cmd, repo, log, timeout, [], stdin=told + text.encode("utf-8", "surrogateescape"),
-                                       env=env, keep=(lock, share))
-                    log.seek(0)
-                    end = stream_result(log.read())
-            except (Stopped, KeyboardInterrupt) as err:
-                stopped = str(err) if isinstance(err, Stopped) else "SIGINT"
-                for sig in HELD:
-                    signal.signal(sig, signal.SIG_IGN)
-                with contextlib.suppress(OSError):
-                    end = stream_result(log_path.read_bytes())
-            except OSError as err:
-                why = f"it could not start: {err}"
+            started = True
+            code, raw, stopped, failed = run_logged(cmd, repo, folder(repo) / f"{number}.log", timeout,
+                                                    told + text.encode("utf-8", "surrogateescape"), env,
+                                                    (lock, share), HELD)
+            why = f"it could not start: {failed}" if failed else ""
     finally:
         if share is not None:
             os.close(share)
     written = read_json(path)
     reply = written.get("reply").strip() if isinstance(written.get("reply"), str) else ""
-    state, why = ("failed", why) if why else outcome(code, end, reply, timeout, stopped)
-    with records_lock(repo):
-        save(repo, done := settled(record, written, state, why, now()))
+    state, why = ("failed", why) if why else outcome(code, last_result(raw), reply, timeout, stopped)
+    if started and state == "failed" and not stopped and code is not None and code >= 0 and (notice := ceo_agents.login_notice(raw)):
+        said = login_hold(notice[0], notice[1], ceo_agents.login_of(command))
+        now_ts = time.time()
+        reset_ts = ceo_agents.parse_reset(notice[1], now_ts) if notice[0] == "limit" and notice[1] else None
+        prev = record.get("waits") if type(record.get("waits")) is int and record.get("waits") >= 0 else 0
+        at, waits = (reset_ts + 60, 0) if reset_ts is not None else (now_ts + GAPS[min(prev, len(GAPS) - 1)], prev + 1)
+        hold = {"held": said, "until": datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds"), "waits": waits}
+        if not clean_acts(written):
+            edit(repo, number, lambda r: {**{k: v for k, v in (r or record).items() if k != "started"}, **hold})
+            print(f"ceo: tell {number}: held: {said}.", file=sys.stderr)
+            return "held", True
+        why = said
+    settle(repo, done := settled(record, written, state, why, now(), stand_in(cmd, raw)), hold)
     print(f"ceo: tell {number}: {done['reply']}")
     if done["acts"]:
         handoff(repo, number, done["acts"], lock)
-    return state, bool(stopped)
-
-
-def intents(repo):
-    with contextlib.suppress(Exception):
-        return open_intents(repo)[2]
-    return []
+    return state, bool(stopped)  # a login met is on the next line now, so drain waits there
 
 
 def handoff(repo, number, acts, lock):
@@ -267,13 +296,8 @@ def handoff(repo, number, acts, lock):
 
 
 def queued(repo):
-    """Every line a run owes, by ID: each one `queued`, and each one a teller left `handing` over LEFT seconds ago (it
-    died before it wrote herdr's answer); one written more recently is its living teller's. Nothing else is read."""
-    def left(number):
-        with contextlib.suppress(OSError):
-            return time.time() - (folder(repo) / f"{number}.json").stat().st_mtime > LEFT
-        return False
-    return [r for r in records(repo) if r.get("state") == "queued" or r.get("state") == "handing" and left(r["id"])]
+    """Every line a run owes, by ID."""
+    return [r for r in records(repo) if r.get("state") == "queued"]
 
 
 def drain(repo, told):
@@ -301,52 +325,8 @@ def drain(repo, told):
             signal.signal(sig, prev)
 
 
-def chat_pane(repo):
-    """(session, pane) of the living chat a line goes to: a chat holds the pen, and this folder's own fleet entry names
-    its herdr pane; None otherwise. The fleet is read only when a chat holds the pen."""
-    return pane_of(ceo_base.own_entry(repo)) if ceo_pen.holder(repo) == "chat" else None
-
-
-def hand_to_chat(repo, session, pane, text):
-    """Run `herdr --session <session> pane run <pane> <text>` outside the teller's own herdr session, bounded at HAND
-    seconds: "" when herdr exits 0, else why the chat was not handed the line."""
-    herdr = shutil.which("herdr") or (BREW if os.access(BREW, os.X_OK) else "")
-    if not herdr:
-        return "no herdr is on PATH"
-    env = {k: v for k, v in os.environ.items() if k not in HERDR}
-    try:
-        done = subprocess.run([herdr, "--session", session, "pane", "run", pane, text], cwd=repo, env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=HAND)
-    except subprocess.TimeoutExpired:
-        return f"herdr could not run: it was still running at {HAND} s, so it was killed"
-    except (OSError, ValueError) as err:
-        return f"herdr could not run: {err}"
-    return "" if done.returncode == 0 else f"herdr exited {done.returncode}: {' '.join(done.stderr.split())[:300]}"
-
-
-def hand(repo, record, session, pane):
-    """Hand the line its teller recorded `handing` to the living chat, which writes its reply and acts into its own file.
-    Herdr's answer then goes onto the record, `chat` with the session and pane or `queued` with why under `herdr`, only
-    while the record is still `handing` and no run started it; else a run took the line, and the record is left as
-    read. Whether the line now waits for a run."""
-    number = record["id"]
-    why = hand_to_chat(repo, session, pane, chat_text(record["line"], number, answer_path(repo, number).absolute()))
-    new = {"state": "queued", "herdr": why} if why else {"state": "chat", "session": session, "pane": pane}
-    mine = lambda r: {**r, **new} if r.get("state") == "handing" and "started" not in r else r  # else a run's
-    if edit(repo, number, mine).get("state") != new["state"]:
-        print(f"ceo: tell {number}: a run already took the line; {rel(number)} is left as that run wrote it.")
-        return False
-    if why:
-        print(f"ceo: tell {number}: the chat in {session} {pane} was not handed the line ({why}); a fresh run takes it.",
-              file=sys.stderr)
-        return True
-    print(f"ceo: tell {number}: handed to the living chat in herdr session {session}, pane {pane}; its record is "
-          f"{rel(number)}, and it writes its reply into .ceo/tell/{number}.reply.json.")
-    return False
-
-
 def queue(repo, line, idea_number, thread=None, timeout=TIMEOUT, state="queued"):
-    """Record one line under a new ID, `queued` for a run unless a living chat is to be handed it (`handing`), its own
+    """Record one line under a new ID, `queued` for a run unless a living chat is to be handed it (`chat`), its own
     thread unless one is given; a pin's line keeps no idea. Its record."""
     with records_lock(repo):
         number = next_id(given(repo))
@@ -357,9 +337,22 @@ def queue(repo, line, idea_number, thread=None, timeout=TIMEOUT, state="queued")
     return record
 
 
-def tell(repo, told, words, thread=None, timeout=TIMEOUT, detach=False):
-    """The command: keep the line, record it, hand it to the living chat or run it or queue it; the exit of the caller's
-    own line. Detached, the caller prints the line's ID alone and ends, and a forked child does the rest (detached)."""
+def elsewhere(repo, told, number):
+    """`ceo.py tell --requeue <id>`: a line recorded for a chat that ended before it was handed it is queued for a fresh run here:
+    its ID is printed, and a forked child runs it at once. A line the chat answered, or asked for twice, stays as it is."""
+    owed = lambda r: r.get("state") == "chat" and "reply" not in answer(repo, number)
+    if not (record := edit(repo, number, lambda r: {**r, "state": "queued"} if owed(r) else r)):
+        raise Refused(f"no line {number} was told here")
+    if record["state"] != "queued" or detached(repo, number):
+        return 0
+    states = drain(repo, told)
+    return EXIT.get((states or {}).get(number), 0)
+
+
+def tell(repo, told, words, thread=None, timeout=TIMEOUT, detach=False, chat=False):
+    """The command: keep the line, record it, leave it for the living chat here or run it or queue it; the exit of the caller's
+    own line. Detached, the caller prints the line's ID alone and ends, and a forked child does the rest (detached).
+    With chat, a living chat on another machine is handed the line there: it is only recorded, and its ID printed."""
     line = " ".join(words)
     if not line.strip():
         raise Refused("a line to tell needs words")
@@ -370,13 +363,17 @@ def tell(repo, told, words, thread=None, timeout=TIMEOUT, detach=False):
             raise Refused(f"no line told here carries the thread {thread}")
         thread = found
     number_of_idea = idea(repo, line)
-    chat = chat_pane(repo)
-    record = queue(repo, line, number_of_idea, thread, timeout, state="handing" if chat else "queued")
+    here = not chat and len(line) < 20000 and ceo_hand.chat(repo) != (None, "")  # longer than one argument surely holds: a run's
+    record = queue(repo, line, number_of_idea, thread, timeout, state="chat" if chat or here else "queued")
     number = record["id"]
+    if here:
+        ceo_hand.give(repo, number, chat_text(line, number, answer_path(repo, number).absolute()), [
+            sys.executable, "-B", str(Path(__file__).resolve().with_name("ceo.py")), "tell", "--detach", "--requeue", str(number)])
+    if chat or here:
+        print(number if chat or detach else f"ceo: tell {number}: the living chat gets it once its window is free; its record is {rel(number)}.")
+        return 0
     if detach and detached(repo, number):
         return 0
-    if chat and not hand(repo, record, *chat):
-        return 0  # the chat or a run took only this line: lines already queued run at the next tell a run takes
     states = drain(repo, told)
     if states is None or number not in states:
         mine = read_json(folder(repo) / f"{number}.json")
@@ -402,15 +399,49 @@ def detached(repo, number, shown=None):
 
 def show(repo, number):
     """`ceo.py tell --show <id>`: the thread of the line `id` names, one JSON object: each record's line as the owner's
-    and its reply, once settled, as the CEO's; awake while its newest line is with a living chat."""
+    and its reply, once settled, as its writer's (signer); how a line given to a living chat stands (where it still waits for its
+    window, tools/reach.py says why); awake while its newest line is with one; waiting, why a machine floor holds any of its lines."""
     found = records(repo)
     thread = number.isascii() and number.isdecimal() and len(number) < 20 and thread_of(found, int(number))
     if not thread: raise Refused(f"no line told here carries the thread {number}")
     mine, lines = [r for r in found if r.get("thread") == thread], []
     for r in mine:
-        lines.append({"who": "owner", "text": r.get("line"), "at": r.get("asked")})
+        lines.append({"who": "owner", "text": r.get("line"), "at": r.get("asked"), "id": r["id"],
+                      **({"stands": "handed over"} if r.get("state") == "chat" else {})})
         reply = r.get("reply") if r.get("state") in ("finished", "limit", "failed", "chat") else None
         if isinstance(reply, str) and reply.strip():
-            lines.append({"who": "ceo", "text": reply, "at": r.get("time")})
-    print(json.dumps({"id": thread, "to": None, "awake": mine[-1].get("state") == "chat", "lines": lines}))
+            lines.append({"who": signer(r), "text": reply, "at": r.get("time")})
+    hold = holding(found, mine)
+    print(json.dumps({"id": thread, "to": None, "awake": mine[-1].get("state") == "chat", "lines": lines,
+                      **({"waiting": waiting(hold)} if hold else {})}))
     return 0
+
+
+def holding(found, mine):
+    """What holds the thread's lines (mine) while any waits unstarted, though the chat took or answered a later one: the
+    floor that held the earliest queued line at or before the thread's last waiting one (drain runs lines by ID and
+    stops at the first held, so a follow-up or a later line waits on that same hold)."""
+    waits = lambda r: r.get("state") == "queued" and "started" not in r
+    last = max((r["id"] for r in mine if waits(r)), default=0)
+    return next((r["held"] for r in found if r["id"] <= last and waits(r) and r.get("held")), None)
+
+
+def waiting(why):
+    """A floor's hold in the owner's words: the load cap as "the server is busy (load 20 of 16)", any other as said."""
+    load = re.search(r"one-minute load ([\d.]+) \(cap ([\d.]+)\)", str(why))
+    return f"the server is busy (load {float(load[1]):.0f} of {load[2]})" if load else str(why)
+
+
+def retry(repo):
+    """Once a tick: while the oldest queued line is ready and no run holds .ceo/tell.lock, a detached child drains the
+    lines, whatever left them behind, its output appended to .ceo/tell/retry.log; a floor or login still waiting holds them once more."""
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        ceo_hand.start(repo)  # the lines that wait for the living chat's window go on too, whatever became of the hand
+        waiting = queued(repo)
+        if held(repo / ".ceo" / "tell.lock") or not waiting or not due(waiting[0]):
+            return
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import ceo_base, ceo_tell, pathlib; "
+                "ceo_tell.drain(pathlib.Path(sys.argv[2]), ceo_base.owner())")
+        with open(folder(repo) / "retry.log", "ab") as log:
+            subprocess.Popen([sys.executable, "-B", "-c", code, str(Path(__file__).resolve().parent), str(repo.resolve())],
+                             cwd=repo, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)

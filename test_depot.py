@@ -283,5 +283,62 @@ class Scene(Scratch, Depot):
         self.carry = {"order": "orders/981-a.md", "slug": "981-a", "head": self.parent}
 
 
+class StartsAtReview(Scene):
+    """A dependent starts on a parent whose surviving review the merge door accepts, with no ceo_merge (bug 272)."""
+    def reviewed_parent_and_dependent(self):
+        (self.repo / "plans").mkdir()
+        (self.repo / "plans" / "depot.md").write_text("# Depot\nat once 2\n- orders/981-a.md — A.\n- orders/982-b.md after 981 — B.\n")
+        (self.repo / "orders" / "982-b.md").write_text(order_text("test -f 981-a.txt && test -f 982-b.txt", title="Piece 982-b"))
+        self.parent = self.built("981-a", ("own",), done_when="test -f 981-a.txt && test ! -f moved.txt")
+        self.source = self.git("rev-parse", "origin/main")
+        self.carry = {"order": "orders/981-a.md", "slug": "981-a", "head": self.parent}
+
+    def test_a_dependent_starts_on_an_accepted_review_without_ceo_merge_and_rides_behind_it(self):
+        self.reviewed_parent_and_dependent()
+        self.assertFalse(self.read("981-a").get("ceo_merge"))
+        said = self.decided()
+        self.assertIn("ceo: started the run of orders/982-b.md", said, said)
+        child = self.read("982-b")
+        self.assertEqual(child["state"], "done", child.get("reason"))
+        self.assertEqual(child.get("carries"), self.carry)
+        self.assertEqual(ceo.read_json(self.repo / ".ceo/locks/982-b.json")["base"], self.parent)
+        self.ceo("review", "orders/982-b.md", "--reviewer", self.model("clean"))
+        said = self.doors(1)
+        self.assertEqual(self.checked(), [{"981-a", "982-b"}], said)
+        self.assertEqual(self.states(), {"981-a": "MERGED", "982-b": "MERGED"}, said)
+
+    def test_a_surviving_review_held_by_attention_missing_pr_or_door_failure_does_not_start_its_dependent(self):
+        self.reviewed_parent_and_dependent()
+        for label, fields in (("attention", {"attention": "it conflicts with main in a.py"}),
+                              ("missing pr", {"pr": None}),
+                              ("first door failure", {"door_failures": [{"what": "./gate.sh", "exit": 1, "joined": self.parent}]})):
+            with self.subTest(case=label):
+                saved = (self.run_dir("981-a") / "result.json").read_bytes()
+                try:
+                    ceo.note(self.repo, "981-a", **fields)
+                    decision = ceo.decide_plans(ceo.plan_snapshot(self.repo, self.source))
+                    self.assertNotIn("orders/982-b.md", decision["start"], decision["states"])
+                    self.assertEqual(decision["states"]["plans/depot.md", "orders/982-b.md"], "waiting for 981")
+                    self.assertEqual(ceo.parent_reading(self.repo)("orders/981-a.md"), ("open", None))
+                    run = self.ceo("run", "orders/982-b.md", "--worker", self.model("own"),
+                                   "--source", self.source, "--carries", "981-a")
+                    self.assertNotEqual(run.returncode, 0, run.stdout)
+                    self.assertFalse((self.repo / ".ceo/wt/982-b").exists(), run.stdout + run.stderr)
+                finally:
+                    (self.run_dir("981-a") / "result.json").write_bytes(saved)
+
+    def test_a_first_door_failure_on_a_surviving_review_stops_a_dependent_starting_during_refresh(self):
+        self.reviewed_parent_and_dependent()
+        (self.repo / "moved.txt").write_text("main moved: the parent's done-when fails on the joined commit\n")
+        self.commit_all("main moves")
+        self.armed("run", door=True)
+        said = self.decided()
+        door = self.door_log.read_text() if self.door_log.exists() else ""
+        self.assertIn("ceo: started the run of orders/982-b.md", said, "the tick did not start on the surviving review")
+        self.assertTrue(self.fired() and self.read("981-a").get("door_failures"), door)
+        self.assertFalse((self.repo / ".ceo/wt/982-b").exists(), "the run made a worktree after the parent failed at the door")
+        self.assertFalse(self.run_dir("982-b").exists(), "the run recorded a start after the parent failed at the door")
+
+
 if __name__ == "__main__":
     unittest.main()

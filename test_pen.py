@@ -1,7 +1,6 @@
 """A chat goes on only with a fresh pen while a headless ruling can still change main: real `ceo.py session`, `ceo.py
 decide`, git and origin, a stand-in Claude that runs the session's own hooks, and a git whose push to main waits on a
 file. Only the pen's wait clock runs fast (a hook's WAIT passes in a fraction of a second); the ruling's locks are real."""
-import hashlib
 import json
 import os
 import shlex
@@ -118,28 +117,26 @@ class Pen(TickCase):
         return self.ceo_bg("session")
 
     def test_a_rulings_long_check_holds_no_prompt_and_the_woken_pen_keeps_it_off_main(self):
-        # A kept round's draft gate, rechecked under the record lock for as long as it runs: the prompt is taken at once
-        # with the pen made fresh, and the ruling, reading the clock once its check ends, saves nothing.
-        checked_base = self.git("rev-parse", "HEAD")
+        # A kept round's draft gate, run with no lock held for as long as it takes: the prompt is taken at once with the
+        # pen made fresh, and the ruling, reading the clock once its check ends, saves nothing.
         gate = self.repo / "gate.sh"
         gate.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(self.tmp / 'checking'))}\n"
                         f"while [ ! -f {shlex.quote(str(self.tmp / 'finish-check'))} ]; do sleep .02; done\n")
         gate.chmod(0o755)
         self.git("add", "gate.sh")
-        self.git("commit", "-qm", "main changes the draft gate after the earlier check")
+        self.git("commit", "-qm", "a draft gate that ends when told to")
         self.git("push", "-q", "origin", "main")
         folder = self.repo / ".ceo" / "decisions" / self.key
         answer = json.dumps({"decision": "round", "reason": "Correct the stopped order.",
                              "order": order_text("test -f built", goal="Build it after the correction.")})
         ceo_ruling.keep_answer(folder, answer)
-        ceo.write_json(folder / "checked.json", {"answer": hashlib.sha256(answer.encode()).hexdigest(),
-                                                 "base": checked_base, "refused": None})
         chat = self.chat()
         self.wait_for((self.tmp / "chat-open").exists, "the CEO chat opened")
         self.stale()
         ruling = self.ceo_bg("decide", self.key)
-        self.wait_for((self.tmp / "checking").exists, "the kept round started its gate recheck")
-        self.assertTrue(ceo.held(self.repo / ceo_pen.SAVE), "the recheck holds the record lock")
+        self.wait_for((self.tmp / "checking").exists, "the kept round started its gate")
+        for lock in (ceo_pen.SAVE, ceo_pen.TURN, ".ceo/asks.lock"):
+            self.assertFalse(ceo.held(self.repo / lock), f"the check holds {lock}")
         (self.tmp / "prompt-1").touch()
         self.wait_for((self.tmp / "seen-1.json").exists, "the chat ran its hooks", timeout=10)
         seen = json.loads((self.tmp / "seen-1.json").read_text())
@@ -183,7 +180,8 @@ class Pen(TickCase):
     def test_a_session_opened_while_a_rulings_push_outlasts_its_wait_does_not_open(self):
         capture = self.tmp / "chat-started"
         with (self.repo / "ceo.toml").open("a") as config:
-            config.write(f"session = {json.dumps(shlex.join([sys.executable, '-c', f'open({str(capture)!r}, \"w\")']))}\n")
+            code = f'open({str(capture)!r}, "w")'
+            config.write(f"session = {json.dumps(shlex.join([sys.executable, '-c', code]))}\n")
         self.stale()
         ruling = self.ruling_in_flight()
         kernel = os.path.dirname(os.path.abspath(ceo.__file__))

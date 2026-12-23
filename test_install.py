@@ -1,6 +1,8 @@
 """install.sh, the stranger's first line: the real script under /bin/sh, a scratch HOME holding the stranger's own
 files, and a PATH of the system's own tools beside wrappers of the real Python and git, a fake gh and a fake agent,
 and fakes of every package manager and service command that record any call."""
+import ast
+import io
 import json
 import os
 import platform
@@ -10,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tokenize
 import unittest
 from pathlib import Path
 
@@ -33,10 +36,41 @@ FAKES = {"python3": f'#!/bin/sh\nexec "{sys.executable}" "$@"\n',
          "git": f'#!/bin/sh\nexec "{shutil.which("git")}" "$@"\n', "gh": GH,
          "claude": '#!/bin/sh\necho "$*" >> "$FAKE/agent.log"\n', "codex": '#!/bin/sh\necho "$*" >> "$FAKE/agent.log"\n',
          **{name: f'#!/bin/sh\necho "{name} $*" >> "$FAKE/never.log"\nexit 1\n' for name in NEVER}}
+OLDEST = (3, 10)  # the oldest Python install.sh takes
 OLD_PYTHON = "#!/bin/sh\necho 3.9.6\nexit 1\n"  # python3 -c that prints its version and says it is too old
 
 
+def too_new(source):
+    """The lines of source the oldest Python cannot parse. Before 3.12 an f-string's expression holds no backslash, comment,
+    line break (in one line's quotes) or quote of its own string; a newer Python's parser takes them all, so its tokens are read."""
+    try:
+        ast.parse(source, feature_version=OLDEST)
+    except SyntaxError as why:
+        return [why.lineno]
+    bad, inside = set(), []  # inside: the quote of each f-string open at a token
+    for one in tokenize.generate_tokens(io.StringIO(source).readline) if sys.version_info >= (3, 12) else ():
+        kind = tokenize.tok_name[one.type]
+        for quote in inside[:-1] if kind in ("FSTRING_MIDDLE", "FSTRING_END") else inside:  # a string's own text is no expression of it
+            if "\\" in one.string or quote in one.string or kind == "COMMENT" or kind == "NL" and len(quote) == 1:
+                bad.add(one.start[0])
+        if kind == "FSTRING_START": inside.append(one.string.lstrip("rRfFbB"))
+        elif kind == "FSTRING_END": inside.pop()
+    return sorted(bad)
+
+
 class Install(unittest.TestCase):
+    def test_every_module_parses_on_the_oldest_python_the_installer_takes(self):
+        self.assertIn("v < (%d, %d)" % OLDEST, (KERNEL / "install.sh").read_text(), "install.sh takes another oldest Python")
+        for source, lines in (("f'{\"\\n\".join(x)}'\n", [1]), ("x = 1\nf'{f\"<p class=\\\"a\\\">\"}'\n", [2]), ("f'{x['a']}'\n", [1]),
+                              ("f'{f\"it's\"}'\n", [1]), ("f\"\"\"{\nx  # why\n}\"\"\"\n", [2]), ("f'{\nx}'\n", [1]),
+                              ("f'\\n{x!r:>{w}}\\t{d[\"a\"]}{{' '\\n'\n", []), ("f\"\"\"{\nx[\"a\"]}\"\"\"\n", [])):
+            self.assertEqual(bool(too_new(source)), bool(lines), source)
+            if sys.version_info >= (3, 12): self.assertEqual(too_new(source), lines, source)
+        found = {str(path.relative_to(KERNEL)): too_new(path.read_text(encoding="utf-8"))
+                 for folder in (".", "tools", "ears", "app") for path in sorted((KERNEL / folder).glob("*.py"))}
+        self.assertIn("tools/glance.py", found)
+        self.assertEqual({name: lines for name, lines in found.items() if lines}, {}, "a newer Python alone parses these lines")
+
     @classmethod
     def setUpClass(cls):
         cls.shared = Path(tempfile.mkdtemp())
@@ -113,7 +147,8 @@ class Install(unittest.TestCase):
         self.assertTrue(self.link.is_symlink())
         self.assertEqual(os.readlink(self.link), str(KERNEL / "tools" / "launch.py"))
         after = self.tree()
-        self.assertEqual(sorted(set(after) - set(before)), [".local", ".local/bin", ".local/bin/ceo"])
+        self.assertEqual(sorted(set(after) - set(before)), [".ceo", ".ceo/kernel-checkout",
+                                                           ".local", ".local/bin", ".local/bin/ceo"])
         self.assertEqual({name: after[name] for name in before}, before, "install.sh changed the stranger's own files")
         again = self.install("n\n")  # harmless again: the same words, nothing changed
         self.assertEqual((again.returncode, again.stdout, again.stderr), (0, done.stdout, ""))
@@ -197,7 +232,8 @@ class Install(unittest.TestCase):
         self.assertEqual(lines[-1], "  ~/.local/bin/ceo try")
         self.assertNotIn("Ready. Next: ceo try", lines)
         self.assertTrue(all((self.home / name).read_bytes() == OWN[name] for name in (".zshrc", ".bashrc", ".profile")))
-        self.assertEqual(sorted(self.tree()), sorted([*OWN, ".claude", ".local", ".local/bin", ".local/bin/ceo"]))
+        self.assertEqual(sorted(self.tree()), sorted([*OWN, ".ceo", ".ceo/kernel-checkout", ".claude",
+                                                           ".local", ".local/bin", ".local/bin/ceo"]))
 
     def test_the_link_is_left_when_right_replaced_when_elsewhere_and_a_file_that_is_no_link_is_never_touched(self):
         target = str(KERNEL / "tools" / "launch.py")
@@ -217,6 +253,27 @@ class Install(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(self.crosses(done), [f"✗ ceo: {self.link} exists and is not a link. Fix: mv {self.link} {self.link}.old"])
         self.assertEqual((self.link.is_symlink(), self.link.read_bytes()), (False, b"mine\n"))
+
+    def test_the_app_is_told_this_kernel_in_the_home_finder_gives_it_and_in_ceo_home(self):
+        own, scratch = self.home / ".ceo", self.tmp / "scratch ceo"
+        own.mkdir()
+        for name in ("app-kernel", "kernel-checkout"):  # the first is an older app's: it stays as it is
+            (own / name).write_text("/a/deleted clone\n")
+        for given, other in ((str(scratch), scratch), ("~/elsewhere", self.home / "elsewhere"), ("", own)):
+            with self.subTest(CEO_HOME=given):
+                done = self.install(CEO_HOME=given)
+                self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+                self.assertEqual([(ceo / "kernel-checkout").read_text() for ceo in (own, other)], [f"{KERNEL}\n"] * 2)
+                self.assertEqual((own / "app-kernel").read_text(), "/a/deleted clone\n")
+                self.assertEqual([path.name for path in other.iterdir() if path != own / "app-kernel"], ["kernel-checkout"])
+
+    def test_a_ceo_home_that_cannot_be_written_is_one_cross(self):
+        (self.home / ".ceo").write_bytes(b"mine\n")
+        done = self.install()
+        self.assertEqual((done.returncode, done.stderr), (1, ""), done.stdout)
+        self.assertEqual(len(self.crosses(done)), 1, done.stdout)
+        self.assertTrue(self.crosses(done)[0].startswith(f"✗ CEO app: could not write {self.home}/.ceo/kernel-checkout. Fix: "))
+        self.assertEqual((self.home / ".ceo").read_bytes(), b"mine\n")
 
     def test_a_relative_link_that_already_resolves_to_the_launcher_is_left_as_it_is(self):
         target = os.path.relpath(KERNEL / "tools" / "launch.py", self.bin)

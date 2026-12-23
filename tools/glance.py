@@ -107,13 +107,18 @@ def one_line(value):
 
 
 def items(ceo, one, b):
-    """(kind, when or None, project, words, shows, act, source) of what waits on him in one status file."""
+    """(kind, when or None, project, words, shows, act, source, what stands under a try: its CEO's use, then his words) of what waits on him."""
     rows = one["status"].get("rows")
     asks = [r for r in rows if isinstance(r, dict) and r.get("state") == "waiting"] if isinstance(rows, list) else []
+    by_intent = {i["intent"]: i.get("wishes") for i in b["intents"]} if b else {}
     found = [(n["kind"], n.get("at"), n["what"], n, "need") for n in (b["needs"] if b else ())]
     found += [(r.get("kind"), r.get("since"), r.get("question"), r, "ask") for r in asks]
     kinds = {k for k, _, _ in KINDS}
-    gold = [(k, instant(at), ceo, words, src.get("shows"), src.get("act"), whence)
+    wishes = lambda src, k: [(w["said"], w["answer"]) for w in (by_intent.get(src.get("intent")) if k == "try" and isinstance(src.get("intent"), str) else ()) or ()
+                             if isinstance(w, dict) and isinstance(w.get("said"), str) and isinstance(w.get("answer"), str)] if isinstance(
+        by_intent.get(src.get("intent")) if k == "try" and isinstance(src.get("intent"), str) else (), list) else []
+    use = lambda src, k: [("Used by its CEO", src["used"])] if k == "try" and isinstance(src.get("used"), str) and src["used"].strip() else []
+    gold = [(k, instant(at), ceo, words, src.get("shows"), src.get("act"), whence, use(src, k) + wishes(src, k))
             for k, at, words, src, whence in found if k in kinds and isinstance(words, str)]
     return gold, len(gold) < len(found)
 
@@ -122,20 +127,22 @@ def lane(kind, word, label, found):
     """One kind's lane: its oldest line, the rest folded under its word; its word alone when nothing waits."""
     if not found:
         return f'<div class="lane"><div class="ln" data-k="{kind}"><span class="lk">{word}</span></div></div>'
-    names = [(one_line(act) or label) if kind == "blocker" else label for _, _, _, _, _, act, _ in found]
-    folds = len(found) > 1 or any(len(name) > SHORT for name in names)
+    names = [(one_line(act) or label) if kind == "blocker" else label for _, _, _, _, _, act, _, _ in found]
+    folds = len(found) > 1 or any(len(name) > SHORT for name in names) or any(ws for *_, ws in found)
     lines = []
-    for n, ((_, _, ceo, words, shows, act, whence), name) in enumerate(zip(found, names)):
+    for n, ((_, _, ceo, words, shows, act, whence, ws), name) in enumerate(zip(found, names)):
         to = link(shows)
         pill = (f'<a class="pill" href="{esc(to)}" title="{esc(name)}">{esc(name)}</a>' if to else
                 f'<button class="pill" type="button" disabled title="{esc(name)} · its link comes with {LATER[whence]}">{esc(name)}</button>')
         mark = " <i>▾</i>" if folds and not n else ""
         tag = "summary" if folds and not n else "div"
         whole_line = f'<div class="lx"><span class="lq">{esc(words)}</span><span class="la">{esc(name)}</span></div>'
+        said = "".join(f'<p class="wi"><b>{esc(s)}</b> — {esc(a)}</p>' for s, a in ws)
+        said_list = f'<div class="lx">{said}</div>' if said else ""
         lines.append(f'<{tag} class="ln{" sub" * bool(n)}" data-k="{kind}"><span class="lk">{word}{mark}</span><span class="lw">'
                      + '<span class="thumb"></span>' * (kind == "taste") + f'<span class="pj">{esc(ceo)}</span>'
                      f'<span class="lt" title="{esc(words)}">{esc(words)}</span></span>{pill}</{tag}>'
-                     + whole_line * (len(name) > SHORT))
+                     + whole_line * (len(name) > SHORT) + said_list)
     return f'<details class="lane">{"".join(lines)}</details>' if folds else f'<div class="lane">{lines[0]}</div>'
 
 
@@ -147,10 +154,17 @@ def newest(intent):
     return max((t.timestamp() for t in times if t), default=None)
 
 
+def unproven(i):
+    """The proof lines and unanswered words of his a built intent waits for: (its words, who moves it, what its failed run said last)."""
+    lines = i.get("unproven") if isinstance(i.get("unproven"), list) else ()
+    return [(p["line"], p["mover"] if p.get("mover") in ("kernel", "owner") else "CEO", p["said"] if isinstance(p.get("said"), str) else "")
+            for p in lines if isinstance(p, dict) and isinstance(p.get("line"), str)]
+
+
 def waits(i):
-    """Whether a Map step waits (keyed, not built or dropped; or `unkeyed`): it keeps a merged-out intent live, after the rest."""
+    """Whether a Map step (keyed, not built or dropped; or `unkeyed`) or a proof line waits: it keeps a merged-out intent live, after the rest."""
     steps = i.get("steps") if isinstance(i.get("steps"), list) else ()
-    return any(isinstance(s, dict) and s.get("state") not in (None, "built", "dropped") for s in steps) or whole(u := i.get("unkeyed")) and u > 0
+    return any(isinstance(s, dict) and s.get("state") not in (None, "built", "dropped") for s in steps) or bool(unproven(i)) or whole(u := i.get("unkeyed")) and u > 0
 
 
 def bar(b):
@@ -176,6 +190,12 @@ def project(ceo, live, dot, at, now):
     dot = f' data-k="{dot}"' if dot else ""
     return (f'<div class="pr"{title}><span class="pd"{dot}></span><span class="pn">{esc(ceo)}</span><span class="lb">{track}</span>'
             f'<span class="pc">{percent}</span><span class="pu {tone}"><i></i>{words}</span></div>')
+
+
+def proofs(intents):
+    """Under a project's row, a line for each proof line its built intents wait for."""
+    return "".join(f'<p class="np"><b>{esc(i["title"])}</b> built, not proven: {esc(line)} · waits for the {who}{f"<q>{esc(said)}</q>" if said else ""}</p>'
+                   for i in intents for line, who, said in unproven(i))
 
 
 def stamp(checked, now):
@@ -208,7 +228,7 @@ def page(files, now, sheet):
             olds["nothing open" if b else "no book"].append(ceo)
             continue
         dot = next((k for k in ("blocker", "taste", "try") if any(g[0] == k for g in gold)), "other" if other else "")
-        rows.append(project(ceo, live, dot, one.get("time"), now.timestamp()))
+        rows.append(project(ceo, live, dot, one.get("time"), now.timestamp()) + (proofs(b["intents"]) if b else ""))
         if live:
             checked.append((ceo, b.get("checked_at"), b.get("verdict")))
     lanes = []

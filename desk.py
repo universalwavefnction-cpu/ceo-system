@@ -5,18 +5,23 @@ from pathlib import Path
 
 import ceo_scale
 from ceo_tick import (JOIN_CAP, WRITTEN_WRONG, Refused, agents, asked_choices, asks_owner, awake, bug_of, ceo_asks, ceo_decisions, claude_home, events, git,
-                      groups_alive, held, join_count, now, order_families, order_snapshot, origin, read_json, round_active, toplevel, waiting_row, write_json)
+                      groups_alive, held, join_count, now, once, order_reading, origin, own_family, read_json, round_active, toplevel, waiting_row, write_json)
 def rows(repo, read=read_json, cut=None, mains=None, source=None, cache=None, live=None):
     """One row for each order the kernel keeps a record of in repo: first those waiting for the owner's word,
     the oldest first, as their waiting rows were written; then the others, the newest first. Each says its
     state, one sentence from its title, what happens to it now in plain words, and since when. Live: the agents
     at work now (else read here), so an order a live agent works on, as the door merging it, counts as running."""
-    ceo, remote = repo / ".ceo", origin(repo)
+    ceo, remote, cache = repo / ".ceo", origin(repo), {} if cache is None else cache  # one reading of the orders for every row
     slugs = {path.name for path in (ceo / "runs").glob("*") if path.is_dir()}
     slugs |= {path.stem for path in (ceo / "waiting").glob("*.json")}
     # By name first, so that rows of one time keep one order whatever the hash seed of this process.
     working = {one["slug"]: one["role"] for one in (agents(repo, read) if live is None else live) if one.get("slug")}
     found = sorted((row(repo, slug, remote, read, cut, mains, source, cache, working.get(slug)) for slug in sorted(slugs)), key=lambda one: one["since"] or "", reverse=True)
+    for one in found:  # a round its own family went on from holds nothing: its later round says how the work stands, unless the door still merges it
+        if one["state"] not in ("needs attention", "queued") or not one["order"]: continue
+        orders, families = order_reading(repo, source, cache, source is None, read)
+        if not round_active(orders, families, one["order"], for_merge=True) and (latest := own_family(orders, families[one["order"]], one["order"])["latest"]) != one["order"]:
+            one.update(state="finished", detail=f"its work went on as {latest}")
     waiting = sorted((one for one in found if one["state"] == "waiting"), key=lambda one: str(one["since"] or ""))
     return waiting + [one for one in found if one["state"] != "waiting"]
 def row(repo, slug, remote, read, cut, mains, source=None, cache=None, role=None):
@@ -44,8 +49,8 @@ def kernel_round(repo, slug, order, result, meta, read=read_json, source=None, c
     if (result.get("state") != "failed" or not str(result.get("reason")).startswith(WRITTEN_WRONG) or not order or ceo_decisions.unnamed(repo)
             or getattr(read, "there", Path.exists)(repo / ".ceo" / "waiting" / f"{slug}.json") or any(read(p).get("decision") in ("round", "revise", "cut")
             and read(p.with_name("stall.json")).get("slug") == slug for p in (repo / ".ceo" / "decisions").glob("*/applied.json"))): return False
-    orders, cap = order_snapshot(repo, source, cache, source is None, read), ceo_decisions.round_cap(repo)
-    return (order in orders and round_active(orders, families := order_families(orders), order) and not ((named := bug_of(orders, order)) and named[2] == "reproduce")
+    (orders, families), cap = order_reading(repo, source, cache, source is None, read), ceo_decisions.round_cap(repo)
+    return (order in orders and round_active(orders, families, order) and not ((named := bug_of(orders, order)) and named[2] == "reproduce")
             and join_count(orders, families[order]["members"]) <= JOIN_CAP and type(cap) is int and 1 <= orders[order]["round"] + (not ceo_decisions.unbuilt({"result.json": result, "lock.json": meta})) <= cap)
 def situation(repo, slug, order, result, review, meta, remote, cut=None, mains=None, read=read_json, source=None, cache=None):
     """(state, what happens now) of an order, as its records say; cut: the cut markers of the commit read, else the folder's; mains: its tips, one of which must hold a merge."""
@@ -116,8 +121,8 @@ def main(args):
         print(f"ceo: {answer(repo, args.slug, args.choice, args.comment)}.")
         return 0
     # --json: the rows, the agents at work now, the hold, the memory over what a session loads
-    live = agents(repo)
-    found, holding, over, scale = rows(repo, live=live), awake(repo), memory(repo), ceo_scale.reading(repo)
+    live = agents(repo, read := once())
+    found, holding, over, scale = rows(repo, read, live=live), awake(repo), memory(repo), ceo_scale.reading(repo)
     red = ("\033[31m{}\033[0m" if sys.stdout.isatty() else "{}").format  # red only on a terminal
     print(json.dumps({"rows": found, "agents": live, "awake": holding, "memory": over,
                       **({"code": scale} if scale is not None else {})}, indent=2, ensure_ascii=False) if args.json

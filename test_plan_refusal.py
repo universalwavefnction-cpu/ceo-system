@@ -6,7 +6,7 @@ import unittest
 
 import ceo
 import test_stuck_lines
-from ceo_rollout import TRIAL
+from ceo_release import TRIAL
 from test_ceo import order_text
 from test_tick import TickCase
 
@@ -318,7 +318,19 @@ print(json.dumps({"decision": "file", "reason": "Received the refusal."}))
         notices = [str(row.get("sentence")) for row in rows if row.get("event") == "plan refused"]
         self.assertEqual(len(notices), 2, notices)
         self.assertIn(reason, notices[1])
-        self.assertIn("since commit (not committed):", notices[1])
+
+    def test_a_folder_read_when_origin_fetch_fails_frees_what_origin_last_refused(self):
+        self.begin(remote=True)
+        self.file(self.REPAIRED, (), "Repair it in the folder alone")
+        self.git("remote", "set-url", "origin", "../unavailable.git")
+        self.tick()
+        status = (self.repo / "STATUS.md").read_text()
+        self.assertIn("origin fetch failed", status)
+        self.assertNotIn(self.REASON, status)
+        rows = [row for row in ceo.events(self.repo)[0] if row.get("slug") == "rhythm"]
+        self.assertEqual([row["event"] for row in rows], ["plan refused", "plan"], rows)
+        self.assertIn("reads again or is gone", rows[-1]["sentence"])
+        self.assertFalse((self.repo / ".ceo" / "plan-refusals" / "rhythm.json").exists())
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """`ceo.py tell`: the pure brief, record and outcome, then real `ceo.py tell` runs with git, an origin and a stand-in
-CEO: a thread, the timeout and turn limit, a stopped run and a held line; then the living chat's route: its one line,
-the fleet's one reader, the names herdr is given, and herdr's call and failures (one writer a file: test_tell_hand)."""
+CEO: a thread, the timeout and turn limit, a stopped run and a held line; then the living chat's one line and the fleet's
+one reader (one writer a file: test_tell_hand; the hand that types into its window: test_ceo_hand)."""
 import json
 import os
 import shutil
@@ -59,6 +59,11 @@ class Pure(unittest.TestCase):
             self.assertIn(must, text)
         self.assertEqual(set(__import__("re").findall(r"\.ceo/tell/\d+\.json", text)), {".ceo/tell/3.json"})
 
+    def test_the_brief_tells_the_ceo_to_assign_an_agent_when_he_asks_for_one(self):
+        text = ceo_tell.brief("line", 1, 1, ".ceo/tell/1.json", [], [], book.NEEDS)
+        self.assertIn('`ceo.py staff assign <name> --trade "<what it is for>" --brief routines/agent.md`', text)
+        self.assertNotIn("ceo.py agent", text)
+
     def test_the_outcome_ladder(self):
         cases = [((0, {"subtype": "success"}, "hi"), "finished"), ((0, {}, "hi"), "finished"), ((0, {}, ""), "failed"),
                  ((None, {}, "hi"), "limit"), ((0, {"subtype": "error_max_turns", "is_error": True}, "hi"), "limit"),
@@ -69,13 +74,28 @@ class Pure(unittest.TestCase):
 
     def test_a_settled_record_keeps_the_kernels_fields_and_an_unfinished_one_holds_the_line(self):
         kept = {"id": 2, "thread": 1, "line": "fix it", "idea": 9, "asked": "t0", "state": "queued"}
-        written = {**kept, "id": 7, "line": "forged", "reply": " Done. ", "acts": ["filed\n12", 3, " "]}
+        written = {**kept, "id": 7, "line": "forged", "reply": " Done. ", "acts": ["filed\n12", 3, " "], "who": "ceo"}
         done = ceo_tell.settled(kept, written, "finished", "", "t1")
-        self.assertEqual(done, {**kept, "reply": "Done.", "acts": ["filed 12"], "time": "t1", "state": "finished"})
-        failed = ceo_tell.settled(kept, written, "limit", "it ran past its 5s timeout", "t1")
+        self.assertEqual(done, {**kept, "who": "stand-in", "reply": "Done.", "acts": ["filed 12"], "time": "t1", "state": "finished"})
+        failed = ceo_tell.settled(kept, written, "limit", "it ran past its 5s timeout", "t1", "stand-in (opus)")
+        self.assertEqual(failed["who"], "stand-in (opus)")
         self.assertIn("fix it", failed["reply"])
         self.assertIn("5s timeout", failed["reply"])
         self.assertEqual(failed["acts"], ["filed 12"])
+
+    def test_a_run_signs_as_a_stand_in_with_the_model_its_init_names_else_its_flags(self):
+        init = lambda model: json.dumps({"type": "system", "subtype": "init", "model": model}, separators=(",", ":")).encode() + b"\n"
+        flag = ["claude", "-p", "--model", "opus"]
+        for cmd, raw, who in [(flag, b"\xff\n" + init("claude-opus-5-6"), "stand-in (claude-opus-5-6)"), (flag, b"", "stand-in (opus)"),
+                              (flag, init(" "), "stand-in (opus)"), (["claude", "--model=a\nb"], b"", "stand-in (a b)"),
+                              (["claude", "-p"], b"no model\n", "stand-in"), ([], b"", "stand-in")]:
+            self.assertEqual(ceo_tell.stand_in(cmd, raw), who, (cmd, raw))
+
+    def test_a_reply_nobody_signed_or_signed_as_the_owner_is_by_unknown(self):
+        for who, name in [("ceo", "ceo"), ("watch", "watch"), (" night\nshift ", "night shift"),
+                          *((bad, "unknown") for bad in (None, "", " \n", 7, ["ceo"], "owner", " owner "))]:
+            self.assertEqual(ceo_tell.signer({"who": who}), name, repr(who))
+        self.assertEqual(ceo_tell.signer({"reply": "Old."}), "unknown")
 
     def test_no_id_is_given_twice_and_any_lines_id_names_its_thread(self):
         repo = Path(tempfile.mkdtemp())
@@ -259,10 +279,24 @@ class Told(unittest.TestCase):
         self.assertEqual([self.record(n)["state"] for n in (1, 2)], ["finished", "finished"])
         self.assertIn("held line", (self.calls / "stdin.0").read_text())
 
+    def test_show_names_the_floors_hold_for_every_line_waiting_behind_it_until_it_lifts(self):
+        self.toml(10 ** 9)
+        self.assertEqual(self.tell("held line").returncode, 2)
+        for words in (("--thread", "1", "its follow-up"), ("another thread",)):
+            self.assertEqual(self.tell(*words).returncode, 0)
+        self.assertEqual([(self.record(n)["state"], "held" in self.record(n)) for n in (1, 2, 3)],
+                         [("queued", True), ("queued", False), ("queued", False)])
+        for n in ("1", "2", "3"):
+            self.assertRegex(json.loads(self.tell("--show", n).stdout).get("waiting", ""), "below the disk floor", n)
+        self.toml(0)
+        self.assertEqual(self.tell("--thread", "3", "next line").returncode, 0)
+        for n in ("1", "3"):
+            self.assertNotIn("waiting", json.loads(self.tell("--show", n).stdout), n)
+
 
     def settled(self, number):
         deadline = time.monotonic() + 60
-        while self.record(number).get("state") in ("queued", "handing"):
+        while self.record(number).get("state") == "queued":
             self.assertLess(time.monotonic(), deadline, self.record(number))
             time.sleep(0.05)
         return self.record(number)
@@ -297,15 +331,17 @@ class Told(unittest.TestCase):
         got = json.loads(shown[0].stdout)
         self.assertEqual((got["id"], got["to"], got["awake"]), (1, None, False))
         self.assertEqual([(one["who"], one["text"]) for one in got["lines"]],
-                         [("owner", "first line"), ("ceo", "Reply 0."), ("owner", "second line"), ("ceo", "Reply 1.")])
+                         [("owner", "first line"), ("stand-in", "Reply 0."), ("owner", "second line"), ("stand-in", "Reply 1.")])
         self.assertEqual([one["at"] for one in got["lines"]], [self.record(1)["asked"], self.record(1)["time"],
                                                               self.record(2)["asked"], self.record(2)["time"]])
         tell = self.repo / ".ceo" / "tell"
         (tell / "4.json").write_text(json.dumps({"id": 4, "thread": 3, "line": "to the chat", "asked": "now", "state": "chat"}))
         got = json.loads(self.tell("--show", "3").stdout)
-        self.assertEqual((got["awake"], [one["who"] for one in got["lines"]]), (True, ["owner", "ceo", "owner"]))
-        (tell / "4.reply.json").write_text(json.dumps({"reply": "From the chat.", "acts": []}))
-        self.assertEqual(json.loads(self.tell("--show", "4").stdout)["lines"][-1], {"who": "ceo", "text": "From the chat.", "at": None})
+        self.assertEqual((got["awake"], [one["who"] for one in got["lines"]]), (True, ["owner", "stand-in", "owner"]))
+        self.assertEqual([(one.get("id"), one.get("stands")) for one in got["lines"]], [(3, None), (None, None), (4, "handed over")])
+        for signed, who in (({}, "unknown"), ({"who": "ceo"}, "ceo")):
+            (tell / "4.reply.json").write_text(json.dumps({"reply": "From the chat.", "acts": [], **signed}))
+            self.assertEqual(json.loads(self.tell("--show", "4").stdout)["lines"][-1], {"who": who, "text": "From the chat.", "at": None})
         for bad in ("9", "x", "-1", ""):
             done = self.tell("--show", bad)
             self.assertEqual((done.returncode, done.stdout, len(done.stderr.splitlines())), (2, "", 1), bad)
@@ -314,27 +350,6 @@ class Chat(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.empty = self.tmp / "empty"
-        self.empty.mkdir()
-
-    def herdr(self, body, name="main"):
-        """A stand-in herdr in its own folder, which keeps its argv, folder, stdin and HERDR_ names in calls.json."""
-        folder = self.tmp / f"bin-{name}"
-        folder.mkdir()
-        (folder / "herdr").write_text(f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
-                                   f"Path({str(self.tmp / 'calls.json')!r}).write_text(json.dumps({{'argv': sys.argv[1:], "
-                                   f"'cwd': os.getcwd(), 'stdin': sys.stdin.read(), "
-                                   f"'env': sorted(k for k in os.environ if k.startswith('HERDR_'))}}))\n{body}\n")
-        (folder / "herdr").chmod(0o755)
-        return folder / "herdr"
-
-    def hand(self, path=None, brew=None):
-        """hand_to_chat with only `path` on PATH and the Homebrew herdr at `brew`, each of the teller's HERDR_ set."""
-        mine = {name: "the-tellers-own" for name in ("HERDR_SESSION", "HERDR_PANE_ID", "HERDR_SOCKET_PATH", "HERDR_TAB_ID",
-                                                     "HERDR_WORKSPACE_ID")}
-        with patch.dict(os.environ, {"PATH": str(path or self.empty), **mine}), \
-                patch.object(ceo_tell, "BREW", str(brew or self.tmp / "no-herdr")):
-            return ceo_tell.hand_to_chat(self.tmp, "ceo-shop", "w1:p7", "the line")
 
     def test_the_chat_is_handed_one_line_that_no_flag_reads(self):
         path = self.tmp / ".ceo" / "tell" / "4.json"
@@ -346,76 +361,28 @@ class Chat(unittest.TestCase):
         self.assertTrue(text.endswith(f" into {path}"), text)
         self.assertIn("`reply`", text)
         self.assertIn("`acts`", text)
+        self.assertIn("`who` (`ceo`)", text)
 
     def test_the_fleet_has_one_reader_and_only_this_hosts_own_entry_counts(self):
         repo, home = self.tmp / "shop", self.tmp / "home"
         repo.mkdir()
         home.mkdir()
         own, fleet = {"folder": str(repo), "session": "s", "pane": "p"}, home / "fleet.json"
-        cases = [("no fleet", None, None, False), ("an unreadable fleet", "{", None, False),
-                 ("a folder for a fleet", "dir", None, False), ("a fleet with no list", "{}", None, False),
-                 ("an empty list", {"ceos": []}, {}, True), ("only an ssh entry", {"ceos": [{**own, "ssh": "far"}]}, {}, True),
-                 ("another folder", {"ceos": [{"folder": str(home)}]}, {}, True),
-                 ("the own entry", {"ceos": [{**own, "ssh": "far", "pane": "q"}, own]}, own, False)]
+        cases = [("no fleet", None, None), ("an unreadable fleet", "{", None),
+                 ("a folder for a fleet", "dir", None), ("a fleet with no list", "{}", None),
+                 ("an empty list", {"ceos": []}, {}), ("only an ssh entry", {"ceos": [{**own, "ssh": "far"}]}, {}),
+                 ("another folder", {"ceos": [{"folder": str(home)}]}, {}),
+                 ("the own entry", {"ceos": [{**own, "ssh": "far", "pane": "q"}, own]}, own)]
         with patch.dict(os.environ, {"CEO_HOME": str(home)}):
-            for why, body, entry, unlisted in cases:
+            for why, body, entry in cases:
                 with self.subTest(why):
                     shutil.rmtree(fleet) if fleet.is_dir() else fleet.unlink(missing_ok=True)
                     if body == "dir":
                         fleet.mkdir()
                     elif body is not None:
                         fleet.write_text(body if isinstance(body, str) else json.dumps(body))
-                    self.assertEqual((ceo_base.own_entry(repo), ceo_base.unlisted(repo)), (entry, unlisted))
+                    self.assertEqual(ceo_base.own_entry(repo), entry)
         self.assertNotIn("fleet.json", Path(ceo_tell.__file__).read_text())
-
-    def test_a_session_and_a_pane_are_each_one_printable_word_that_no_flag_reads(self):
-        good = {"session": "ceo-shop", "pane": "w1:p7"}
-        self.assertEqual(ceo_tell.pane_of(good), ("ceo-shop", "w1:p7"))
-        self.assertEqual(ceo_tell.pane_of({"session": "!", "pane": "~-x"}), ("!", "~-x"))
-        for bad in ("-x", "-", " ", "a b", " a", "a\n", "\x7f", "é", "pané", "", 7, None, ["p"]):
-            for key in ("session", "pane"):
-                with self.subTest(key=key, value=bad):
-                    self.assertIsNone(ceo_tell.pane_of({**good, key: bad}))
-        for entry in (None, {}, [], "s", {"session": "s"}, {"pane": "p"}):
-            self.assertIsNone(ceo_tell.pane_of(entry))
-
-    def test_herdr_is_called_outside_the_tellers_session_and_its_failure_is_kept_whole(self):
-        self.assertEqual(self.hand(self.herdr("sys.exit(0)").parent), "")
-        call = json.loads((self.tmp / "calls.json").read_text())
-        self.assertEqual(call, {"argv": ["--session", "ceo-shop", "pane", "run", "w1:p7", "the line"],
-                                "cwd": str(self.tmp), "stdin": "", "env": []})
-        said = self.hand(self.herdr("print('no pane\\n  w1:p7\\there' + ' x' * 400, file=sys.stderr); sys.exit(3)", "a").parent)
-        self.assertEqual(said, "herdr exited 3: " + ("no pane w1:p7 here" + " x" * 400)[:300])
-        killed = self.hand(self.herdr("import signal; os.kill(os.getpid(), signal.SIGKILL)", "b").parent)
-        self.assertEqual(killed, "herdr exited -9: ")
-
-    def test_herdr_is_bounded_and_one_that_cannot_start_or_is_missing_is_said(self):
-        self.assertEqual(ceo_tell.HAND, 30)
-        with patch.object(ceo_tell, "HAND", 0.5):
-            began = time.monotonic()
-            said = self.hand(self.herdr("import time; time.sleep(60)").parent)
-        self.assertLess(time.monotonic() - began, 20)
-        self.assertEqual(said, "herdr could not run: it was still running at 0.5 s, so it was killed")
-        broken = self.tmp / "bin-broken"
-        broken.mkdir()
-        (broken / "herdr").write_text("#!/nonexistent/interpreter\n")
-        (broken / "herdr").chmod(0o755)
-        self.assertRegex(self.hand(broken), r"^herdr could not run: \[Errno 2\] ")
-        self.assertEqual(self.hand(), "no herdr is on PATH")
-        unrunnable = self.tmp / "unrunnable"
-        unrunnable.write_text("#!/bin/sh\n")
-        self.assertEqual(self.hand(brew=unrunnable), "no herdr is on PATH")
-        self.assertEqual(self.hand(brew=self.herdr("sys.exit(0)", "brew")), "")  # the Homebrew herdr, off PATH
-
-    def test_a_handing_record_runs_once_its_teller_is_60_seconds_gone(self):
-        folder = ceo_tell.folder(self.tmp)
-        folder.mkdir(parents=True)
-        for number, state, age in ((1, "chat", 600), (2, "handing", 61), (3, "handing", 50), (4, "queued", 0), (5, "handing", 900)):
-            (folder / f"{number}.json").write_text(json.dumps({"id": number, "thread": number, "line": "l", "state": state}))
-            os.utime(folder / f"{number}.json", (time.time() - age,) * 2)
-        self.assertEqual([r["id"] for r in ceo_tell.queued(self.tmp)], [2, 4, 5])
-        kept = {"id": 2, "thread": 2, "line": "l", "idea": 1, "asked": "t0", "timeout": 60, "herdr": "herdr exited 3: x"}
-        self.assertEqual(ceo_tell.settled(kept, {"reply": "Done."}, "finished", "", "t1")["herdr"], "herdr exited 3: x")
 
 
 if __name__ == "__main__":

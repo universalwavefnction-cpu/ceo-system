@@ -1,4 +1,5 @@
 """ceo.py end to end: real git, real processes, real files. Only the model is replaced, by a stub."""
+import errno
 import json
 import os
 import shlex
@@ -108,6 +109,14 @@ def order_text(done_when, title="An order", goal="Do the thing.", drop=None):
                           if name != drop)
 
 
+USED = "used it on this machine for ten minutes, every screen, nothing broken"
+
+
+def hand(case, what, *more, used=USED, build=None):
+    """`ceo.py`'s words for a try of case's repository its CEO has used: on main as it stands, unless build names another."""
+    return ("need", "try", what, "--used", used, "--build", build or case.git("rev-parse", "main"), *more)
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -116,11 +125,28 @@ def alive(pid):
     return True
 
 
+def scratch(case):
+    """A fresh folder for one test, removed when it ends. What the test started may still write there: a removal that
+    meets a new file is tried again until the writer has ended, for two minutes at most, then raises its own error."""
+    folder = tempfile.TemporaryDirectory()
+
+    def remove():
+        end = time.monotonic() + 120
+        while True:
+            try:
+                return folder.cleanup()
+            except OSError as err:
+                if err.errno not in (errno.ENOTEMPTY, errno.EEXIST) or time.monotonic() >= end:
+                    raise
+            time.sleep(2)  # shorter steps mostly spin: the writer needs time to end
+
+    case.addCleanup(remove)
+    return Path(folder.name).resolve()
+
+
 class CeoRun(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name).resolve()
+        self.tmp = scratch(self)
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         # The owner's own git config and hooks must not reach a scratch repository.
@@ -129,6 +155,7 @@ class CeoRun(unittest.TestCase):
                     "GIT_COMMITTER_NAME": "Stub", "GIT_COMMITTER_EMAIL": "stub@example.invalid"}
         self.env["CEO_HOME"] = str(self.tmp / "ceo")  # nor the owner's own OWNER.md
         self.git("init", "-q", "-b", "main")
+        self.git("config", "maintenance.auto", "false")
         (self.repo / ".gitignore").write_text(".ceo/\n")
         # Host space and load are not under test here: test_sweep and test_flaky cover their policies.
         (self.repo / "ceo.toml").write_text("disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = 0\nrecheck_wait = 0\n")
@@ -291,9 +318,7 @@ class CeoRun(unittest.TestCase):
 
 class WholeRecords(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.repo = Path(tmp.name).resolve()
+        self.repo = scratch(self)
         self.path = self.repo / ".ceo" / "runs" / "901-record-write" / "result.json"
         self.path.parent.mkdir(parents=True)
         self.before = {"state": "done", "head": "reviewed", "order": "orders/901-record-write.md", "pr": 1}

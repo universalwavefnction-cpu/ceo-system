@@ -4,7 +4,7 @@ import os, plistlib, re, shlex, shutil, signal, socket, stat, subprocess, sys, t
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tools import ledger, runtime
-HOST = socket.gethostname().split(".")[0]  # this machine's name, on each event line
+HOST = socket.gethostname().split(".")[0]  # this machine's name
 KERNEL = Path(__file__).resolve().with_name("ceo.py")  # what every tick and child runs
 GRACE = 5  # seconds a stopped process gets to exit cleanly before it is killed
 NET = 300  # seconds a call to the server gets before it counts as failed
@@ -162,12 +162,12 @@ def mark(log, message):
     log.write(f"\n== ceo {now()}: {message}\n".encode())
     log.flush()
 def last_result(raw):
-    """The last result line of a CLI's stream-json, or {}: it writes one for each turn, so the last says how it ended."""
+    """The last stream-json result object in raw, or {}."""
     end = {}
-    for line in re.findall(rb'^\{.*"type": ?"result".*$', raw, re.M):
-        with contextlib.suppress(ValueError):
-            found = json.loads(line)
-            end = found if found.get("type") == "result" else end
+    for line in raw.splitlines():
+        if line.lstrip().startswith(b"{"):
+            with contextlib.suppress(ValueError, RecursionError):
+                if isinstance(d := json.loads(line), dict) and d.get("type") == "result": end = d
     return end
 def api_error(log, since, began, code, answered):
     """Explain the last CLI result's api_error, or any exit within a minute without an answer; otherwise ""."""
@@ -271,7 +271,7 @@ def run_recorded(repo, slug, read=read_json):
 def event(repo, kind, slug, sentence, at=None):
     """Append one surface event to .ceo/events.jsonl, timestamped to the microsecond, whole or rolled back."""
     line = json.dumps({"time": at or datetime.now(timezone.utc).isoformat(timespec="microseconds"), "event": kind,
-                       "slug": slug, "sentence": " ".join(sentence.split()), "host": HOST}, ensure_ascii=False)
+                       "slug": slug, "sentence": " ".join(sentence.split())}, ensure_ascii=False)
     try:
         with open(repo / ".ceo" / "events.jsonl", "a+b", buffering=0) as log:
             fcntl.flock(log, fcntl.LOCK_EX)
@@ -306,7 +306,7 @@ def edit_record(path, edit):
 def note(repo, slug, **fields):
     """Add fields to the run's result.json."""
     edit_record(repo / ".ceo" / "runs" / slug / "result.json", lambda record: {**record, **fields})
-def one_turn(work):  # work(repo, ...) in .ceo/asks.lock's turn: a CEO's ask checked and saved, or the owner's answer to it and its joiners
+def one_turn(work):  # work(repo, ...) in .ceo/asks.lock's turn: a CEO's ruling saved, or the owner's answer to it and its joiners
     def turn(repo, *args, **kwargs):
         (repo / ".ceo").mkdir(exist_ok=True)
         with open(repo / ".ceo" / "asks.lock", "a") as lock:  # flock is per open file: a turn taken inside a turn waits forever
@@ -360,15 +360,12 @@ def register(repo):
                 listed.write(("" if text.endswith("\n") or not text else "\n") + f"{repo}\n")
     except OSError as err:  # the work goes on unlisted: only the surfaces miss it
         print(f"ceo: {repo} is not listed in {path}: {err}", file=sys.stderr, flush=True)
-UNLISTED = "- this folder is not in `$CEO_HOME/fleet.json`, so the desk draws no card for it and the owner hears nothing it says: add it there"
 def own_entry(repo):
     """This folder's own entry (no ssh) of $CEO_HOME/fleet.json, {} when it has none; None when no fleet here can be read,
     which says nothing: a desk elsewhere pulls by ssh, and the pull says what it lacks. The one reader of the fleet's file."""
     with contextlib.suppress(OSError, ValueError, TypeError, KeyError, RuntimeError):  # RecursionError and link loops too
         ceos = json.loads((home() / "fleet.json").read_text(encoding="utf-8"))["ceos"]
         return next((one for one in ceos if "ssh" not in one and Path(one["folder"]).expanduser().resolve() == repo.resolve()), {})
-def unlisted(repo):
-    return own_entry(repo) == {}
 def owner():
     """Read $CEO_HOME/OWNER.md (~/.ceo), creating it empty if absent; return its heading and text, or b"" if empty."""
     path = home() / "OWNER.md"

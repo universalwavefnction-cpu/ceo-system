@@ -102,6 +102,19 @@ class DoorBaseline(DoorCase):
         self.assertEqual(ceo.read_json(self.repo / ".ceo" / "bug-sightings.json")[n]["count"], 2)
         self.assertNotIn(f"Bug {n}: reported again", self.git("--git-dir", str(self.origin), "log", "--format=%s", "main"))
 
+    def test_a_piece_the_ceo_merges_is_not_blamed_for_a_test_red_on_main_too(self):
+        self.prepare()  # main's test_clock fails, and the order leaves it unchanged
+        head = self.read(self.slug)["head"]
+        ceo.note(self.repo, self.slug, ceo_merge={"decision": "d1", "head": head, "time": ceo.now()})
+        door = self.door()
+        self.assertEqual(door.returncode, 0, door.stdout + door.stderr)
+        result = self.read(self.slug)
+        self.assertTrue(result.get("merged") and result.get("cleared"), result)
+        self.assertEqual([key for key in ("attention", "door_refusal", "door_failures") if key in result], [], result)
+        self.assertNotIn("tried", result["ceo_merge"])
+        listed = self.git("--git-dir", str(self.origin), "ls-tree", "--name-only", "main", "bugs/").split()
+        self.assertEqual([one for one in listed if one.endswith(".md")], ["bugs/1.md"])
+
     def test_a_piece_cut_while_its_gate_fails_as_main_does_files_no_bug(self):
         self.prepare()  # main's test_clock fails, and the joined gate cuts the order as it starts: each bug would land on main
         cut, gate = self.repo / "orders" / f"{self.slug}.cut", self.repo / "gate.sh"

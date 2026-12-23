@@ -10,7 +10,7 @@ from test_tick import CEO, TickCase
 
 class KeepIdentity(TickCase):
     def keep(self, repo, platform, *flags):
-        code = ("import os, runpy, sys; sys.platform = sys.argv.pop(1); sys.argv = sys.argv[1:]; "
+        code = ("import os, runpy, sys, zoneinfo; sys.platform = sys.argv.pop(1); sys.argv = sys.argv[1:]; "
                 "sys.path.insert(0, os.path.dirname(sys.argv[0])); "
                 "runpy.run_path(sys.argv[0], run_name='__main__')")
         run = subprocess.run([sys.executable, "-B", "-c", code, platform, str(CEO), "keep", *flags],

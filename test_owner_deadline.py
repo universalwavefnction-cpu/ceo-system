@@ -61,6 +61,18 @@ class OwnerDeadline(TickCase):
         self.assertTrue(all("30 minutes" in one["sentence"] for one in said), said)
         self.assertEqual(ceo_waits.aside(self.repo), [], "a kept row moved on a second pass")
 
+    def test_a_pass_never_waits_for_a_ruling_being_saved_and_the_next_one_moves_the_wait(self):
+        waiting = self.rows(**{"001-echo": dict(question="How should this stop proceed?", detail="", decision="a" * 64, time=OLD)})
+        lock = ceo.claim(self.repo / ".ceo" / "asks.lock")
+        try:
+            self.assertEqual(ceo_waits.aside(self.repo), [])  # a blocking take would hang here: flock is per open file
+        finally:
+            os.close(lock)
+        self.assertTrue((waiting / "001-echo.json").exists(), "a row moved beside the holder of the turn")
+        self.assertEqual(self.events(), [])
+        self.assertEqual(ceo_waits.aside(self.repo), ["001-echo"])
+        self.assertFalse(ceo.held(self.repo / ".ceo" / "asks.lock"), "the turn was not given back")
+
     def test_a_wait_the_decider_must_end_loses_its_hold_and_a_taste_ask_keeps_it(self):
         repo, seen = self.repo, self.tmp / "decided.jsonl"
         (self.tmp / "decider.py").write_text("import json, sys\nstall = json.loads(sys.stdin.read().split('Quoted records:\\n', 1)[1])['stall']\n"

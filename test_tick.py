@@ -9,7 +9,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from datetime import date, datetime, timedelta
@@ -18,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import ceo
-from test_ceo import kernel_patch, alive, order_text
+from test_ceo import kernel_patch, alive, order_text, scratch
 
 CEO = Path(__file__).resolve().parent / "ceo.py"
 LIMIT = "You've hit your weekly limit"  # what the CLI's last result line said on 9 October 2026
@@ -90,9 +89,7 @@ elif mode == "limit":  # the CLI's api error while the weekly limit holds, as lo
 
 class TickCase(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name).resolve()
+        self.tmp = scratch(self)
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         # The owner's own git config and hooks must not reach a scratch repository.
@@ -703,19 +700,6 @@ class Tick(TickCase):
         ticking.send_signal(signal.SIGTERM)
         ticking.communicate(timeout=30)
         self.tick()  # the lock went with the first tick
-
-    def test_an_older_kernels_clean_up_line_takes_todays_words_on_a_tick_that_runs_no_clean_up(self):
-        self.git("add", ".gitignore", "ceo.toml")
-        self.git("commit", "-qm", "initial project")
-        (self.repo / ".ceo").mkdir(exist_ok=True)
-        (self.repo / ".ceo" / "last-sweep").touch()  # cleaned up a moment ago: none is due
-        (self.repo / "STATUS.md").write_text("# Status\nSweep: 2026-11-14T08:00:00+00:00, freed 1.50 GB\n\n## Needs attention\n")
-        done = self.idle_ceo("tick")
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        lines = (self.repo / "STATUS.md").read_text().splitlines()
-        self.assertFalse([line for line in lines if line.startswith("Sweep: ")], lines)
-        self.assertIn("Job: the clean-up at 2026-11-14T08:00:00+00:00, freed 1.50 GB", lines)
-        self.assertNotIn("## Needs attention", lines)
 
 
 class Restart(TickCase):

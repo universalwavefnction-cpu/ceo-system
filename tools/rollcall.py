@@ -26,12 +26,12 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 import fleet  # noqa: E402
-import thumbs_gate  # noqa: E402
 
+QUIET = 15 * 60  # seconds a board file stays fresh, as app/ui/model.js's QUIET
 NO_SENTENCE = "No sentence stands for the book yet: ceo.py say"
 NEVER, UNREAD, OLDER = "not reached (last reading: never)", "unreadable", "its kernel copy is older than the book"
 NO_BOOK, NO_MISSING = "its book is unreadable", "its kernel copy does not report what is missing yet"
-BAD_MISSING, STALE = "its missing list is unreadable", f"not reached in the last {thumbs_gate.QUIET // 60} min"
+BAD_MISSING, STALE = "its missing list is unreadable", f"not reached in the last {QUIET // 60} min"
 OWN = frozenset((NO_SENTENCE, NEVER, UNREAD, OLDER, NO_BOOK, NO_MISSING, BAD_MISSING, STALE))  # name nothing private
 TRAVELLED = "rollcall.json"  # the reading the pull leaves in the CEO home of a host with no list of projects
 WIDE, MOST, BIGGEST, AHEAD = 120, 20, 64 * 1024, 5 * 60  # characters a reason, reasons, bytes, seconds ahead at most
@@ -103,7 +103,7 @@ def check_one(entry, dir_fd, now):
     at = parse_time(data.get("time"))
     if at is None:
         reasons.append(NEVER)
-    elif abs((now - at).total_seconds()) > thumbs_gate.QUIET:
+    elif abs((now - at).total_seconds()) > QUIET:
         reasons.append(f"not reached (last reading: {data['time']})")
     if "book" not in data or data["book"] is None:
         return [*reasons, OLDER]

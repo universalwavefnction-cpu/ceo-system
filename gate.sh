@@ -37,6 +37,13 @@ green() {  # a passing exit, which records the key of a clean tree the door name
 # result: 0 if all passed, 4 if none failed but some skipped, 3 if all that failed is in test_door.RealGitHub, else 1.
 run='import sys, unittest
 verdict = sys.argv.pop(1)
+if sys.version_info < (3, 11):  # 3.11 on names each unexpected success; the door reads those lines
+    shown = unittest.TextTestResult.printErrors
+    def named(self):
+        shown(self)
+        for test in self.unexpectedSuccesses:
+            self.stream.writeln(f"UNEXPECTED SUCCESS: {test}")
+    unittest.TextTestResult.printErrors = named
 result = unittest.main(module=None, argv=sys.argv, exit=False).result
 failed = [test for test, _ in result.errors + result.failures] + result.unexpectedSuccesses
 if failed and all(test.id().startswith("test_door.RealGitHub.") for test in failed):

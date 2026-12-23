@@ -1,23 +1,18 @@
 from ceo_release import *  # A stall's CEO answer, a pure file transformation, and its asynchronous process boundary.
-import ceo_guard, ceo_movers, ceo_pen, ceo_ruling, ceo_unfiled
-from ceo_door_brief import records, brief  # what the decider is told: ceo_door_brief
+import ceo_guard, ceo_movers, ceo_pen, ceo_ruling, ceo_trial
+from ceo_ruling import PROBE_ERROR, brief, records, round_cap  # a drafted done-when broken, not failing; what the decider is told
 DECISIONS, REVISION_CAP = ("round", "revise", "cut", "ask", "wait", "merge"), 3
 def revision_count(files, path):
     """Prior revisions in path's family, walking REPLACES chains and stepping across Revises headers."""
-    count, seen, cur = 0, set(), path
-    while cur and cur in files and cur not in seen:
-        revises = None
-        while cur and cur in files and cur not in seen:
-            seen.add(cur)
-            revises = revises or header(files[cur], "Revises")
-            cur = header(files[cur], "REPLACES")
-        if not revises:
-            break
-        count += 1
-        cur = revises
+    count, seen, cur, revises = 0, set(), path, ""
+    while cur in files and cur not in seen:
+        seen.add(cur)
+        revises = revises or header(files[cur], "Revises")
+        cur = header(files[cur], "REPLACES")
+        if revises and (cur not in files or cur in seen):  # this chain's end: on to the order it revised
+            count, cur, revises = count + 1, revises, ""
     return count
-from ceo_ruling import PROBE_ERROR  # a drafted done-when broken, not failing, as the check reads it
-
+LINEAGE = re.compile(r"^(?:ORDER|ROUND|REPLACES|Revises):[^\n]*\n?", re.M)  # the header lines the kernel writes itself
 JOURNAL = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}  # breaks str.splitlines() sees: escaped, one entry one line
 def journal(text, entry, keep=200):
     """The journal with entry appended, its oldest entries dropped past keep lines: Git history holds them, and a
@@ -94,10 +89,17 @@ def unbuilt(records):
     return bool(result.get("state") == "failed" and str(result.get("reason")).startswith(WRITTEN_WRONG)
                 and result.get("head") and result["head"] == lock.get("base")
                 and not result.get("resumed_from") and not lock.get("resumed_from"))
-def transform(raw, files, stall, cap, at, records=None):
+def startable(repo, base, writes):
+    """Refuse a drafted order the scheduler would never start by its `Serves:` line, in the scheduler's own words (bug 268)."""
+    drafted = {p: dict(text=t, replaces=header(t, "REPLACES"), revises=header(t, "Revises")) for p, t in writes.items() if t and FILED.fullmatch(p)}
+    if not drafted: return
+    orders = {**order_snapshot(repo, base, cache := {}, False), **drafted}
+    served = serves_of(orders, intent_texts(repo, source_orders(repo, base, cache, "intents")))
+    if why := next(filter(None, (start_refusal(served, p, orders) for p in drafted)), ""): raise Refused(why)
+def transform(raw, files, stall, cap, at, records=None, check=None):
     """Return the applied answer and tracked writes; malformed or forbidden answers become asks, or a spell's file."""
     key, path, idle, unfiled = identity(stall), f"orders/{stall['slug']}.md", stall.get("state") == "idle", stall.get("state") == "unfiled"
-    filing, filed = idle or unfiled, None
+    filing, more = idle or unfiled, {}  # more: what this kind of decision adds to its entry
     history = entries(files.get("decisions.md", ""))
     if old := next((one for one in history if one.get("id") == key), None):
         return old, {}
@@ -110,12 +112,13 @@ def transform(raw, files, stall, cap, at, records=None):
         if not isinstance(reason, str) or not reason.strip():
             raise Refused("DECISION.json needs a reason")
         reason = " ".join(reason.split())
-        if unfiled: path, filed, writes = ceo_unfiled.unfiled_writes(answer, files, stall, reason)
+        if unfiled:
+            path, filed, writes = ceo_ruling.unfiled_writes(answer, files, stall, reason)
+            more = {"filed": filed} if filed else {}
         elif idle and (text := answer.get("order")):  # filed alone
             path = f"orders/{next_number(files):03d}-{slugify(parse_order(text)[0])[:60].rstrip('-') or 'order'}.md"
             writes[path] = text
-        review = (records or {}).get("review.json", {})
-        if decision in ("round", "merge") and str(review.get("reason")).endswith(SPLIT_IT):
+        if decision in ("round", "merge") and str((records or {}).get("review.json", {}).get("reason")).endswith(SPLIT_IT):
             raise Refused("a run refused for its size is cut, or revised smaller under a new number")
         question = answer.get("question", "")
         if decision == "ask" and (not isinstance(question, str) or not question.strip()):
@@ -125,7 +128,7 @@ def transform(raw, files, stall, cap, at, records=None):
             ceo_asks.refuse(answer, records, stall, Refused)
         current = "" if filing else files[path]
         if decision == "merge":
-            head = merge_head(answer, records or {})
+            more = {"head": merge_head(answer, records or {}), "accepts": answer["accepts"]}
         if decision == "wait" and any(one["decision"] == "wait" and one["order"] == path
                 and stall["last_progress"] <= datetime.fromisoformat(one["time"]).timestamp() for one in history):
             raise Refused("a second wait on the same stop is refused; decide with `round`, `revise`, `cut`, or `merge`")
@@ -168,9 +171,7 @@ def transform(raw, files, stall, cap, at, records=None):
                 if revision_count(files, path) >= REVISION_CAP:
                     raise Refused(f"a 4th revised order exceeds the cap of {REVISION_CAP}; only `cut` is accepted")
                 wait_for = answer.get("after")
-                def substance(value):
-                    return re.sub(r"^(?:ORDER|ROUND|REPLACES|Revises):[^\n]*", "", value, flags=re.M).split()
-                if substance(text) == substance(current) and not ceo_movers.repointed(files, family, wait_for):
+                if LINEAGE.sub("", text).split() == LINEAGE.sub("", current).split() and not ceo_movers.repointed(files, family, wait_for):
                     raise Refused("a revised order must change the order it revises")
                 number = next_number(files)
                 target = f"orders/{number:03d}-{slugify(title)[:60].rstrip('-') or 'revision'}.md"
@@ -182,75 +183,70 @@ def transform(raw, files, stall, cap, at, records=None):
                 raise Refused(f"{target} already exists")
             else:
                 head, body = text.split("\n## ", 1)
-                head = re.sub(r"^(?:ORDER|ROUND|REPLACES|Revises):[^\n]*\n?", "", head, flags=re.M)
-                writes[target] = f"{head.rstrip()}\n\nORDER: {number:03d}\nROUND: {round_}\n{lineage}\n\n## {body}"
+                writes[target] = f"{LINEAGE.sub('', head).rstrip()}\n\nORDER: {number:03d}\nROUND: {round_}\n{lineage}\n\n## {body}"
                 parse_order(writes[target])
         if decision in ("cut", "revise"):
             writes[str(Path(path).with_suffix(".cut"))] = reason + "\n"
+        if check: check(writes)
     except (ValueError, TypeError, KeyError, AttributeError, Refused) as why:
-        decision, reason, question, writes, answer, filed = "file" if filing else "ask", f"{REFUSED}: {why}", f"How should this stop proceed: {why}?", {}, {}, None
-    entry = dict(id=key, time=at, order=path, stop=stall, decision=decision, reason=reason)
-    if filed: entry["filed"] = filed
+        decision, reason, question, writes, answer, more = "file" if filing else "ask", f"{REFUSED}: {why}", f"How should this stop proceed: {why}?", {}, {}, {}
+    entry = dict(id=key, time=at, order=path, stop=stall, decision=decision, reason=reason, **more)
     if decision == "ask":
         entry.update(question=question, **ceo_asks.kept(answer, records))
-    if decision == "merge":
-        entry.update(head=head, accepts=answer["accepts"])
     writes["decisions.md"] = journal(files.get("decisions.md", ""), entry)
     writes.update(dict.fromkeys(p for p in files if p.startswith("drafts/dropped/")))  # old archives leave (bug 242)
     return entry, writes
-def round_cap(repo):
-    """ceo.toml's round_cap, 3 when it names none or cannot be read."""
-    try: return settings(repo).get("round_cap", 3)
-    except Refused: return 3
 def superseded(repo, stall, source):
-    """The stopped order cut, or a recorded family start after this stop; edits of orders or plans alone are not progress."""
+    """The stopped order cut, or a recorded family start, or a word of the owner's the ruling did not read, after this
+    stop; edits of orders or plans alone are not progress. For a failed-proof wake, the intent ended, main moved() from
+    the commit that failed, or a later `.proof` run passed or replaced the failure."""
+    if (gone := ceo_trial.proof_superseded(repo, stall, source)) is not None: return gone
     orders, path = {**order_snapshot(repo), **order_snapshot(repo, source)}, f"orders/{stall['slug']}.md"
-    if stall.get("state") == "unfiled": return ceo_unfiled.unfiled_superseded(repo, stall, source, orders)
+    if stall.get("state") == "unfiled": return ceo_ruling.unfiled_superseded(repo, stall, source, orders)
     if orders.get(path, {}).get("cut"):
         return True  # a cut ends its work: no round, revision or question follows it
     family = own_families(orders).get(path, {})  # its own rounds: a namesake's start is no progress on this work
     slugs = {stall["slug"], *(slugify(Path(path).stem) for path in family.get("members", []))}
-    starts = [one.get("time") for one in events(repo)[0] if one.get("event") == "started" and one.get("slug") in slugs]
-    starts.extend(read_json(repo / ".ceo" / path).get("started") for slug in slugs
-                  for path in (f"locks/{slug}.json", f"runs/{slug}/result.json"))
+    starts = [*ceo_ruling.unheard(repo, stall), *(one.get("time") for one in events(repo)[0] if one.get("event") == "started" and one.get("slug") in slugs),
+              *(read_json(repo / ".ceo" / path).get("started") for slug in slugs
+                for path in (f"locks/{slug}.json", f"runs/{slug}/result.json"))]
     for started in starts:
         with contextlib.suppress(ValueError, TypeError):
             if datetime.fromisoformat(started).timestamp() > stall["last_progress"]:
                 return True
     return False
-def checked(repo, base, files, stall, raw, timeout):
-    """Check the drafted writes against the project gate, and its done-when on the base, before they are filed."""
+def checked(repo, base, files, stall, raw, timeout, again=False):
+    """The ruling raw on base's files: its entry and writes, a refused ask's when the check of the order it drafts refuses
+    it (ceo_ruling.verdict, which takes timeout and again), both empty once the stop is superseded."""
     cap, at = round_cap(repo), now("microseconds")
-    entry, writes = transform(raw, files, stall, cap, at, records(repo, stall))
+    entry, writes = transform(raw, files, stall, cap, at, records(repo, stall), lambda drafted: startable(repo, base, drafted))
     if writes and superseded(repo, stall, base):
         return {}, {}  # Committed decisions still replay; stale answers only get a local receipt.
     order = next((text for name, text in writes.items() if name.startswith("orders/") and name.endswith(".md")), None)
-    if order is None or entry["decision"] not in ("round", "revise"):
-        return entry, writes  # Replaying a decision, or recording a filed round, never runs its probe.
-    try:  # the check, or its verdict on an earlier base main moved from by records alone
-        ceo_ruling.verdict(repo, stall, raw, base, writes, lambda: ceo_ruling.probe(repo, base, writes, order, timeout))
-        return entry, writes
-    except (OSError, Refused) as why:
-        refused = json.dumps(dict(decision="ask", reason=f"{REFUSED}: {why}",
-                                  question=f"How should this stop proceed: {why}?"))
+    if order is not None and entry["decision"] in ("round", "revise") and (  # never for a replayed decision or a filed round
+            why := ceo_ruling.verdict(repo, stall, raw, base, writes, order, timeout, again)):
+        refused = json.dumps(dict(decision="ask", reason=f"{REFUSED}: {why}", question=f"How should this stop proceed: {why}?"))
         return transform(refused, files, stall, cap, at)
+    return entry, writes
 def snapshot(repo, base):
     # NUL-delimited bytes preserve names that Git otherwise quotes or text mode changes.
     paths = os.fsdecode(subprocess.run(["git", "ls-tree", "-rz", "--name-only", base, "--", "orders", "drafts/orders", "drafts/dropped", "plans", "intents", "CEO.md", "LESSONS.md", "decisions.md"], cwd=repo, capture_output=True, check=True).stdout).split("\0")[:-1]
     files = {p: "" if p.startswith("orders/") and p.count("/") > 1 or p.startswith("drafts/dropped/") or p.startswith("drafts/") and (p.count("/") > 2 or not p.endswith(".md")) else blob(repo, base, p) for p in paths}
     for path in [*(repo / "orders").glob("*"), *(repo / "drafts" / "orders").glob("*")]:
         files.setdefault(str(path.relative_to(repo)), "")
+    files[FILED_EVER] = filed_ever(repo, base)  # numbers once filed stay taken (bug 260)
     return files
+@ceo_ruling.checks_between
 @one_turn
-def apply(repo, stall, raw, timeout=1800):
+def apply(repo, stall, raw, again=False):
+    """Save the ruling under the locks and return its entry, {} for one superseded. All it rests on is read here again, on
+    main as fetched now: what changed while its check ran, with neither lock held, wins."""
     entry = {}
     def change(base):
         nonlocal entry
-        pen.free()  # what it checks before it reads the clock below, a gate run say, holds no chat's beat
+        pen.free()  # a push that did not land: built again before the clock is read again, holding no chat's beat
         try:
-            entry, writes = checked(repo, base, snapshot(repo, base), stall, raw, timeout)
-            if writes and superseded(repo, stall, base):
-                entry, writes = {}, {}  # A worker may have started during the draft probes.
+            entry, writes = checked(repo, base, snapshot(repo, base), stall, raw, None, again)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, Refused) as why:
             entry = dict(id=identity(stall), time=now("microseconds"), order=f"orders/{stall['slug']}.md", stop=stall,
                          decision="file" if stall.get("state") in ("idle", "unfiled") else "ask", reason=f"{UNAPPLIED}: {why}",
@@ -265,6 +261,8 @@ def apply(repo, stall, raw, timeout=1800):
     if not entry:
         return entry
     slug, decision = stall["slug"], entry["decision"]
+    told = any(one.get("event") == decision and one.get("slug") == slug and one.get("time") == entry["time"]
+               for one in events(repo)[0])  # a ruling applied again tells its event once
     if decision == "merge":
         path = repo / ".ceo" / "runs" / slug / "result.json"
         def merge(result):  # on the record read under the lock, never on a copy read before it
@@ -272,18 +270,14 @@ def apply(repo, stall, raw, timeout=1800):
                 return {**{key: one for key, one in result.items() if key != "attention"},
                         "ceo_merge": dict(decision=entry["id"], head=entry["head"], time=entry["time"])}
         edit_record(path, merge)
-        result = read_json(path)
-        if result.get("ceo_merge", {}).get("decision") == entry["id"] and not any(
-                one.get("event") == "merge" and one.get("slug") == slug and one.get("time") == entry["time"]
-                for one in events(repo)[0]):
+        if not told and read_json(path).get("ceo_merge", {}).get("decision") == entry["id"]:
             event(repo, "merge", slug, entry["reason"], at=entry["time"])
+    if decision == "wait" and not told:
+        event(repo, "wait", slug, f"{slug}: waiting one more interval.", at=entry["time"])
     rearmed = decision == "ask" and ceo_movers.rearm_plan(repo, slug, stall, entry)
     if decision == "ask" and not rearmed and (row := ceo_asks.held(repo, slug, entry, DECIDE_CHOICES)):
         wait_on(repo, slug, row, f".ceo/decisions/{entry['id']}/applied.json")
         event(repo, "waiting", slug, clipped(entry["question"]))
-    if decision == "wait" and not any(one.get("time") == entry["time"] and one.get("slug") == slug
-                                      for one in events(repo)[0]):
-        event(repo, "wait", slug, f"{slug}: waiting one more interval.", at=entry["time"])
     path = repo / ".ceo" / "stalls" / f"{slug}.json"
     if (decision == "wait" or rearmed) and read_json(path) == stall:
         path.unlink()
@@ -306,7 +300,8 @@ def run(repo, key, timeout):
             return  # ruled, or a living chat or another holder has the pen: nothing written
         stall = read_json(folder / "stall.json")
         raw = json.dumps(dict(decision="ask", reason="CEO process interrupted", question="How should this stop proceed?"))
-        kept = ceo_ruling.kept_answer(folder)  # a ruling a save lost: applied again, its decider not asked again
+        kept, printed = ceo_ruling.kept_answer(folder), ceo_ruling.given(folder)  # a ruling a save lost, or a check cut off
+        if kept is None and printed is None: ceo_ruling.hear(repo, stall)  # its decider is asked: it reads the owner's words
         try:
             base = rev(repo, "refs/remotes/origin/main") or rev(repo, "main")
             files = snapshot(repo, base)
@@ -316,8 +311,8 @@ def run(repo, key, timeout):
                 cmd, env = clean(repo, model)
                 def asked(given):
                     """Retry an api error once; no answer leaves the stall for the next tick."""
-                    for attempt in range(2):
-                        answer = folder / "DECISION.json"
+                    answer = folder / "DECISION.json"
+                    for _ in range(2):
                         answer.unlink(missing_ok=True)
                         with open(folder / "ceo.log", "w+b") as log, open(folder / "ceo.stderr.log", "wb") as errors:
                             began = time.monotonic()
@@ -327,20 +322,21 @@ def run(repo, key, timeout):
                             stdout = log.read().decode("utf-8")
                         if code is None:
                             raise Refused(f"CEO timed out after {timeout} seconds")
-                        if error:
-                            if attempt == 0:
-                                continue
-                            raise APIError(f"CEO api error after one retry: {error}")
-                        if code:
-                            raise Refused(f"CEO exited {code}")
-                        found = last_object(stdout)
-                        answer.write_text(found + "\n", encoding="utf-8")
-                        return found
-                raw = ceo_ruling.given(folder) or asked(brief(repo, files, stall, phase=timeout))
+                        if not error:
+                            break
+                    else:
+                        raise APIError(f"CEO api error after one retry: {error}")
+                    if code:
+                        raise Refused(f"CEO exited {code}")
+                    found = last_object(stdout)
+                    answer.write_text(found + "\n", encoding="utf-8")
+                    return found
+                raw = printed or asked(brief(repo, files, stall, phase=timeout))
                 # Quote a refusal back once; asking the owner is the last resort.
                 refused = checked(repo, base, files, stall, raw, timeout)[0]
                 if refused.get("decision") in ("ask", "file") and (why := refused["reason"]).startswith(REFUSED):
                     write_json(folder / "refused.json", {"answer": json.loads(raw), "refusal": why})
+                    ceo_ruling.hear(repo, stall)
                     raw = asked(brief(repo, files, stall, why, phase=timeout))
                 ceo_ruling.keep_answer(folder, raw)
         except APIError as why:
@@ -377,23 +373,18 @@ def dispatch(repo, timeout, children, spell=None):
             return  # a login waits on '*'; scripts have none
     for stall in [*map(read_json, sorted((repo / ".ceo" / "stalls").glob("*.json"))),
                   *(one for one in ceo_movers.stops(spell) if "row" not in one), *guarded]:  # the guard's, its own alone
-        if ceo_merge_pending(read_json(repo / ".ceo" / "runs" / stall["slug"] / "result.json")):
-            continue  # restored by replay above
-        if FLOOR.match(str(read_json(repo / ".ceo" / "ready" / f"{stall['slug']}.json").get("reason") or "")):
-            continue  # held by floor
-        if (proc := children.get(("review", stall["slug"]))) and proc.poll() is None:
-            continue  # review running
+        if (ceo_merge_pending(read_json(repo / ".ceo" / "runs" / stall["slug"] / "result.json"))  # restored by replay above
+                or FLOOR.match(str(read_json(repo / ".ceo" / "ready" / f"{stall['slug']}.json").get("reason") or ""))  # held by floor
+                or (proc := children.get(("review", stall["slug"]))) and proc.poll() is None):  # review running
+            continue
         key = identity(stall)
         folder = repo / ".ceo" / "decisions" / key
         folder.mkdir(parents=True, exist_ok=True)
-        if (folder / "applied.json").exists() or held(folder / "launch"):
-            continue
-        if pending := read_json(folder / "retry.json"):
-            if isolation(repo, model) is not None and not login_recovered(repo, model, pending["ended"]):
-                continue
+        if ((folder / "applied.json").exists() or held(folder / "launch") or (pending := read_json(folder / "retry.json"))
+                and isolation(repo, model) is not None and not login_recovered(repo, model, pending["ended"])):
+            continue  # ruled, being ruled, or its login still out
         if call_held(repo, model): return  # a drain, or its login under its floor, holds the decider too (bug 243)
-        fd = claim(folder / "launch")
-        if fd is None:
+        if (fd := claim(folder / "launch")) is None:
             continue
         try:
             write_json(folder / "stall.json", stall)

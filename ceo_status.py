@@ -1,14 +1,13 @@
 from ceo_workspace import *  # What the owner reads and answers: STATUS.md, waiting rows and choices, attention, stalls.
-from ceo_activity import decidable, run_activity
+from ceo_activity import at_door, decidable, run_activity
 import ceo_asks  # a CEO's question to the owner: its pick and its reason
 from ceo_stage import ceo_merge_pending  # the CEO's yes, read with where a piece stands
 STAMPS = {"tick": re.compile("Last tick: "), "health": re.compile("Health: "),
           "free": re.compile("Free: disk "), "behind": re.compile(r"main is \d+ behind origin$"),
           "sweep": re.compile("Job: the clean-up "), "night": re.compile("Job: the bug hunt "),
           "orders": re.compile(r"Orders: |your folder has local changes; orders run from origin$")}
-OLDER = {"sweep": re.compile(r"^Sweep: (?=\S+, freed )"), "night": re.compile("Night: ")}  # known in the top block alone
 NEEDS = "## Held"
-ANEW = re.compile(r"- `[^`]+` (?:is filed and cannot start: |lists `[^`]+`, which is not in orders/)")  # each pass's own
+ANEW = re.compile(r"- (?:`[^`]+` (?:is filed and cannot start: |lists `[^`]+`, which is not in orders/)|this folder is not in `\$CEO_HOME/)")  # each pass's own
 UNSTARTED = re.compile(r"- `[^`]+` is eligible and not started: ")  # each stall watch's own: the alarm, on the stall clock
 WATCHED = re.compile(UNSTARTED.pattern + r"|- `[^`]+` (?:held|stalled) since ")  # and its stops, from records
 BELL_SINCE = datetime(2026, 10, 25, tzinfo=timezone.utc).timestamp()  # older stops ring no bell: no first-pass burst
@@ -194,7 +193,7 @@ def stall_snapshot(repo, ready=None):
             for line in lines:
                 for match in names.finditer(line) if names else ():
                     rows[match[1]]["last_log"] = line.rstrip("\r\n")
-    return decidable(repo, orders, families, rows)
+    return at_door(repo, decidable(repo, orders, families, rows))
 def stalled(snapshot, at, stall_minutes=45):
     """The stall rule, from one order's file snapshot and the clock alone."""
     return (snapshot["ready"] is not None and not any(snapshot.get(key) for key in ("inactive", "alive"))
@@ -259,10 +258,10 @@ def stages(text, keyed=True):
                 named[-1][2].append(hit[1].strip() if hit else need[1].strip())
                 named[-1][3].append(hit[2] if hit else "")
     return found if not keyed or any(k for _, n in found for *_, ks, _ in n for k in ks) else stages(text, False)
-def unmapped(repo, snap=None, seen=None, read=None):
+def unmapped(repo, snap=None, seen=None):
     """Each open intent whose `## Map` holds no `### ` stage and, given the plans at seen, open_intents()' reading, each plan with an order
     that may still land (its latest round or a reviewed one; not cut, swept or asked) no open intent's map names, and why."""
-    (main, _, intents, _), names, read = seen or open_intents(repo), set(), read or once()  # each waiting record read once a pass, the snapshot's
+    (main, _, intents, _), names, read = seen or open_intents(repo), set(), snap["read"] if snap else None  # once a pass
     for path in intents:
         drawn = stages(git("show", f"{main}:{path}", cwd=repo, encoding="utf-8", errors="replace").stdout)
         names |= {name for _, named in drawn for name, *_ in named if MAPPED.fullmatch(name)}
@@ -279,10 +278,10 @@ def unmapped(repo, snap=None, seen=None, read=None):
             yield plan, (f"`{plan}` is filed and no open intent names it: add `- {plan}` under a stage of its intent's `## Map`"
                          " in a commit, and never edit the lines above `## Map`"
                          + ("" if MAPPED.fullmatch(plan) else "; no card counts a name with a space, so rename it first"))
-def idle_spell(repo, snapshot, at):
+def idle_spell(repo, snapshot, at, cache=None):
     """An open intent, none the board marks finished, with nothing alive, stalled, asked within a day, run or filed for 30 minutes: the spell, else None."""
     import board  # not at the top: board imports this chain
-    main, _, intents, home = open_intents(repo)
+    main, tree, intents, home = open_intents(repo)
     if not intents or any(row["alive"] or stalled(row, float("inf")) for row in snapshot.values()) or any(
             held(path) for path in (repo / ".ceo" / "locks").glob("*.lock")):
         return None
@@ -295,12 +294,12 @@ def idle_spell(repo, snapshot, at):
     for seen in events(repo)[0]:  # a cut, a wait or a question moves nothing here
         with contextlib.suppress(ValueError, TypeError, KeyError):
             last += [datetime.fromisoformat(seen["time"]).timestamp()] * (seen["event"] in ("started", "done", "failed", "merged"))
-    if at - (last := max(last)) <= 30 * 60 or not (intents := board.unfinished(repo, main, home, intents)):
+    if at - (last := max(last)) <= 30 * 60 or not (intents := board.unfinished(repo, main, home, intents, cache, tree)):
         return None
     since, shown = datetime.fromtimestamp(last, timezone.utc).isoformat(timespec="minutes"), ", ".join(f"`{one}`" for one in intents)
     return {"slug": "idle", "state": "idle", "since": since, "last_progress": last, "intents": intents,
             "said": f"an intent is open ({shown}) and nothing has run since {since}"}
-def ring(repo, snapshot, at=None):
+def ring(repo, snapshot, at=None, cache=None):
     """Record each attention (>30m), idle intent, stalled-unstarted or the week's day-old questions bell once; send nothing."""
     ceo, at, rung = repo / ".ceo", time.time() if at is None else at, []
     for slug, row in sorted(snapshot.items()):
@@ -309,7 +308,7 @@ def ring(repo, snapshot, at=None):
                 and BELL_SINCE <= row["state_time"] and at - row["state_time"] > 30 * 60):
             since = datetime.fromtimestamp(row["state_time"], timezone.utc).isoformat(timespec="minutes")
             rung.append((f"attention {slug} {int(row['state_time'])}", f"`{slug}` is held since {since}: {row['state']}"))
-    if spell := idle_spell(repo, snapshot, at):  # once, 30 minutes after its CEO was woken, or after it began
+    if spell := idle_spell(repo, snapshot, at, cache):  # once, 30m after wake or start
         woken = ceo / "decisions" / identity(spell) / "stall.json"
         if at - (woken.stat().st_mtime if woken.exists() else spell["last_progress"] + 30 * 60) > 30 * 60:
             answer = read_json(woken.with_name("applied.json")).get("reason")
@@ -333,14 +332,10 @@ def ring(repo, snapshot, at=None):
         tail = "-" + hashlib.sha256(key.encode()).hexdigest()[:12] if key.startswith("unmapped ") else ""  # a-b, a_b; [:200] keeps a long name, and its temporary, under 255 bytes
         if not (bell := ceo / "bells" / f"{slugify(key)[:200]}{tail}.json").exists() or key == week:
             write_json(bell, {"key": key, "kind": key.split()[0], "line": line, "time": read_json(bell).get("time") or now()})
-def older(line):
-    """line as a kernel before the owner's seven words wrote it."""
-    return (line.replace(" held since ", " stalled since ").replace("no held order is", "no stalled order is")
-            .replace(" not started: `ROUND: ", " not started: ROUND: ").replace("` exceeds `round_cap` ", " exceeds round_cap "))
 def in_held(lines):
-    """Whether each line is in Held, the kernel's: from its heading, or an older kernel's, to the next heading."""
+    """Whether each line is in Held, the kernel's: from its heading to the next."""
     inside = False
-    return [inside := line in (NEEDS, "## Needs attention") or inside and not line.startswith("## ") for line in lines]
+    return [inside := line == NEEDS or inside and not line.startswith("## ") for line in lines]
 class StatusLine(str):
     """A line of STATUS.md, compared as its text, and the end it was written with: the owner's is kept byte for byte."""
     def __new__(cls, piece):
@@ -350,17 +345,16 @@ class StatusLine(str):
 def stamp(repo, attention_=(), sections=None, remove=(), anew=None, **top):
     """Replace kernel top lines and named sections (empty removes them), then add attention lines Held lacks. Lines
     are removed from Held and the top block alone: every other line is the owner's, kept whatever it looks like."""
-    path, gone = repo / "STATUS.md", {*remove, *map(older, [*remove, *attention_])}  # an older kernel's line goes too
+    # A line said again goes first in Held; a stall's keeps its place.
+    path, gone = repo / "STATUS.md", {*remove, *(line for line in attention_ if " held since " not in line)}
     # Bytes split at CR and LF alone: text would also split a line of the owner's at U+2028 and its like.
     was = [StatusLine(piece.decode("utf-8")) for piece in path.read_bytes().splitlines(keepends=True)] if path.exists() else []
     eol = "\r\n" if was and was[0].end == "\r\n" else "\n"  # a line the kernel writes ends as the file's first does
-    block = int(bool(was) and was[0].startswith("# "))  # the kernel's top lines: today's and an older kernel's alone
-    while block < len(was) and any(kind.match(was[block]) for kind in (*STAMPS.values(), *OLDER.values())):
+    block = int(bool(was) and was[0].startswith("# "))  # the kernel's top lines
+    while block < len(was) and any(kind.match(was[block]) for kind in STAMPS.values()):
         block += 1
-    # An older kernel's heading and clean-up line take today's words, even on a tick that runs no clean-up.
-    lines = [NEEDS if old == "## Needs attention" else OLDER["sweep"].sub("Job: the clean-up at ", old) if at < block else old
-             for (at, old), kernels in zip(enumerate(was), in_held(was))
-             if not any(at < block and (STAMPS[kind].match(old) or kind in OLDER and OLDER[kind].match(old)) for kind in top)
+    lines = [old for (at, old), kernels in zip(enumerate(was), in_held(was))
+             if not any(at < block and STAMPS[kind].match(old) for kind in top)
              and not (kernels and (old in gone or anew and anew.match(old) and old not in attention_))]  # anew: Held's of its kind are only these
     for heading in sections or ():
         if heading in lines:  # the last rows: heading, rows and the empty line before

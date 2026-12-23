@@ -12,16 +12,16 @@ RETIRED = re.compile(r"\b(waves?|maps?|rounds?|revisions?|stall(s|ed)?|stuck|par
                      r"|routines?|nights?|dreams?|cleaners?|sweeps?|board|rooms?|ears|doors?)\b", re.I)
 PATTERN = {"compile", "match", "search", "fullmatch", "sub", "subn", "findall", "finditer", "split"}
 LOGGED = {"print", "mark", "later", "git"}
-COMMIT, JOB, NOTE, PROMPT, PHASE, LESSON, OLDER, DRY, STATE, DETAIL = (
+COMMIT, JOB, NOTE, PROMPT, PHASE, DRY, STATE, DETAIL = (
     "a commit's message", "a line its job prints to its own log", "the morning note", "a model's prompt",
-    "a mark found in a log, to name a phase", "a pattern a lesson is read by",
-    "an older kernel's line, made to be found and removed", "what `ceo.py sweep --dry-run` prints",
+    "a mark found in a log, to name a phase",
+    "what `ceo.py sweep --dry-run` prints",
     "a row's state, which stays a record's value", "a status row's detail for a CEO, never STATUS.md or a question")
 # What the code holds with a retired word and never writes into STATUS.md or a question, each with its why.
 KEPT = {("ceo_agents.py", "door: its done-when"): PHASE, ("ceo_agents.py", "door: ./gate.sh"): PHASE,
         ("ceo_agents.py", "door: push"): PHASE, ("ceo_agents.py", "night: tests"): PHASE,
         ("ceo_train.py", "the door of this repository is at work already"): JOB,
-        ("ceo_join.py", "{}: its join round {}"): COMMIT, ("ceo_train.py", "{}: its fix round {}"): COMMIT,
+        ("ceo_refusal.py", "{}: its join round {}"): COMMIT, ("ceo_train.py", "{}: its fix round {}"): COMMIT,
         ("ceo_train.py", "the fix round of {}"): JOB, ("ceo_dream.py", "dream: snapshot"): COMMIT,
         ("ceo_findings.py", "the night of {}"): JOB, ("ceo_findings.py", "the night"): COMMIT,
         ("ceo_findings.py", "the night of {} is not filed yet: main here cannot move to it: {}"): JOB,
@@ -41,12 +41,7 @@ KEPT = {("ceo_agents.py", "door: its done-when"): PHASE, ("ceo_agents.py", "door
         ("ceo_night.py", "no night in ceo.toml, only the cleaner: {}"): JOB,
         ("ceo_night.py", "the night of {}: {}; the morning note is {}"): JOB,
         ("ceo_night.py", "ran past its {} s, a quarter of the night."): NOTE, ("ceo_night.py", "night: tests"): PHASE,
-        ("ceo_records.py", "merge door|the door|a door|its door|kernel's door|door's|door run"): LESSON,
-        ("ceo_records.py", "the sweep|a sweep|its sweep|kernel's sweep|sweep's"): LESSON,
-        ("ceo_records.py", r"(?:fix|join) rounds?|round \d+"): LESSON,
-        ("ceo_status.py", "no stalled order is"): OLDER, ("ceo_status.py", " stalled since "): OLDER,
-        ("ceo_status.py", " not started: ROUND: "): OLDER, ("ceo_tick.py", "the sweep would free"): DRY,
-        ("ceo_heartbeat.py", "{}; the sweep ran: {}"): "a heartbeat event line, never STATUS.md or a question",
+        ("ceo_tick.py", "the sweep would free"): DRY,
         ("desk.py", "needs attention"): STATE,
         ("desk.py", "the kernel will file the next round; {}"): DETAIL}
 

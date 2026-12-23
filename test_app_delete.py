@@ -63,7 +63,7 @@ class Argv(unittest.TestCase):
     def test_a_project_is_deleted_by_this_kernel_in_the_ceo_home(self):
         with tempfile.TemporaryDirectory() as home, unittest.mock.patch.dict(os.environ, CEO_HOME=home):
             self.assertEqual(reach.argv({}, "summit", "", "delete"), (
-                [sys.executable, str(fleet.KERNEL), "drop", "--project", "summit", "--word", "delete", "--idle"], str(Path(home).resolve())))
+                [sys.executable, str(fleet.KERNEL), "drop", "--project", "summit", "--word", "delete", "--idle"], os.path.abspath(home)))
 
 
 class Reach(unittest.TestCase):
@@ -391,7 +391,7 @@ class Menu(unittest.TestCase):
     """The page itself, view.js with a stand-in for Tauri, in Chromium: "…" pressed on the list's last row shows its Delete
     where it can be clicked, and a redraw of the board keeps it there."""
     def press(self, board, steps):
-        head = "".join(f'<link rel="stylesheet" href="{(column.UI / name).as_uri()}">' for name in ("app.css", "front.css", "calm.css"))
+        head = "".join(f'<link rel="stylesheet" href="{(column.UI / name).as_uri()}">' for name in ("app.css", "front.css", "calm.css", "place.css"))
         body = (column.UI / "index.html").read_text().split("<body>", 1)[1].split("</body>", 1)[0]
         script = OPEN.replace("__UI__", column.UI.as_uri()).replace("__FEED__", json.dumps(json.dumps(board))).replace("__PRESS__", json.dumps(steps))
         with tempfile.TemporaryDirectory() as work, tempfile.TemporaryDirectory() as profile:
@@ -414,7 +414,7 @@ class Menu(unittest.TestCase):
     def test_the_last_intent_of_an_opened_project_shows_its_delete_where_it_can_be_clicked(self):
         board = column.feed(column.status("harbor", column.book(intents=[column.intent("The week", 8, 11, column.HOUR),
                                                                          column.intent("Search", 2, 3, column.HOUR)], checked=column.MIN)))
-        got = self.press(board, ['.pr[data-proj="harbor"]'])
+        got = self.press(board, ['.pr[data-proj="harbor"]', ".place .allg"])
         self.assertEqual(got | {"top": 0}, {"row": "intents/search.md", "opened": True, "redrawn": True, "top": 0})
 
     def test_in_a_long_list_scrolled_to_its_end_the_last_old_projects_delete_scrolls_into_view(self):

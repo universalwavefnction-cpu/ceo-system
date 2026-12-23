@@ -1,4 +1,4 @@
-"""A built intent closes itself once with one try need, and a quiet one is put to its CEO once."""
+"""A built intent closes itself once its CEO used it and handed it over in one try, and a quiet one is put to its CEO once."""
 import json
 import os
 import subprocess
@@ -10,7 +10,8 @@ from unittest.mock import patch
 import book
 import ceo
 import ceo_tick
-from test_ceo import order_text
+import ceo_trial
+from test_ceo import USED, hand, order_text
 from test_tick import TickCase
 
 MONEY = ("# Money\n\n## Map\n### Book\n- plans/money.md — the book\n  - Bills are tracked #p1\n  - Reminders are sent #p2\n"
@@ -53,12 +54,16 @@ class Close(TickCase):
             "how_to_open": how or f"open {intent}", "saw": saw, "broken": [], "proof_cmd": "", "error": "", "fix_order": "",
         }))
 
+    def use(self, intent):  # its CEO used the build of main as it stands and hands it over
+        done = self.ceo(*hand(self, f"{Path(intent).stem.title()} — ready for you to try", "--intent", intent))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def book(self):
         done = self.ceo("board", "--name", "x", "--host", "here")
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
-    def test_a_built_intent_closes_itself_once_and_each_owed_proof_becomes_one_need(self):
+    def test_a_built_intent_closes_itself_once_every_proof_line_passed_with_one_try(self):
         self.file({"intents/money.md": MONEY, "plans/money.md": "# Money\n- orders/001-bills.md\n- orders/002-reminders.md\n",
                    "orders/001-bills.md": order("Bills are tracked", "intents/money.md #p1 finishes"),
                    "orders/002-reminders.md": order("Reminders are sent", "intents/money.md #p2 part")})
@@ -69,26 +74,42 @@ class Close(TickCase):
         self.idle_tick()
         self.assertIsNone(self.show("intents/money.closed"), "an intent with work still queued closed")
         self.land("003-reminders-end")
-        self.assertEqual(self.ceo("proof", "intents/money.md", "#q2", "passed", "a week read right").returncode, 0)
+        self.assertEqual(self.ceo("proof", "intents/money.md", "#q2", "test -f intents/money.md").returncode, 0)
+        self.pass_trial("intents/money.md", "open http://127.0.0.1:8080/money", "Bills and reminders loaded.")
+        self.idle_tick()
+        self.assertIsNone(self.show("intents/money.closed"), "a built intent closed over a proof line that has not passed")
+        self.assertIsNone(self.show("book.jsonl"), "a try was written for an intent that is not proven")
+        self.assertEqual(self.book()["book"]["intents"][0]["unproven"],
+                         [dict(key="#q1", line="The owner pays a bill from his phone", state="not yet run", mover="ceo", said="")])
+        self.assertEqual(self.ceo("proof", "intents/money.md", "#q1", "true").returncode, 0)
+        verdict = self.repo / ".ceo/trials/money.json"
+        verdict.write_text(json.dumps({**json.loads(verdict.read_text()), "runs": False, "valid": False, "command": ""}))  # it could not be tried
+        early = self.ceo(*hand(self, "Money", "--intent", "intents/money.md"))
+        self.assertEqual((early.returncode, "no trial passed" in early.stderr), (2, True), early.stderr)
         self.idle_tick()
         self.assertIsNone(self.show("intents/money.closed"), "a built intent closed without a passing trial")
         self.pass_trial("intents/money.md", "open http://127.0.0.1:8080/money", "Bills and reminders loaded.")
+        self.idle_tick()
+        self.assertEqual((self.show("intents/money.closed"), self.show("book.jsonl")), (None, None), "it closed, or he was asked, before its CEO used it")
+        self.assertEqual([(p["state"], p["mover"]) for p in self.book()["book"]["intents"][0]["unproven"]], [("not used", "ceo")])
+        self.use("intents/money.md")
         self.idle_tick()
         text = self.show("intents/money.closed")
         self.assertIsNotNone(text, "the tick did not close an intent whose every step is built or dropped")
         self.assertTrue(text.startswith("Built and closed by the tick at "), text)
         status = self.book()
         rows = [json.loads(line) for line in self.show("book.jsonl").splitlines() if line.strip()]
-        self.assertEqual([r.get("intent") for r in rows], ["intents/money.md"], "the owed need row does not name intents/money.md")
+        self.assertEqual([r.get("intent") for r in rows], ["intents/money.md"], "the try row does not name intents/money.md")
         self.assertEqual([(i["intent"], i["state"]) for i in status["book"]["intents"]], [("intents/money.md", "built")],
-                         "the closed built intent did not stay in the book while an owed need names it")
-        self.assertEqual([(n["kind"], n["what"], n["intent"]) for n in status["book"]["needs"]],
-                         [("try", "Money — ready for you to try: open http://127.0.0.1:8080/money — Bills and reminders loaded.", "intents/money.md")],
-                         "the built intent did not write one try need naming its intent")
+                         "the closed built intent did not stay in the book while its try names it")
+        self.assertEqual([(n["kind"], n["what"], n["intent"], n["shows"], n["used"]) for n in status["book"]["needs"]],
+                         [("try", "Money — ready for you to try", "intents/money.md", "http://127.0.0.1:8080/money", USED)],
+                         "the one try does not name its intent, its trial's link and what was used")
+        self.assertNotIn("unproven", status["book"]["intents"][0], "a closed intent still says it is not proven")
         self.assertTrue(all("phase" not in one for one in status["maps"]), "the maps still carry the machine's phase word")
         self.idle_tick()
         self.assertEqual(len(self.git("log", "--format=%H", "main", "--", "intents/money.closed").split()), 1, "the done record was written twice")
-        self.assertEqual(self.show("book.jsonl").count('"need"'), 1, "the owed proof was asked twice")
+        self.assertEqual(self.show("book.jsonl").count('"need"'), 1, "the try was asked twice")
         self.assertEqual(self.ceo("need", "done", "1").returncode, 0)
         self.assertNotIn("intents/money.md", [i["intent"] for i in self.book()["book"]["intents"]],
                          "the closed built intent stayed in the book after its last need was done")
@@ -117,6 +138,7 @@ class Close(TickCase):
                    "orders/002-dropped.md": order("Dropped", "intents/quiet.md #p2 finishes")})
         self.land("001-finish")
         self.pass_trial("intents/quiet.md")
+        self.use("intents/quiet.md")
         self.run_dir("002-dropped").mkdir(parents=True)
         (self.run_dir("002-dropped") / "result.json").write_text(json.dumps({"order": "orders/002-dropped.md", "state": "done",
                                                                              "head": self.git("rev-parse", "HEAD")}))
@@ -143,6 +165,7 @@ class Close(TickCase):
         self.assertEqual(built.returncode, 0, built.stderr)
         self.file({"ceo.toml": (self.repo / "ceo.toml").read_text().replace("ram_floor_gb = 0", "ram_floor_gb = 1000000")}, "a RAM floor")
         self.pass_trial("intents/quiet.md")
+        self.use("intents/quiet.md")
         held = self.ceo("review", "orders/002-extra.md", "--reviewer", self.model("clean"))  # as the tick's review child is held
         self.assertIn("below the RAM floor", held.stdout + held.stderr)
         self.idle_tick()
@@ -150,6 +173,56 @@ class Close(TickCase):
         rows = [r for m in self.book()["maps"] for s in m["stages"] for r in s["orders"]]
         self.assertEqual(next(r["state"] for r in rows if r["number"] == "002"), "in review", "a built order its floor holds is not in review")
         self.assertIsNone(self.show("intents/quiet.closed"), "the tick closed the built intent while the RAM floor held its review back")
+
+    def test_a_reviewed_order_awaiting_merge_reads_moving_until_stalled_or_refused(self):
+        round2 = ("# Quiet: round 2\n\nORDER: 001\nROUND: 2\nREPLACES: orders/001-quiet.md\n\n"
+                  + order_text("test -f built", title="")[1:])
+        self.file({"intents/quiet.md": QUIET, "plans/quiet.md": "# Quiet\n- orders/001-quiet.md\n",
+                   "orders/001-quiet.md": order("Quiet", "intents/quiet.md #p1 finishes"),
+                   "orders/001-round-2.md": round2,
+                   "orders/002-bug-7-fix.md": order_text("test -f built", title="Bug 7 fix")})
+        head = self.git("rev-parse", "main")
+        self.run_dir("001-quiet").mkdir(parents=True)
+        (self.run_dir("001-quiet") / "result.json").write_text(json.dumps({"order": "orders/001-quiet.md", "state": "failed"}))
+        run = self.run_dir("001-round-2")
+        run.mkdir(parents=True)
+        bug_run = self.run_dir("002-bug-7-fix")
+        bug_run.mkdir(parents=True)
+        base_result = {"order": "orders/001-round-2.md", "state": "done", "head": head, "pr": 1}
+        (run / "result.json").write_text(json.dumps(base_result))
+        (run / "review.json").write_text(json.dumps({"verdict": "survives", "commit": head}))
+        (bug_run / "result.json").write_text(json.dumps({"order": "orders/002-bug-7-fix.md", "state": "done", "head": head, "pr": 2}))
+        (bug_run / "review.json").write_text(json.dumps({"verdict": "survives", "commit": head}))
+
+        def reading():
+            status = self.book()
+            step = status["book"]["intents"][0]["steps"][0]
+            return (step["orders"][0]["state"], step["state"], step.get("why"), step.get("mover"),
+                    status["book"]["intents"][0]["state"], status["book"]["fixes"])
+
+        self.assertEqual(reading(), ("in review", "building", None, None, "building", {"built": 0, "building": 1, "stuck": 0}))
+        # A CEO merge override over a failed review also reads moving until tried or refused.
+        (run / "review.json").write_text(json.dumps({"verdict": "fails", "commit": head}))
+        (run / "result.json").write_text(json.dumps({**base_result, "ceo_merge": {"decision": "d1", "head": head}}))
+        self.assertEqual(reading()[:4], ("in review", "building", None, None))
+        # A malformed ceo_merge without head stays held.
+        (run / "result.json").write_text(json.dumps({"order": "orders/001-round-2.md", "state": "done", "ceo_merge": {"decision": "d1"}}))
+        self.assertEqual(reading()[:4], ("held", "stuck", "stopped", "ceo"))
+        # Stalled, door refused, stale review commit, or failed gate without override all stay stuck.
+        (run / "result.json").write_text(json.dumps(base_result))
+        (run / "review.json").write_text(json.dumps({"verdict": "survives", "commit": head}))
+        stall = self.repo / ".ceo/stalls/001-round-2.json"
+        stall.parent.mkdir(parents=True)
+        stall.write_text(json.dumps({"slug": "001-round-2", "state": "survives"}))
+        self.assertEqual(reading()[:4], ("held", "stuck", "stopped", "ceo"))
+        stall.unlink()
+        (run / "result.json").write_text(json.dumps({**base_result, "attention": "its pull request #1 was closed unmerged"}))
+        self.assertEqual(reading()[:4], ("held", "stuck", "stopped", "ceo"))
+        (run / "result.json").write_text(json.dumps(base_result))
+        (run / "review.json").write_text(json.dumps({"verdict": "survives", "commit": "0" * 40}))
+        self.assertEqual(reading()[:4], ("held", "stuck", "stopped", "ceo"))
+        (run / "review.json").write_text(json.dumps({"verdict": "fails", "commit": head, "door": "Gate failed twice"}))
+        self.assertEqual(reading()[:4], ("held", "stuck", "stopped", "ceo"))
 
     def test_an_intent_closed_by_hand_keeps_no_quiet_line(self):
         self.file({"intents/quiet.md": QUIET, "orders/001-quiet.md": order("Quiet", "intents/quiet.md #p1 part")}, days=20)
@@ -167,7 +240,9 @@ class Close(TickCase):
         self.file({"intents/quiet.md": QUIET + "- A proof line #q1\n",
                    "orders/001-finish.md": order("Finish", "intents/quiet.md #p1 finishes")})
         self.land("001-finish")
+        self.assertEqual(self.ceo("proof", "intents/quiet.md", "#q1", "test -f plans/none.md || test -f intents/quiet.md").returncode, 0)
         self.pass_trial("intents/quiet.md")
+        self.use("intents/quiet.md")
         real, calls = ceo_tick.record_on_main, []
 
         def run_with(before):
@@ -175,7 +250,8 @@ class Close(TickCase):
                 calls.append(args[1])
                 before()
                 return real(*args, **kwargs)
-            with patch.dict(os.environ, self.env), patch.object(ceo_tick, "record_on_main", side_effect=wrapped):
+            with patch.dict(os.environ, self.env), patch.object(ceo_tick, "record_on_main", side_effect=wrapped), patch.object(
+                    ceo_trial, "detached", return_value=True):  # the proof a merge makes due again is run here by hand
                 book.close_built(self.repo)
 
         run_with(lambda: self.file({"orders/002-extra.md": order("Follow-up", "intents/quiet.md #p1 part")}, "file 002"))
@@ -184,16 +260,32 @@ class Close(TickCase):
         self.assertIn("intents/quiet.md", [i["intent"] for i in self.book()["book"]["intents"]])
         self.land("002-extra")
         self.pass_trial("intents/quiet.md")
-        run_with(lambda: self.assertEqual(self.ceo("proof", "intents/quiet.md", "#q1", "passed", "verified").returncode, 0))
-        self.assertEqual(len(calls), 2)
-        self.assertIsNone(self.show("intents/quiet.closed"), "moving main concurrently let an older trial close the intent")
-        self.pass_trial("intents/quiet.md")
         run_with(lambda: None)
+        self.assertEqual(len(calls), 1, "a proof from before the last merge let the tick begin the close")
+        self.assertEqual(self.ceo("proof", "intents/quiet.md", "#q1", "true").returncode, 0)
+        self.pass_trial("intents/quiet.md")
+        self.use("intents/quiet.md")
+        def undone():  # the trial and the use stand on the main it moves to: the proof alone holds the close back
+            self.assertEqual(self.ceo("proof", "intents/quiet.md", "#q1", "false").returncode, 1)
+        run_with(undone)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNone(self.show("intents/quiet.closed"), "a proof that failed while the close was recorded let the intent close")
+        self.assertEqual(self.ceo("proof", "intents/quiet.md", "#q1", "true").returncode, 0)
+        def merged():  # its own proof passes again there: the trial and the use, both of the build before, hold it back
+            self.file({"orders/003-late.md": order("Late", "intents/quiet.md #p1 part")}, "file 003")
+            self.land("003-late")
+            self.assertEqual(self.ceo("proof", "intents/quiet.md", "#q1", "true").returncode, 0)
+        run_with(merged)
         self.assertEqual(len(calls), 3)
-        self.assertIsNotNone(self.show("intents/quiet.closed"), "a passing trial on the post-proof main did not close the intent")
+        self.assertIsNone(self.show("intents/quiet.closed"), "a merge under the intent let an older trial and use close it")
+        self.pass_trial("intents/quiet.md")
+        self.use("intents/quiet.md")
+        run_with(lambda: self.file({"README.md": "moved\n"}, "main moves"))
+        self.assertEqual(len(calls), 4)
+        self.assertIsNotNone(self.show("intents/quiet.closed"), "unrelated work held back an intent tried and used on its last build")
         self.assertEqual([(n["kind"], n["intent"]) for n in self.book()["book"]["needs"]], [("try", "intents/quiet.md")],
-                         "the built intent did not write its single try need")
-        self.assertIn("0 proof line(s) owed", self.show("intents/quiet.closed"))
+                         "a later try did not shut the earlier ones")
+        self.assertIn("every proof line passed", self.show("intents/quiet.closed"))
 
     def test_an_unkeyed_step_keeps_a_built_intent_open_until_keyed_and_settled(self):
         self.file({"plans/quiet.md": "# Quiet\n- orders/001-finish.md\n",
@@ -219,6 +311,7 @@ class Close(TickCase):
         self.assertIsNone(self.show("intents/quiet.closed"), "keyed unfinished step let the intent close")
         self.file({"intents/quiet.md": QUIET + "  - ~~Deliver receipts~~ #p2\n"}, "drop keyed second step")
         self.pass_trial("intents/quiet.md")
+        self.use("intents/quiet.md")
         self.idle_tick()
         self.assertIsNotNone(self.show("intents/quiet.closed"), "intent stayed open once every step was keyed and built or dropped")
 
@@ -259,15 +352,17 @@ class Close(TickCase):
         self.assertEqual((item["state"], item.get("unkeyed")), ("built", None))
         self.assertEqual(self.glance(status), ([], [("x", "nothing open")]))
 
-    def test_closing_with_owed_proof_refuses_an_unreadable_book(self):
+    def test_closing_a_proven_intent_refuses_an_unreadable_book(self):
         self.file({"intents/money.md": MONEY, "plans/money.md": "# Money\n- orders/001-bills.md\n- orders/002-reminders.md\n",
                    "orders/001-bills.md": order("Bills are tracked", "intents/money.md #p1 finishes"),
                    "orders/002-reminders.md": order("Reminders are sent", "intents/money.md #p2 finishes")})
         self.land("001-bills", "002-reminders")
-        self.assertEqual(self.ceo("proof", "intents/money.md", "#q2", "passed", "a week read right").returncode, 0)
+        self.assertEqual(self.ceo("proof", "intents/money.md", "#q2", "test -f intents/money.md").returncode, 0)
+        self.assertEqual(self.ceo("proof", "intents/money.md", "#q1", "true").returncode, 0)
         self.assertEqual(self.ceo("need", "taste", "Existing owner request").returncode, 0)
-        self.assertEqual(self.ceo("say", "Both steps are built; one proof remains.").returncode, 0)
+        self.assertEqual(self.ceo("say", "Both steps are built and both proof lines passed.").returncode, 0)
         self.pass_trial("intents/money.md")
+        self.use("intents/money.md")
         before = self.git("rev-parse", "main")
         old = subprocess.check_output(["git", "show", "main:book.jsonl"], cwd=self.repo, env=self.env)
         oid = self.git("rev-parse", "main:book.jsonl")
@@ -284,7 +379,7 @@ class Close(TickCase):
         self.idle_tick()
         self.assertIsNotNone(self.show("intents/money.closed"))
         after = subprocess.check_output(["git", "show", "main:book.jsonl"], cwd=self.repo, env=self.env)
-        self.assertTrue(after.startswith(old))
+        self.assertEqual(after, old, "the close wrote a try of its own")
         rows = [json.loads(line) for line in after.decode("utf-8").splitlines() if line]
         self.assertEqual([(r.get("need"), r.get("id")) for r in rows if "need" in r], [("taste", 1), ("try", 2)])
 

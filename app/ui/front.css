@@ -1,27 +1,20 @@
 /* The app's ground and its tokens: light frosted glass over a generated aurora of the app's own peach, rose and violet
-   on pale grey, no picture and no drawn scene. The aurora drifts once every few minutes, so slowly it reads as light
-   moving, and stands still under reduced motion. Light whatever the system theme. The backdrop lives on body, outside
-   #main, so a redraw never restarts it; what is drawn on the glass is calm.css's. */
+   on pale grey, no picture and no drawn scene. The aurora rests at --light, and only news on the board moves it, for a few
+   seconds (light.js). Light whatever the system theme. The backdrop lives on body, outside #main, so a redraw never
+   touches it; what is drawn on the glass is calm.css's. */
 html { background: #eceef3; }
 body { background: none; }
-body::before { content: ""; position: fixed; inset: -14%; z-index: -1; pointer-events: none; will-change: transform;
+body::before { content: ""; position: fixed; inset: -14%; z-index: -1; pointer-events: none; transform: var(--light, none);
   background:
     radial-gradient(44% 50% at 14% 16%, rgba(250, 192, 152, .92) 0%, rgba(250, 192, 152, .58) 30%, rgba(250, 192, 152, .2) 52%, rgba(250, 192, 152, 0) 72%),
     radial-gradient(42% 48% at 86% 12%, rgba(238, 156, 204, .82) 0%, rgba(238, 156, 204, .5) 30%, rgba(238, 156, 204, .16) 54%, rgba(238, 156, 204, 0) 74%),
     radial-gradient(50% 54% at 76% 88%, rgba(176, 156, 242, .74) 0%, rgba(176, 156, 242, .44) 32%, rgba(176, 156, 242, .14) 56%, rgba(176, 156, 242, 0) 76%),
     radial-gradient(42% 48% at 16% 92%, rgba(162, 198, 248, .6) 0%, rgba(162, 198, 248, .34) 32%, rgba(162, 198, 248, .1) 56%, rgba(162, 198, 248, 0) 76%),
     radial-gradient(34% 38% at 50% 48%, rgba(255, 238, 226, .8) 0%, rgba(255, 238, 226, 0) 70%),
-    linear-gradient(160deg, #f5f1f1 0%, #eceef5 100%);
-  animation: sg-drift 140s ease-in-out infinite alternate; }
+    linear-gradient(160deg, #f5f1f1 0%, #eceef5 100%); }
 /* a fine grain over the light, which dithers the long gradients so they never band */
 body::after { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .07;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .1 0 0 0 0 .1 0 0 0 0 .16 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
-@keyframes sg-drift {
-  0% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1); }
-  50% { transform: translate3d(3%, -2.5%, 0) rotate(7deg) scale(1.07); }
-  100% { transform: translate3d(-2.5%, 3%, 0) rotate(-5deg) scale(1.04); }
-}
-@media (prefers-reduced-motion: reduce) { body::before { animation: none; } }
 
 .front {
   --ink: #101828; --ink-2: #3a4356; --ink-3: #566074; --you-ink: #a62f1d;

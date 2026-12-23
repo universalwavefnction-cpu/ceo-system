@@ -37,29 +37,32 @@ def set_aside(repo, slug, since):
     return False
 
 
-@one_turn
 def aside(repo, at=None):
     """Move every waiting row past stall_minutes but the kept ones to .ceo/waiting/expired/<slug>-<UTC time>.json,
-    each with a `moving` event naming why; return the slugs moved. Nothing is deleted."""
-    folder, at, moved = repo / ".ceo" / "waiting", time.time() if at is None else at, []
-    limit = minutes(repo) * 60
-    for path in sorted(folder.glob("*.json")):
-        slug = path.stem
-        try:
-            row = waiting_row(path) if isinstance(read_json(path, None), dict) else {}
-            if kept(slug, row) or at - asked_at(path, row) <= limit:
-                continue
-            stamp = datetime.fromtimestamp(at, timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-            (aside_folder := folder / "expired").mkdir(exist_ok=True)
-            target = aside_folder / f"{slug}-{stamp}.json"
-            if target.exists():
-                continue  # one move a slug an instant: the next pass takes it
-            os.rename(path, target)
-        except OSError:
-            continue  # gone meanwhile, or unreadable now: the next pass looks again
-        moved.append(slug)
-        said = row.get("question") if isinstance(row.get("question"), str) else "an unreadable row"
-        event(repo, "moving", slug, f"{slug}: its wait passed its deadline of {minutes(repo):g} minutes and is no taste, "
-                                    f"blocker or try: set aside as .ceo/waiting/expired/{target.name}, so its clock "
-                                    f"runs again and the decider ends it: {' '.join(said.split())[:300]}")
+    each with a `moving` event naming why; return the slugs moved. Nothing is deleted. It never waits, since every pass of
+    the tick begins here: while another holds .ceo/asks.lock it moves nothing, and the next pass looks again."""
+    if (lock := claim(repo / ".ceo" / "asks.lock")) is None:
+        return []
+    with os.fdopen(lock):
+        folder, at, moved = repo / ".ceo" / "waiting", time.time() if at is None else at, []
+        limit = minutes(repo) * 60
+        for path in sorted(folder.glob("*.json")):
+            slug = path.stem
+            try:
+                row = waiting_row(path) if isinstance(read_json(path, None), dict) else {}
+                if kept(slug, row) or at - asked_at(path, row) <= limit:
+                    continue
+                stamp = datetime.fromtimestamp(at, timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                (aside_folder := folder / "expired").mkdir(exist_ok=True)
+                target = aside_folder / f"{slug}-{stamp}.json"
+                if target.exists():
+                    continue  # one move a slug an instant: the next pass takes it
+                os.rename(path, target)
+            except OSError:
+                continue  # gone meanwhile, or unreadable now: the next pass looks again
+            moved.append(slug)
+            said = row.get("question") if isinstance(row.get("question"), str) else "an unreadable row"
+            event(repo, "moving", slug, f"{slug}: its wait passed its deadline of {minutes(repo):g} minutes and is no taste, "
+                                        f"blocker or try: set aside as .ceo/waiting/expired/{target.name}, so its clock "
+                                        f"runs again and the decider ends it: {' '.join(said.split())[:300]}")
     return moved

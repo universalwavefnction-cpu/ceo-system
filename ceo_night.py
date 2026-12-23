@@ -41,53 +41,40 @@ def period(repo):
     off = not str(settings(repo).get("night", NIGHT)).strip()
     return window(repo, "cleaner" if off else "night"), off
 def keepable(value):
-    """value when it is text the kernel can write and run: a string with no NUL that UTF-8 can encode; else None."""
-    if isinstance(value, str) and "\x00" not in value:
-        with contextlib.suppress(UnicodeEncodeError):
-            value.encode("utf-8")
-            return value
-    return None
-def night_known(repo, commit):
-    """What the night knows on commit, (declined, open, drafts). Declined: the findings of routines/night-declined.md
+    """value when it is text the kernel can write and run: a string with no NUL and no lone surrogate; else None."""
+    return value if isinstance(value, str) and not re.search("[\0\ud800-\udfff]", value) else None
+def night_known(repo, commit, marks=None):
+    """What the night knows on commit, (declined, open). Declined: the findings of routines/night-declined.md
     and of each night order cut, which never come back. Open: those of each bug not closed and of each night order
-    neither cut nor merged, each with its path, and the owner's comments on an order. Drafts: those of each draft
-    an older night left in drafts/orders/, with its path."""
-    orders = listed(repo, commit, "orders", "drafts/orders", "bugs").splitlines()
-    declined, open_, drafts = findings_in(blob(repo, commit, DECLINED)), [], []
-    tree = None  # bug orders on commit, read once and only when a bug holds a finding
-    for path in filter(re.compile(r"(?:drafts/)?orders/\d+-night-[a-z0-9-]+\.md|bugs/\d+\.md").fullmatch, orders):
+    neither cut nor merged, each with its path, and the owner's comments on an order. marks, when given, gains
+    {folded command: its bug's fingerprint}, the newest bug's winning: a night that proves a command again sends it as
+    that bug, however its claim is worded."""
+    orders = listed(repo, commit, "orders", "bugs").splitlines()
+    declined, open_ = findings_in(blob(repo, commit, DECLINED)), []
+    tree = ceo_bugs.order_tree(repo, commit)
+    named = filter(re.compile(r"orders/\d+-night-[a-z0-9-]+\.md|bugs/\d+\.md").fullmatch, orders)
+    for path in sorted(named, key=lambda one: (one.rpartition("/")[0], int(re.search(r"\d+", one)[0]))):
         stem, slug, text, reports = path[:-3], Path(path).stem, blob(repo, commit, path), path.startswith("bugs/")
         found = [{**one, "order": path} for one in findings_in(text)[:None if reports else 1]]
         if reports:  # a bug is open until `## Closed` ends it or its newest order is cut, as the bug door reads it
-            tree = tree or (found and ceo_bugs.order_tree(repo, commit))
             open_ += found if found and ceo_bugs.is_open(repo, commit, int(slug), tree, text) else []
-        elif path.startswith("drafts/"):  # an older night's draft, which the bug door takes once it is proven again
-            drafts += found
+            if marks is not None and (mark := re.search(r"^Fingerprint: ([0-9a-f]+)\r?$", text, re.M)):
+                marks.update((folded(one["command"]), mark[1]) for one in found)
         elif f"{stem}.cut" in orders:
             declined += found
         elif not (read_json(repo / ".ceo" / "runs" / slug / "result.json").get("merged")
                   or (tomb := repo / ".ceo" / "swept" / slug).exists() and not read_json(tomb).get("failed")):  # a merge swept away is merged too
             open_ += [{**one, "comments": blob(repo, commit, f"{stem}.comment")} for one in found]
-    return declined, open_, drafts
-def night_marks(repo, commit):
-    """{command, case and spacing aside: fingerprint} of the findings the reports on commit hold, the newest bug's
-    winning: the night that proves a command again sends it as that bug, however its claim is worded."""
-    marks = {}
-    for n in sorted(re.findall(r"^bugs/(\d+)\.md$", listed(repo, commit, "bugs"), re.M), key=int):
-        text = blob(repo, commit, f"bugs/{n}.md")
-        if (found := re.search(r"^Fingerprint: ([0-9a-f]+)\r?$", text, re.M)):
-            marks.update((" ".join(one["command"].split()).casefold(), found[1]) for one in findings_in(text))
-    return marks
+    return declined, open_
 def replayed(repo, commit, command, path, log, timeout, record, lock, what="replay", env=None):
     """The exit of command, run with bash from the root of a fresh clean copy of commit at path, removed
     after, or None when the clock stopped it."""
-    trouble = clone(repo, commit, path, lock)
-    if trouble:
+    if trouble := clone(repo, commit, path, lock):
         raise Refused(f"no clean copy of main could be made: {trouble}")
     mark(log, f"{what}: {' '.join(command.split())}")
     try:
         return run_bounded(["bash", "-c", command], path, log, timeout, record["survivors"],
-                           env=node_env(repo, path) if env is None else env)
+                           env=node_env(repo, path, check_environment()) if env is None else env)
     finally:
         unlock(path)
 def briefing(repo, commit, record, open_):
@@ -170,29 +157,26 @@ def research(repo, args, told, record, folder, log, lock, starts, end):
     """The night's steps, kept in record: main as origin has it; its own tests; the model; the replay of each
     finding not declined; each kept sent to the bug door unless still open; the night recorded on main, pushed."""
     (cmd, env), most, left = starts, args.max_findings, lambda: end - time.monotonic()
-    if origin(repo):
-        git("fetch", "-q", "origin", "main", cwd=repo, timeout=NET)
-    commit = record["commit"] = rev(repo, "refs/remotes/origin/main") or rev(repo, "refs/heads/main")
+    commit = record["commit"] = remote_main(repo)[0] or rev(repo, "refs/heads/main")
     if not commit:
         raise Refused("there is no main to look at")
     env = node_env(repo, commit, env)
     check_env = {**os.environ, **({"PATH": env["PATH"]} if "PATH" in env else {})}
-    declined, open_, drafts = night_known(repo, commit)
+    marks = {}  # the fingerprint of the bug each command is known by
+    declined, open_ = night_known(repo, commit, marks)
     tests = str(settings(repo).get("test_cmd") or (
         "./gate.sh" if "gate.sh" in listed(repo, commit).splitlines() else ""))
     kept = []
     if tests:  # first, with no model: does a fresh clone pass its own tests, in a quarter of the night?
         bound = max(1, int(left() / 4))
-        with recording(home(), SUITE):  # never beside a door's check or another project's suite; the wait is no part of bound
+        with recording(home(), SUITE, last=True):  # never beside a door's check or another project's suite; the wait is no part of bound
             exited = replayed(repo, commit, tests, folder / "tests", log, bound, record, lock, "night: tests", check_env)
         record["tests"] = {"command": tests, "exit": exited, **({"bound": bound} if exited is None else {})}
-        found = tests_finding(record["tests"])
-        if found:  # they fail, or do not finish: a finding already
+        if found := tests_finding(record["tests"]):  # they fail, or do not finish: a finding already
             (record["declined"] if any(alike(found, other) for other in declined) else kept).append(
                 {**found, "exit": exited})
     copy, path = folder / "repo", folder / "NIGHT.json"
-    trouble = clone(repo, commit, copy, lock)
-    if trouble:
+    if trouble := clone(repo, commit, copy, lock):
         raise Refused(f"no clean copy of main could be made: {trouble}")
     subprocess.run(["chmod", "-R", "a-w", str(copy)], capture_output=True)  # it proposes, never fixes
     routine = routine_text(repo, commit, "routines/night.md", {})
@@ -230,14 +214,14 @@ def research(repo, args, told, record, folder, log, lock, starts, end):
             record["unproven"].append({**finding, "exit": None, "why": "no time was left to replay it"})
         else:  # each its share of the time left, of the places left, so that one that never ends leaves the rest
             share = max(1, int(left() / min(len(proposed) - index, most - len(kept))))
-            with recording(home(), SUITE):  # a finding's command may be the whole suite too
+            with recording(home(), SUITE, last=True):  # a finding's command may be the whole suite too
                 exited = replayed(repo, commit, finding["command"], folder / "replay", log, share, record, lock, env=check_env)
             if exited is None:
                 record["unproven"].append({**finding, "exit": None, "why": f"its replay ran past its {share} s"})
             else:
                 (kept if exited else record["dropped"]).append({**finding, "exit": exited})
-    for finding in kept:  # a bug or night order still open holds it, or a draft an older night left
-        finding["order"] = next((one["order"] for one in (*open_, *drafts) if alike(finding, one)), None)
+    for finding in kept:  # a bug or night order still open holds it
+        finding["order"] = next((one["order"] for one in open_ if alike(finding, one)), None)
     # Two findings of one known path are one: the first, the more harmful, stands for it.
     kept = [one for n, one in enumerate(kept) if not one["order"] or all(one["order"] != old["order"] for old in kept[:n])]
     record["ideas"] = [{"idea": " ".join(one["idea"].split()), "sources": one["sources"]} for one in (
@@ -246,17 +230,13 @@ def research(repo, args, told, record, folder, log, lock, starts, end):
         and isinstance(one.get("sources"), list) and one["sources"]
         and all(re.fullmatch(r"https?://\S+", keepable(source) or "") for source in one["sources"])
     ][:most]
-    marks = None  # read once, and only when a finding goes to the bug door
-    for finding in kept:  # to the bug door, as data, unless still open; a draft it proves again leaves in that commit
-        draft = [finding.pop("order")] if str(finding["order"]).startswith("drafts/") else []
+    for finding in kept:  # to the bug door, as data, unless still open
         if not finding.get("order"):
             words = (f"The night replayed this command with bash from the root of a fresh clean clone of main at "
                      f"{commit[:12]}: it {ended(finding)}.\nClaim: {json.dumps(finding['claim'])}\n"
                      f"Command: {json.dumps(finding['command'])}\n")
             try:
-                marks = night_marks(repo, commit) if marks is None else marks
-                known = marks.get(" ".join(finding["command"].split()).casefold())
-                finding["sent"] = bug(repo, words, "night", (), known, drop=draft)
+                finding["sent"] = bug(repo, words, "night", (), marks.get(folded(finding["command"])))
             except Refused as why:  # no bug holds it, so a later night sends it
                 finding["why"] = str(why)
     sent, unsent = (sum(key in one for one in kept) for key in ("sent", "why"))
@@ -264,7 +244,6 @@ def research(repo, args, told, record, folder, log, lock, starts, end):
         f", {count} {what}" for count, what in ((sent, "filed as a bug" if sent == 1 else "filed as bugs"), (unsent, "not sent"),
                                                  (len(kept) - sent - unsent, "still open")) if count)
     with recording(repo):  # to the end of its push: no other record of this machine's reaches origin first
-        night_here(repo, record, folder / "result.json")
         file_night(repo, record, folder / "result.json")
         night_push(repo, record, folder / "result.json")
 def night_due(repo, args, children, busy):

@@ -10,10 +10,21 @@
 <link rel="stylesheet" href="tell.css">
 <link rel="stylesheet" href="pin.css">
 <link rel="stylesheet" href="staff.css">
+<link rel="stylesheet" href="place.css">
+<link rel="stylesheet" href="side.css">
 <script type="module" src="view.js"></script>
 </head>
 <body>
 <div class="drag" data-tauri-drag-region></div>
 <main class="main front" id="main"></main>
+<aside class="front" id="side" aria-label="Chat" data-tauri-drag-region hidden></aside>
+<section class="front" id="sheet" role="dialog" aria-label="Prepared for your press" tabindex="-1" hidden></section>
+<template id="adding"><form class="front" id="adds" aria-label="New agent" novalidate>
+<div class="by"><span><b></b></span><button type="button" class="shut" tabindex="0" aria-label="Close">✕</button></div>
+<input name="name" type="text" aria-label="Its name" placeholder="Name, e.g. Client finder" maxlength="40" autocomplete="off" spellcheck="false">
+<textarea name="trade" aria-label="What it is for" placeholder="What it is for, in one sentence" rows="4" maxlength="300"></textarea>
+<div class="acts"><select name="every" aria-label="How often it works"><option value="">When I call it</option><option value="1h">Every hour</option>
+<option value="1d">Every day</option><option value="7d">Every week</option></select><button type="submit" class="yes" tabindex="0">Add</button></div>
+<p class="is" role="status"></p><div class="gone"></div></form></template>
 </body>
 </html>

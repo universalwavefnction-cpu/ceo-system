@@ -17,9 +17,9 @@ def prepare(folder, conf=None, repo=None):
                GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=os.devnull)
     if selected:
         env["PATH"] = runtime.place_node(env["PATH"], os.path.realpath(selected), private / "node-bin")
+    protected = _protected(folder, repo or folder)
     if sys.platform == "darwin":
-        extra = runtime.node_prefix(selected)
-        command = macos(folder, (extra,)) if extra else macos(folder)
+        command = macos(folder, _trees(Path(os.path.realpath(selected)), None, None, protected) if selected else ())
     elif sys.platform == "linux" and (tool := shutil.which("bwrap", path=os.defpath)):
         command = [tool, "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL"]
         system = ("/usr", "/bin", "/sbin", "/lib", "/lib64")
@@ -29,11 +29,11 @@ def prepare(folder, conf=None, repo=None):
         venv_args, venv_real, venv_bin = venv_mount(repo, folder, system) if repo is not None else ([], None, None)
         if venv_bin is not None:
             env["PATH"] = f"{venv_bin}{os.pathsep}{env['PATH']}"
-            command += _merge_mounts([*bound, folder, venv_real], venv_args, interpreter(system), node(system, selected))
+            command += _merge_mounts([*bound, folder, venv_real], venv_args, interpreter(system, protected), node(system, selected, protected))
             command += ["--dev", "/dev", "--proc", "/proc", "--bind", str(folder), str(folder),
                         "--ro-bind", str(venv_real), str(venv_real), "--chdir", str(folder), "--"]
         else:
-            command += interpreter(system) + node(system, selected)
+            command += interpreter(system, protected) + node(system, selected, protected)
             command += ["--dev", "/dev", "--proc", "/proc", "--bind", str(folder), str(folder),
                         "--chdir", str(folder), "--"]
     else:
@@ -46,16 +46,16 @@ def prepare(folder, conf=None, repo=None):
     return [*command, "/bin/bash", "--noprofile", "--norc", "-c"], env
 
 
-def interpreter(system):
+def interpreter(system, protected=None):
     """Arguments that bring the Python running this kernel into the box when it lives outside the system trees,
     so a finding command that calls sys.executable by its path finds it: its real prefix, and its path as a link."""
-    return bring(sys.executable, system, sys.base_prefix)
+    return bring(sys.executable, system, sys.base_prefix, os.path.dirname(os.__file__), protected)
 
 
-def node(system, executable=None):
+def node(system, executable=None, protected=None):
     """Arguments that bring the project's or host's node into the box, as interpreter() does Python: node,
     npm and npx are often links into a tree outside the system trees, which would be missing there."""
-    return bring(executable or shutil.which("node"), system)
+    return bring(executable or shutil.which("node"), system, protected=protected)
 
 
 def _held(one, trees):
@@ -64,16 +64,28 @@ def _held(one, trees):
         with contextlib.suppress(OSError):
             if one.is_relative_to(tree.resolve()): return True
     return False
-def bring(executable, system, prefix=None):
-    """Arguments that bind an executable's real prefix, else its folder's parent when it stands in a bin folder,
-    and its path as a link, when it lives outside the system trees; nothing when it is unnamed or held."""
+def _trees(real, prefix, lib, protected):
+    """What the box shows of an executable's runtime: its prefix (else its folder's parent when it stands in a bin
+    folder), but only the executable and its library folder when that holds a home or other shared folder (bug 282)."""
+    prefix = Path(os.path.realpath(prefix)) if prefix else (real.parent.parent if real.parent.name == "bin" else real.parent)
+    lib = Path(os.path.realpath(lib or prefix / "lib" / "node_modules"))
+    if not real.is_relative_to(prefix) or prefix == Path(prefix.anchor): prefix = real.parent
+    if not _shared(prefix, protected): return [prefix]
+    return [real, lib] if lib.is_dir() and not _shared(lib, protected) else [real]
+def bring(executable, system, prefix=None, lib=None, protected=None):
+    """Arguments that bind what _trees() names of an executable's runtime, and its path as a link, when it lives
+    outside the system trees; nothing when it is unnamed or held."""
     if not executable: return []
     path, real = Path(executable), Path(os.path.realpath(executable))
-    prefix = Path(os.path.realpath(prefix)) if prefix else (real.parent.parent if real.parent.name == "bin" else real.parent)
     if not real.exists() or _held(real, system): return []
-    if not real.is_relative_to(prefix) or prefix == Path(prefix.anchor): prefix = real.parent
-    args = ["--ro-bind", str(prefix), str(prefix)]
-    if path != real and not _held(path, (*system, prefix)): args += ["--symlink", str(real), str(path)]
+    trees, args = _trees(real, prefix, lib, _protected() if protected is None else protected), []
+    for tree in trees:
+        if not _held(tree, system): args += ["--ro-bind", str(tree), str(tree)]
+    links = {path: real}
+    if trees[0] == real and lib is None:  # npm and npx stand beside node as links into its library folder
+        links.update((real.parent / name, Path(os.path.realpath(real.parent / name))) for name in runtime.NODE_TOOLS[1:])
+    for link, target in links.items():
+        if link != target and _held(target, trees) and not _held(link, (*system, *trees)): args += ["--symlink", str(target), str(link)]
     return args
 def _walk_links(path):
     """Resolve an absolute path left-to-right like POSIX lookup; return (real, [(link, target), ...])."""
@@ -137,8 +149,8 @@ def _venv_info(repo):
             last = _final_link(exe)
             if last is not None and (r := _walk_links(last)[0]) is not None and not r.is_relative_to(venv_real): starts.append(last.parent)
     return venv, venv_real, [(real, links) for _, real, links in found], list(dict.fromkeys(starts)), versions
-def _protected(folder, repo):
-    paths, homes = [folder.resolve(), Path(repo).resolve()], []
+def _protected(*folders):
+    paths, homes = [Path(folder).resolve() for folder in folders], []
     if candidate := os.environ.get("HOME"):
         with contextlib.suppress(OSError): homes.append(Path(candidate).resolve())
     with contextlib.suppress(OSError, RuntimeError): homes.append(Path.home().resolve())
@@ -215,7 +227,7 @@ NET_CODES = (
     "ETIMEDOUT|ERR_SOCKET_TIMEOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|ENOTCACHED"
 )
 NPM_NET = re.compile(
-    rf"^npm (?:error|ERR!) (?:network )?(?:"
+    rf"^npm (?:error|ERR!) (?:network |FetchError: )?(?:"
     rf"(?:(?:code|errno|getaddrinfo) )?({NET_CODES})\b"
     rf"|request to https?://\S+ failed(?:, reason: (getaddrinfo|connect|socket hang up|"
     rf"read ECONNRESET|Client network socket|network timeout)\b|: (cache mode is 'only-if-cached'))"
@@ -521,7 +533,8 @@ def macos(folder, extra=()):
                                   "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share",
                                   "/usr/local/bin", "/usr/local/lib", "/usr/local/Cellar", "/opt/homebrew/bin",
                                   "/opt/homebrew/lib", "/opt/homebrew/Cellar", "/opt/homebrew/share",
-                                  "/Library/Frameworks", "/Library/Developer", *extra)):
+                                  "/Library/Frameworks", "/Library/Developer",
+                                  "/opt/homebrew/etc/openssl@3/openssl.cnf", "/opt/homebrew/etc/openssl@4/openssl.cnf", *extra)):
         command += ["-D", f"runtime{index}={Path(name).resolve()}"]
         reads.append(f'(subpath (param "runtime{index}"))')
     profile = '''(version 1) (deny default)

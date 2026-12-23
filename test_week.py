@@ -18,8 +18,7 @@ from tools import week
 SUNDAY, MAIN = date(2026, 11, 22), "refs/remotes/origin/main"
 GIT = dict(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t.invalid",
            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t.invalid", TZ="Etc/GMT-3")
-ANSWER = {"groups": [{"name": "First", "notes": [2, 2, 7, "1", True]}, {"name": "Second", "notes": [2, 1]},
-                     {"name": "Empty", "notes": [9]}], "changes": ["One.", "Two\nlines.", "x" * 400]}
+ANSWER = {"changes": ["One.", "Two\nlines.", "x" * 400]}
 
 def say(at, kind, slug, sentence):
     return json.dumps({"time": at, "event": kind, "slug": slug, "sentence": sentence})
@@ -72,11 +71,8 @@ class Week(unittest.TestCase):
         return subprocess.run(["git", "cat-file", "-e", f"{MAIN}:results/week-{day}.md"], cwd=self.repo,
                               stderr=subprocess.DEVNULL).returncode == 0
 
-    def built(self, model, notes=("Why is it red?", "Which plan?")):
-        """The report and message a build writes for SUNDAY's week, given thumbs-down notes."""
-        (self.tmp / "home" / "thumbs.jsonl").write_text("".join(json.dumps(
-            {"time": f"2026-11-1{6 + n}T09:00:00+00:00", "ceo": "kernel", "thumb": "down", "note": note}) + "\n"
-            for n, note in enumerate(notes)))
+    def built(self, model):
+        """The report and message a build writes for SUNDAY's week."""
         week.build(self.repo, SUNDAY, model, 60)
         folder = self.repo / ".ceo" / "week"
         return (folder / f"{SUNDAY}.md").read_text(), (folder / f"{SUNDAY}.txt").read_text()
@@ -135,21 +131,19 @@ class Week(unittest.TestCase):
         self.assertEqual((self.tick("2026-11-22T09:15:00"), self.git("rev-list", "--count", MAIN)), (0, count))
         self.assertTrue(bell.exists())
 
-    def test_the_model_groups_each_note_once_and_code_keeps_three_changes_of_one_line_each(self):
+    def test_code_keeps_three_changes_of_one_line_each(self):
         report, message = self.built(self.model())
-        self.assertIn("### First (1)\n\n2. kernel, 2026-11-17 12:00: \"Which plan?\"\n\n### Second (1)\n\n"
-                      "1. kernel, 2026-11-16 12:00: \"Why is it red?\"\n\n## Three changes\n\n", report)
-        self.assertNotIn("Empty", report)
         changes = report.split("## Three changes\n\n")[1].splitlines()
         self.assertEqual(changes[:2], ["1. One.", "2. Two lines."])
         self.assertTrue(changes[2].startswith("3. xxx") and len(changes[2]) == 3 + 300 and changes[2].endswith("…"))
         self.assertIn("\n".join(changes) + "\nThe whole report:", message)
         brief = (self.tmp / "brief").read_text()
         self.assertTrue(brief.startswith((Path(ceo.__file__).parent / "routines" / "week.md").read_text()), brief[:200])
-        self.assertTrue(brief.endswith('## The thumbs-down notes\n\n1. kernel, 2026-11-16 12:00: "Why is it red?"\n'
-                                       '2. kernel, 2026-11-17 12:00: "Which plan?"\n'), brief[-300:])
+        numbers = week.measure(self.repo, SUNDAY)[0]
+        self.assertTrue(brief.endswith(f"\n## The bars and what was wasted\n\n{numbers}"), brief[-300:])
+        self.assertIn(f"\n## The bars and what was wasted\n\n{numbers}\n## Three changes\n\n1. One.\n", report)
 
-    def test_a_failed_model_or_an_answer_without_three_changes_still_makes_the_report_its_notes_ungrouped(self):
+    def test_a_failed_model_or_an_answer_without_three_changes_still_makes_the_report(self):
         for model, why in ((self.model(code=3), "the model failed (3)"),
                            (self.model(dict(ANSWER, changes=["One.", " ", "Three."])),
                             "the model's answer did not hold exactly three changes"),
@@ -158,7 +152,6 @@ class Week(unittest.TestCase):
             report, message = self.built(model)
             missing = f"The three changes are missing: {why}."
             self.assertTrue(report.endswith(f"## Three changes\n\n{missing}\n"), report[-200:])
-            self.assertIn("### Not grouped (2)\n\n1. kernel", report)
             self.assertIn(f"\n{missing}\nThe whole report:", message)
         report, message = self.built(self.model(dict(ANSWER, changes=["Show the board.", "Two.", "Three."])))
         why = "the model's changes used the machinery's words, not the owner's"
@@ -169,15 +162,6 @@ class Week(unittest.TestCase):
             report, message = self.built(self.model(answer))
             self.assertIn(why, report)
             self.assertNotRegex(report + message, r"(?i)\b(needs? attention|board)\b")
-        report, _ = self.built(self.model(dict(ANSWER, groups=[{"name": "Needs\nattention", "notes": [1]}])))
-        self.assertNotRegex(report, r"(?i)needs?\s+attention")
-        groups = [{"name": "Bad notes", "notes": 1}, {"name": "The board hides it", "notes": [1]}, {"name": "Ok", "notes": [2]}]
-        report, _ = self.built(self.model(dict(ANSWER, groups=groups)))  # a group never breaks the report
-        self.assertIn("### Ok (1)\n\n2. kernel", report)
-        self.assertIn("### Not grouped (1)\n\n1. kernel", report)
-        self.assertNotIn("board", report.lower())
-        report, _ = self.built(self.model(), notes=("  ",))
-        self.assertIn("## The thumbs-down notes\n\nNo thumbs-down note this week.\n", report)
 
     def test_each_waste_is_counted_from_its_writers_words_and_none_outside_the_week(self):
         writers = {"a fresh reviewer found 2 problems in it": "a reviewer found problems",
@@ -201,7 +185,6 @@ class Week(unittest.TestCase):
         self.assertIn("- Orders cut: 0.", numbers)
         self.assertIn("- Orders that waited unstarted until they were held: 4: memory 1, quota 1, login 1, another reason 1.",
                       numbers)
-        self.assertIn("| Thumbs-up share, the desk's score | not measured this week: no thumb was pressed |", numbers)
 
 if __name__ == "__main__":
     unittest.main()

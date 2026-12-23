@@ -1,4 +1,4 @@
-from ceo_base import *  # A project's setup: init, open, and the CEO's session.
+from ceo_base import *  # A project's setup: init, open, and the CEO's session; and how idle the processor is.
 import ceo_pen
 # What `init` gives a project: the vision the owner writes, and the words of another agent system's
 # CLAUDE.md or AGENTS.md, which would bind every worker of this one.
@@ -200,3 +200,20 @@ def init(path):
         print(f"ceo: warning: every worker here is bound by {names}, written for another agent system "
               f"({words}); rewrite before the first order.", file=sys.stderr)
     return 0
+
+def cpu_ticks():
+    """(idle, all) ticks of the processor so far: macOS's host_statistics, else the first line of Linux's /proc/stat."""
+    if sys.platform == "darwin":  # HOST_CPU_LOAD_INFO, 3: user, system, idle, nice
+        libc, ticks = ctypes.CDLL(None), (ctypes.c_uint * 4)()
+        if libc.host_statistics(libc.mach_host_self(), 3, ticks, ctypes.byref(ctypes.c_uint(4))): raise OSError("no CPU ticks")
+        return ticks[2], sum(ticks)
+    with open("/proc/stat") as stat: ticks = [int(n) for n in stat.readline().split()[1:9]]  # guest time is in user's already
+    return ticks[3], sum(ticks)
+
+def idle_percent():
+    """The processor's idle share over a second, in whole percent rounded down, or None where it cannot be read."""
+    with contextlib.suppress(AttributeError, IndexError, OSError, ValueError):
+        idle, total = cpu_ticks()
+        time.sleep(1)
+        idle_now, total_now = cpu_ticks()
+        if total_now > total: return 100 * (idle_now - idle) // (total_now - total)

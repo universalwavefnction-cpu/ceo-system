@@ -1,6 +1,6 @@
 """The calm column (app/ui/calm.js) says why a row shows no count: nothing planned, or a kernel copy older than the count;
-it counts the asks of an old form on one line of their own; every count carries its unit; and each row says how fresh
-its board's numbers are. Drawn by Node on status files, with test_calm_column's helpers."""
+it counts the asks of an old form on one line of their own; every count carries its unit; each row says how fresh its
+board's numbers are; and a built intent says under its row each proof line it waits for. Drawn by Node on status files, with test_calm_column's helpers."""
 import unittest
 
 import test_calm_column as column
@@ -98,6 +98,25 @@ class SaysWhy(unittest.TestCase):
         for gone in ("Look at it", "Capital", "Kindless", "Null", "Number", "Own"):
             self.assertNotIn(gone, html)
         self.assertEqual([words(one(ln, "lt")) for ln in every(root, "ln") if one(ln, "lt")], ["Try it"])
+
+    def test_a_built_intent_keeps_its_row_and_says_each_proof_line_it_waits_for_open_or_not(self):
+        lines = [dict(key="#q1", line="Bills <add> up", state="failed", mover="ceo", said="3 of 4 & no more"),
+                 dict(key="#q2", line="It is fast", state="not yet run", mover="kernel", said=""),
+                 dict(key="", line="It reads calmly", state="not yet run", mover="owner", said="")]
+        said = ["Till built, not proven: Bills <add> up · waits for the CEO3 of 4 & no more",
+                "Till built, not proven: It is fast · waits for the kernel", "Till built, not proven: It reads calmly · waits for the owner"]
+        built, moving = {**intent("Till", 5, 5, MIN, state="built"), "unproven": lines}, intent("Later", 1, 4, HOUR)
+        for intents, percent, goal in (([built], "100%", "built, not proven"), ([moving, built], "25%", "building")):
+            for open_ in ((), ("p",)):
+                text, root = self.draw(feed(status("p", book(intents=intents))), open_=open_)
+                self.assertEqual(([r[2] for r in rows(root)], [words(one_) for one_ in every(root, "np")]), ([percent], said), open_)
+                self.assertNotIn("<add>", text)
+            self.assertEqual([words(w) for di in every(root, "di") for w in every(di, "w")][:1], [goal])
+        for odd in (None, "x", {}, [], [None, 3, {}, {"line": 4}]):  # a book of another kernel is still read whole
+            root = self.draw(feed(status("p", book(intents=[{**built, "unproven": odd}]))), olds=True)[1]
+            self.assertEqual((every(root, "np"), [words(q) for q in every(root, "pq")]), ([], ["nothing open"]), odd)
+        root = self.draw(feed(status("p", book(intents=[{**built, "unproven": [dict(line="It holds", mover="constructor", said=7)]}]))))[1]
+        self.assertEqual([words(one_) for one_ in every(root, "np")], ["Till built, not proven: It holds · waits for the CEO"])
 
 
 if __name__ == "__main__":

@@ -1,11 +1,11 @@
-"""A need names its intent as a field, the tick's owed proofs name theirs, older ones take theirs only from the closing commit,
+"""A need names its intent as a field, a try also what its CEO used, older ones take theirs only from the closing commit,
 and a built closed intent stays in the book while an open need names it without counting in the project's figures."""
 import json
 import subprocess
 import unittest
 
 import book
-from test_ceo import order_text
+from test_ceo import USED, hand, order_text
 from test_tick import TickCase
 
 MONEY = ("# Money\n\n## Map\n### Book\n- plans/money.md — the book\n  - Bills are tracked #p1\n  - Reminders are sent #p2\n"
@@ -45,6 +45,10 @@ class Need(TickCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)["book"]
 
+    def prove(self):  # both proof lines of money, each by the command that reads it
+        for key in ("#q1", "#q2"):
+            self.assertEqual(self.ceo("proof", "intents/money.md", key, "true").returncode, 0)
+
     def scene(self):  # money (open, keyed), next (open, keyed, nothing filed), old (keyed, built, closed by hand)
         self.file({"intents/money.md": MONEY, "plans/money.md": "# Money\n- orders/001-bills.md\n- orders/002-reminders.md\n",
                    "orders/001-bills.md": order("Bills are tracked", "intents/money.md #p1 finishes"),
@@ -56,10 +60,10 @@ class Need(TickCase):
 
     def test_a_need_names_its_intent_and_the_door_refuses_one_it_cannot_name(self):
         self.scene()
-        done = self.ceo("need", "try", "Try the bills", "--intent", "intents/money.md")
+        done = self.ceo(*hand(self, "Try the bills", "--intent", "intents/money.md"))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         row = self.rows()[-1]
-        self.assertEqual(list(row), ["need", "id", "what", "intent", "at", "main"],
+        self.assertEqual(list(row), ["need", "id", "what", "intent", "used", "build", "at", "main"],
                          f"the need row does not carry its intent as a field: {row}")
         self.assertEqual((row["id"], row["what"], row["intent"]), (1, "Try the bills", "intents/money.md"))
         self.assertEqual(self.ceo("need", "taste", "Pick a bank").returncode, 0)
@@ -79,7 +83,7 @@ class Need(TickCase):
             self.assertIn(why, done.stderr, f"need {args} was refused for another reason")
         self.assertEqual(self.rows(), kept, "a refused need wrote a row")
         needs = self.book()["needs"]
-        self.assertEqual([list(n) for n in needs], [["id", "kind", "what", "intent", "at"]] * 2,
+        self.assertEqual([list(n) for n in needs], [["id", "kind", "what", "intent", "at", "used"], ["id", "kind", "what", "intent", "at"]],
                          f"the status file's needs are not in their shape: {needs}")
         self.assertEqual([(n["id"], n["kind"], n.get("intent", "no field")) for n in needs],
                          [(1, "try", "intents/money.md"), (2, "taste", None)])
@@ -88,18 +92,18 @@ class Need(TickCase):
         self.scene()
         self.assertEqual(self.ceo("need", "taste", "Pick layout", "--intent", "intents/money.md").returncode, 0)
         self.land("001-bills", "002-reminders")
+        self.prove()
         (self.repo / ".ceo" / "trials").mkdir(parents=True, exist_ok=True)
         (self.repo / ".ceo" / "trials" / "money.json").write_text(json.dumps({
             "intent": "intents/money.md", "main": self.git("rev-parse", "main"), "at": "2026-12-16T00:00:00+00:00",
             "runs": True, "valid": True, "how_to_open": "open intents/money.md", "saw": "Bills ran cleanly.",
             "broken": [], "proof_cmd": "", "error": "", "fix_order": "",
         }))
+        self.assertEqual(self.ceo(*hand(self, "Money — ready for you to try", "--intent", "intents/money.md")).returncode, 0)
         self.idle_tick()
-        self.assertEqual([(r["need"], r["what"], r.get("intent")) for r in self.rows()],
-                         [("taste", "Pick layout", "intents/money.md"),
-                          ("try", "Money — ready for you to try: open intents/money.md — Bills ran cleanly.", "intents/money.md")],
-                         "the tick's try need does not name the intent it closed")
-        self.assertTrue(all(list(r) == ["need", "id", "what", "intent", "at", "main"] for r in self.rows()), self.rows())
+        self.assertEqual([(r["need"], r["what"], r.get("intent"), r.get("used")) for r in self.rows()],
+                         [("taste", "Pick layout", "intents/money.md", None),
+                          ("try", "Money — ready for you to try", "intents/money.md", USED)], "the close wrote a need of its own")
         got = self.book()
         self.assertEqual([i["intent"] for i in got["intents"]], ["intents/next.md", "intents/money.md"],
                          "a closed intent a need names is not listed as built after the open ones, or an unnamed closed one is listed")
@@ -114,9 +118,10 @@ class Need(TickCase):
                          "the intent stayed after its last need was done")
 
     def test_a_built_intent_closing_on_a_local_launch_keeps_its_row_plain_and_its_page_says_the_command_whole(self):
-        """The book row the close writes keeps its plain fields; the whole local command is read from the kept verdict."""
+        """The try's row holds no command; the whole local one is read from the kept verdict."""
         self.scene()
         self.land("001-bills", "002-reminders")
+        self.prove()
         how = 'cd ~/dev/money\nopen "./app/target/release/bundle/macos/Money Book.app"'
         (self.repo / ".ceo" / "trials").mkdir(parents=True, exist_ok=True)
         (self.repo / ".ceo" / "trials" / "money.json").write_text(json.dumps({
@@ -124,8 +129,10 @@ class Need(TickCase):
             "runs": True, "valid": True, "how_to_open": how, "saw": "The book opened.",
             "broken": [], "proof_cmd": "", "error": "", "fix_order": "",
         }))
+        self.file({"note.txt": "other work\n"}, "the trial stands on an older main")
+        self.assertEqual(self.ceo(*hand(self, "Money — ready for you to try", "--intent", "intents/money.md")).returncode, 0)
         self.idle_tick()
-        self.assertEqual([list(r) for r in self.rows()], [["need", "id", "what", "intent", "at", "main"]], self.rows())
+        self.assertEqual([list(r) for r in self.rows()], [["need", "id", "what", "intent", "used", "build", "at", "main"]], self.rows())
         self.assertEqual([(n["kind"], n.get("opens")) for n in self.book()["needs"]], [("try", how)],
                          "the page does not carry the local try's whole command from its kept verdict")
 
@@ -136,7 +143,7 @@ class Need(TickCase):
         base, at = self.git("rev-parse", "HEAD"), "2026-12-10T21:35:25+00:00"
         older = json.dumps({"need": "eye", "id": 1, "what": OWED[0], "at": at, "main": base}) + "\n"
         self.file({"intents/money.closed": "Built and closed by the tick.\n", "book.jsonl": older}, "Close intents/money.md: built")
-        self.assertEqual(self.ceo("need", "try", "Try the shop (intents/next.md)").returncode, 0)
+        self.assertEqual(self.ceo(*hand(self, "Try the shop (intents/next.md)")).returncode, 0)
         both = json.dumps({"need": "eye", "id": 3, "what": "Proof owed: something (intents/other.md)", "at": at, "main": base})
         self.file({"intents/other.closed": "Closed.\n", "intents/next.closed": "Closed.\n",
                    "book.jsonl": "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in self.rows()) + both + "\n"}, "two closed at once")
@@ -164,8 +171,8 @@ class Need(TickCase):
             self.assertIn(why, done.stderr, f"{args}: {done.stderr}")
         # `say`, quoted `--intent` inside words, `--intent=...`, 300-char words with `--intent`, and unkeyed open intents.
         self.assertEqual(self.ceo("say", "We keep", "--intent", "intents/money.md").returncode, 0)
-        self.assertEqual(self.ceo("need", "try", "Check --intent flag").returncode, 0)
-        self.assertEqual(self.ceo("need", "try", "Try", "--intent=intents/money.md").returncode, 0)
+        self.assertEqual(self.ceo(*hand(self, "Check --intent flag")).returncode, 0)
+        self.assertEqual(self.ceo("need", "try", "Try", *hand(self, "--intent=intents/money.md")[2:]).returncode, 0)
         self.assertEqual(self.ceo("need", "blocker", "a" * 300, "--intent", "intents/plain.md").returncode, 0)
         rows = self.rows()
         self.assertEqual(rows[0]["say"], "We keep --intent intents/money.md")

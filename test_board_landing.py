@@ -42,7 +42,6 @@ class Landing(TickCase, Board):
         self.assertEqual((row["state"], plan["landed"], stage["state"]),
                          ("landed", 1, "done") if landed else ("queued", 0, "running"))
         self.assertEqual((plan["orders"], plan["cut"]), (1, 0))
-        self.assertEqual(stage["done_at"] is not None, merged)
 
     def test_a_recorded_merge_lands_only_while_either_main_ref_contains_it(self):
         self.check_landing(False, False)

@@ -2,10 +2,10 @@
 project's and each intent's, from the repository's records after a merge lands on main, each sentence citing the records
 it was read from. A sentence the CEO said with `ceo.py say` stands until the records under it change and it is over an
 hour old. The scribe is due only while main holds a merge it has not read, or to try again after a failed run."""
-import json, os, re, time
+import json, re, time
 import ceo_staff
 from ceo_base import Refused, events, git, now, read_json, write_whole
-from tools.score import utc
+from ceo_orders import source_orders
 
 NAME, PROJECT = "scribe", "project"
 FRESH, MERGES, EVENTS, GOAL = 3600, 20, 50, 1200  # a CEO's sentence stands an hour; the evidence's caps
@@ -34,26 +34,12 @@ def due(repo, record, times):
 
 def orders(repo, main):
     """{title: (path, text)} of main's orders/<name>.md by the title their first line holds, `# <title>`, the first in
-    `git ls-tree` order kept; read in one `git cat-file --batch`."""
-    listed = git("ls-tree", "-z", main, "--", "orders/", cwd=repo, text=False)
-    entries = []
-    for item in listed.stdout.split(b"\0") if not listed.returncode else ():
-        head, _, path = item.partition(b"\t")
-        name, head = os.fsdecode(path), head.split()
-        if len(head) == 3 and head[1] == b"blob" and re.fullmatch(r"orders/[^/]+\.md", name):
-            entries.append((name, head[2]))
-    out = git("cat-file", "--batch", cwd=repo, text=False, input=b"".join(sha + b"\n" for _, sha in entries)).stdout
-    found, at = {}, 0
-    for name, sha in entries:
-        if (end := out.find(b"\n", at)) < 0:
-            break
-        head, at = out[at:end].split(), end + 1
-        if len(head) != 3 or head[1] != b"blob" or not head[2].isdigit():
-            continue
-        text, at = out[at:at + int(head[2])].decode("utf-8", "replace"), at + int(head[2]) + 1
-        first = text.split("\n", 1)[0].rstrip("\r")
-        if first.startswith("# "):
-            found.setdefault(first[2:], (name, text))
+    `git ls-tree` order kept."""
+    found = {}
+    for path, raw in source_orders(repo, main).items():
+        text = (raw or b"").decode("utf-8", "replace")
+        if text.startswith("# "):
+            found.setdefault(text.split("\n", 1)[0].rstrip("\r")[2:], (path, text))
     return found
 
 def goal(text):
@@ -95,8 +81,8 @@ def lines(repo, main, rows, intents, titled, at):
     shown, read = {}, {}
     for line in (PROJECT, *intents):
         said = read[line] = newest(rows, line)
-        moment = utc(said["at"]) if said else None
-        protected = bool(said) and "by" not in said and (moment is None or at - moment.timestamp() < FRESH)
+        moment = ceo_staff.seconds(said["at"]) if said else None
+        protected = bool(said) and "by" not in said and (moment is None or at - moment < FRESH)
         shown[line] = {"text": said and said["say"], "by": said and said.get("by", "ceo"), "at": said and said["at"],
                        "changed": changed(repo, main, line, said, titled), "protected": protected}
     return shown, read
@@ -111,9 +97,9 @@ def evidence(repo, status, record, why, at):
         found = ordered(subject, titled)
         merged.append({"id": f"merge:{sha}", "at": when, "subject": subject, "order": found and {
             "id": f"order:{found[0]}", "path": found[0], "title": NUMBERED.sub("", subject), "goal": goal(found[1])}})
-    end = utc(record.get("end"))
+    end = ceo_staff.seconds(record.get("end"))
     rows = [row for row in events(repo)[0]
-            if end is None or (moment := utc(row.get("time"))) and moment > end][-EVENTS:]
+            if end is None or (moment := ceo_staff.seconds(row.get("time"))) and moment > end][-EVENTS:]
     happened = [{"id": f"event:{n}", **{key: row.get(key) for key in ("time", "event", "slug", "sentence")}}
                 for n, row in enumerate(rows, 1)]
     intents = [{"id": f"intent:{one['intent']}",
@@ -173,8 +159,6 @@ def run(repo, told, fields, brief, why, timeout, keep):
     line is to be written, and write the sentences its answer holds that are kept; (exit, result, artifact, failed)."""
     import board
     from ceo_decisions import last_object
-    from ceo_draft import stream_result
-    from ceo_findings import routine_text
     path = repo / ".ceo" / "staff" / f"{NAME}.json"
     status = board.status_file(repo, NAME)
     main, record = status["main"], read_json(path)
@@ -182,16 +166,9 @@ def run(repo, told, fields, brief, why, timeout, keep):
     found, read, ids = evidence(repo, status, record, why, time.time())
     if not found["write"]:
         return 0, "no line to word: none has changed since its sentence", None, False
-    text = routine_text(repo, main, "routines/scribe.md", {})
-    text += "\n" * (not text.endswith("\n")) + (f"\n{brief}" if brief is not None else "")
-    text += "\n\n## Evidence\n\n" + ceo_staff.dumps(found, indent=1)
-    code, result, _ = ceo_staff.work(repo, told, NAME, fields, text.encode("utf-8", "surrogateescape"), timeout, keep)
-    if code != 0:
-        said = result if code is None else f"its command exited {code}" + (f": {result}" if result else "")
-        return code, said[:ceo_staff.RESULT_CAP], None, True
-    raw = (repo / ".ceo" / "staff" / f"{NAME}.log").read_bytes()
-    end = stream_result(raw)
-    answer = end["result"] if isinstance(end.get("result"), str) else raw.decode("utf-8", "replace")
+    code, answer, err = ceo_staff.ask(repo, told, NAME, fields, main, brief, found, timeout, keep)
+    if answer is None:
+        return code, err, None, True
     try:
         answer = json.loads(last_object(answer))
     except (Refused, ValueError, RecursionError):

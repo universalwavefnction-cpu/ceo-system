@@ -5,10 +5,8 @@ import io
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -19,11 +17,9 @@ import ceo
 import ceo_bugs
 import ceo_records
 import test_bug_door
-import test_chute
 import test_door
 import test_tick
 
-KERNEL = Path(__file__).resolve().parent
 REPORT = "The cart's total leaves out the first item: 2 and 3 cost 3."
 
 
@@ -453,98 +449,6 @@ class ReopenFlow(test_bug_door.BugCase):
         run = self.ceo("run", order, "--worker", self.model("bug"), "--timeout=15")
         result = self.read(Path(order).stem)
         self.assertEqual(result.get("worker_exit"), 0, result.get("reason") or run.stdout + run.stderr)
-
-
-class ChuteSightings(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name).resolve()
-        self.home = self.tmp / "home"
-        self.home.mkdir()
-        env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "CEO_HOME": str(self.home),
-               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t.invalid", "GIT_COMMITTER_NAME": "t",
-               "GIT_COMMITTER_EMAIL": "t@t.invalid"}
-        held = patch.dict(os.environ, env)
-        held.start()
-        self.addCleanup(held.stop)
-
-    def git(self, cwd, *args):
-        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
-
-    def repository(self, name):
-        repo = self.tmp / name
-        repo.mkdir()
-        self.git(repo, "init", "-q", "-b", "main")
-        (repo / ".gitignore").write_text(".ceo/\n")
-        self.git(repo, "add", "-A")
-        self.git(repo, "commit", "-qm", "start")
-        return repo
-
-    def kernel(self):
-        kernel = self.tmp / "kernel"
-        (kernel / "routines").mkdir(parents=True)
-        shutil.copy(KERNEL / "routines" / "bug-reproduce.md", kernel / "routines")
-        self.git(kernel, "init", "-q", "-b", "main")
-        (kernel / ".gitignore").write_text(".ceo/\nceo.toml\n")
-        self.git(kernel, "add", "-A")
-        self.git(kernel, "commit", "-qm", "the kernel")
-        (kernel / "ceo.toml").write_text('name = "ceo-kernel"\n')
-        return kernel
-
-    def finished(self, repo, slug, log):
-        run = repo / ".ceo" / "runs" / slug
-        run.mkdir(parents=True, exist_ok=True)
-        (run / "worker.log").write_text(log)
-        ceo.write_json(run / "result.json", {"order": f"orders/{slug}.md", "title": slug, "state": "failed",
-                                             "reason": "its test does not pass", "ended": "2026-12-16T10:00:00+00:00",
-                                             "log": f".ceo/runs/{slug}/worker.log"})
-
-    def run_chute(self, repo, kernel):
-        said = io.StringIO()
-        with contextlib.redirect_stdout(said):
-            ceo.chute(repo, kernel)
-        return said.getvalue()
-
-    def test_chute_sighting_of_open_bug_is_counted_with_no_commit_and_drop_keeps_todays_behaviour(self):
-        shop, blog, kernel = self.repository("shop"), self.repository("blog"), self.kernel()
-        self.finished(shop, "001-cart", test_chute.codex_log("Lesson: the door restarts on every push."))
-        self.run_chute(shop, kernel)
-        self.finished(blog, "002-feed", test_chute.codex_log("Lesson: a push while the door joins restarts it."))
-        self.assertIn("bug 1 is filed", self.run_chute(blog, kernel))
-        head = self.git(kernel, "rev-parse", "main")
-        self.finished(shop, "003-cart", test_chute.codex_log("Lesson: the door started over again."))
-        said = self.run_chute(shop, kernel)
-        self.assertIn("bug 1 is open, seen 2 times", said)
-        self.assertEqual(self.git(kernel, "rev-parse", "main"), head, "chute sighting committed to kernel main")
-        entry = ceo.read_json(kernel / ".ceo" / "bug-sightings.json").get("1", {})
-        self.assertEqual(entry.get("count"), 2)
-        self.assertTrue(entry.get("last"))
-        # Dropping bug 1 on its CEO's word keeps today's behaviour: no commit, stays in inbox.
-        with (kernel / "bugs" / "1.md").open("a") as bug:
-            bug.write(f"\n## Closed\n\n2026-12-16 12:00: {ceo.DROPPED}.\n")
-        self.git(kernel, "commit", "-qam", "Bug 1: dropped")
-        head = self.git(kernel, "rev-parse", "main")
-        self.finished(blog, "004-feed", test_chute.codex_log("Lesson: the door restarted once more."))
-        said = self.run_chute(blog, kernel)
-        self.assertIn("their bug was dropped, so none is filed", said)
-        self.assertEqual(self.git(kernel, "rev-parse", "main"), head)
-
-    def test_chute_cut_mentioning_another_bugs_drop_reopens_instead_of_suppressing(self):
-        shop, blog, kernel = self.repository("shop"), self.repository("blog"), self.kernel()
-        self.finished(shop, "001-cart", test_chute.codex_log("Lesson: the tick restarts twice."))
-        self.run_chute(shop, kernel)
-        self.finished(blog, "002-feed", test_chute.codex_log("Lesson: the tick skipped a pass."))
-        self.assertIn("bug 1 is filed", self.run_chute(blog, kernel))
-        (kernel / "orders" / "001-bug-1-reproduce.cut").write_text(
-            f"Cut for lack of trace; an unrelated cache bug was {ceo.DROPPED}.\n")
-        self.git(kernel, "add", "-A")
-        self.git(kernel, "commit", "-qm", "Bug 1: cut without CEO drop")
-        self.finished(shop, "003-cart", test_chute.codex_log("Lesson: the tick stalled again."))
-        said = self.run_chute(shop, kernel)
-        self.assertIn("bug 1 is opened again", said)
-        self.assertNotIn("their bug was dropped", said)
-        self.assertTrue((kernel / "orders" / "002-bug-1-reproduce.md").is_file())
 
 
 if __name__ == "__main__":

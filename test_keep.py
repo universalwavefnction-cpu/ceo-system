@@ -8,7 +8,7 @@ import signal
 import unittest
 from pathlib import Path
 
-from ceo import ENDING, held
+from ceo import ENDING, held, read_json, recover, write_json
 from test_ceo import alive, order_text
 from test_tick import TickCase
 
@@ -49,6 +49,10 @@ elif mode in ("detach", "stray"):  # one commit, then HEAD detached at the base,
     if mode == "stray":  # and a file made there, never added
         open(f"stray-{n}.txt", "w").write(f"made at the base by worker {n}\n")
 open(report, "a").write(json.dumps(seen) + "\n")
+if mode == "error":  # an api error, with a file never added
+    open("first.txt", "w").write("left before the api error\n")
+    print(json.dumps({"type": "result", "terminal_reason": "api_error", "result": "upstream error"}), flush=True)
+    sys.exit(1)
 while mode != "build" and not os.path.exists(release) and os.path.isdir(tmp):
     time.sleep(0.05)  # "keep" and "idle" wait to be stopped
 '''
@@ -77,7 +81,7 @@ class Keep(TickCase):
                       f"worker {count} of {slug} did its work")
         return json.loads(report.read_text().splitlines()[count - 1])
 
-    def cut(self, slug, seen, how):
+    def cut(self, slug, seen, how, retried=False):
         if how == signal.SIGTERM:  # to the run's own process group, by id: ceo.py stops its worker
             self.assertEqual(os.getpgid(seen["ceo"]), seen["ceo"])
             os.killpg(seen["ceo"], signal.SIGTERM)
@@ -88,7 +92,7 @@ class Keep(TickCase):
         for pid in (seen["ceo"], seen["pid"]):
             self.wait_for(lambda: not alive(pid), f"process {pid} ended")
         self.wait_for(lambda: not held(self.repo / ".ceo" / "locks" / f"{slug}.run"), "the lock went")
-        self.assertFalse((self.run_dir(slug) / "result.json").exists(), "a cut-off run left a result")
+        self.assertEqual((self.run_dir(slug) / "result.json").exists(), retried, "a cut-off run left a result")
 
     def ended(self, slug):
         self.wait_for((self.run_dir(slug) / "result.json").exists, f"the run of {slug} ended")
@@ -162,6 +166,30 @@ class Keep(TickCase):
         self.assertEqual((result["state"], result["resumed_from"]), ("done", "order/071-kill-cut-1"))
         self.assertEqual(self.git("rev-parse", f"{result['head']}^"), kept)
         self.assert_holds(result["head"], 1)
+
+    def test_a_retry_waits_untouched_until_its_worker_starts_and_cut_off_then_keeps_its_work(self):  # bug 283
+        slug = "077-retry"
+        self.file(slug)
+        self.tick("--worker", self.worker("error"))
+        first = self.ended(slug)
+        self.wait_for(lambda: not held(self.repo / ".ceo" / "locks" / f"{slug}.run"), "the first run ended")
+        self.assertEqual((first["state"], len(first["retries"])), ("retry", 1))
+        self.assertEqual(list(recover(self.repo, 20)), [])
+        # A second try cut off before its worker started: nothing of it to keep, the first one's file still there.
+        path = self.repo / ".ceo" / "locks" / f"{slug}.json"
+        before = read_json(path)
+        write_json(path, {**{key: value for key, value in before.items() if key != "worker"}, "retries": first["retries"]})
+        self.assertEqual(list(recover(self.repo, 20)), [])
+        self.assertEqual((self.repo / ".ceo" / "wt" / slug / "first.txt").read_text(), "left before the api error\n")
+        write_json(path, before)
+        self.tick("--worker", self.worker("keep"))
+        self.cut(slug, self.started(slug, 2), signal.SIGTERM, retried=True)
+        self.assertIn(f"recovered {slug}: its work is kept on order/{slug}-cut-1", self.tick("--worker", self.worker("build")))
+        self.assert_holds(f"order/{slug}-cut-1", 2)
+        self.assertEqual(self.git("show", f"order/{slug}-cut-1:first.txt"), "left before the api error")
+        result = self.ended(slug)
+        self.assertEqual((result["state"], result["resumed_from"]), ("done", f"order/{slug}-cut-1"))
+        self.assertEqual(result["retries"], first["retries"], "the day's count of retries was lost")
 
     def test_a_run_whose_worker_did_nothing_is_cleared_as_before_and_runs_again_from_main(self):
         self.file("072-idle")

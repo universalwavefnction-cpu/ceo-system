@@ -45,7 +45,7 @@ class ReviewRetry(TickCase):
         return (self.run_dir(slug) / record).exists() and not held(self.repo / ".ceo" / "locks" / f"{slug}.{kind}")
 
     def left_by_an_older_kernel(self, slug):
-        """The record a kernel that did not cap unreadable answers left: blocked, with no retry counted."""
+        """The record a kernel that did not cap unreadable answers left: blocked, with no retry counted; read as it lies."""
         path = self.run_dir(slug) / "review.json"
         review = {**json.loads(path.read_text()), "verdict": "blocked", "reason": UNREADABLE_REVIEW, "retries": []}
         path.write_text(json.dumps(review))
@@ -134,41 +134,28 @@ class ReviewRetry(TickCase):
                 found = self.stopped_review(slug, mode)
                 self.assertEqual((found["verdict"], len(found["retries"])), ("retry", 1))
                 self.assertIn("REVIEW.json cannot be read", found["reason"])
-                # The blocked record older kernels left behind: even while the login prevents a start,
-                # healing keeps its cause visible and does not spend API retries.
-                before = self.left_by_an_older_kernel(slug)
-                self.idle_tick()
+                self.idle_tick()  # the login prevents a start: its cause stays visible, and no retry is spent
                 waiting = self.read(slug, "review.json")
-                self.assertEqual((waiting["verdict"], waiting["reason"], waiting["retries"]),
-                                 ("retry", before["reason"], before["retries"]))
-                line = f"- `orders/{slug}.md` the review waits for a retry: {before['reason']}"
+                self.assertEqual([waiting[key] for key in ("verdict", "reason", "retries")], [found[key] for key in ("verdict", "reason", "retries")])
+                line = f"- `orders/{slug}.md` the review waits for a retry: {found['reason']}"
                 self.assertIn(line, (self.repo / "STATUS.md").read_text().splitlines())
                 self.assertIn(f"started the review of orders/{slug}.md", self.tick("--reviewer", self.model("clean")))
                 self.wait_for(lambda: self.read(slug, "review.json")["verdict"] == "survives"
                               and self.ended(slug, "review", "review.json"), "the unreadable review recovered")
-                self.assertEqual(self.read(slug, "review.json")["retries"], before["retries"])
+                self.assertEqual(self.read(slug, "review.json")["retries"], found["retries"])
 
-    def test_clock_block_is_made_once_more_in_a_fresh_copy(self):
-        slug = "003-clock"
-        before = self.stopped_review(slug, "endless", timeout=1)
-        self.assertIn("wall clock", before["reason"])
-        self.assertIn("started the review", self.tick("--reviewer", self.model("clean")))
-        self.wait_for(lambda: self.read(slug, "review.json")["verdict"] == "survives"
-                      and self.ended(slug, "review", "review.json"), "the review blocked by its clock was made again")
-        self.assertEqual([one["why"] for one in self.read(slug, "review.json")["again"]], [before["reason"]])
-
-    def test_cut_and_superseded_unreadable_reviews_stay_blocked(self):
-        for slug, stop in (("004-cut", "cut"), ("005-older", "superseded")):
+    def test_live_cut_and_superseded_unreadable_reviews_an_older_kernel_blocked_stay_blocked(self):
+        for slug, stop in (("003-live", None), ("004-cut", "cut"), ("005-older", "superseded")):
             with self.subTest(stop=stop):
                 self.stopped_review(slug)
                 before = self.left_by_an_older_kernel(slug)
                 if stop == "cut":
                     (self.repo / "orders" / f"{slug}.cut").touch()
-                else:
+                elif stop:
                     self.commit_order("005-round-2.md", "ROUND: 2\nREPLACES: orders/005-older.md\n" + order_text("test -f built"))
                 said = self.tick("--reviewer", self.model("clean"))
                 self.assertNotIn(f"started the review of orders/{slug}.md", said)
-                if stop == "cut":
+                if stop != "superseded":
                     self.assertNotIn("ceo: started", said)
                 else:  # its later round starts in its place, and runs to its end before the test's folder goes
                     self.assertIn("ceo: started the run of orders/005-round-2.md", said)

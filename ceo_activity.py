@@ -90,7 +90,7 @@ def run_activity(repo):
 def decidable(repo, orders, families, rows):
     """Mark stops the kernel cannot advance (written wrong, a round past round_cap, a merge check cut off three times in a
     row, or at cap with door red twice or failed review) decidable now."""
-    import ceo_recheck  # a check cut off three times in a row
+    import ceo_refusal  # a check cut off three times in a row
     try:
         cap = settings(repo).get("round_cap", 3)
     except Refused:
@@ -118,7 +118,7 @@ def decidable(repo, orders, families, rows):
         if result.get("state") == "failed" and str(result.get("reason")).startswith(WRITTEN_WRONG):
             row["decidable"] = True
             continue
-        if ceo_recheck.held(result):  # its merge check cut off three times in a row: the decider's at once
+        if ceo_refusal.held(result):  # its merge check cut off three times in a row: the decider's at once
             row["decidable"] = True
             continue
         if result.get("state") != "done" or not (head := result.get("head")):
@@ -137,4 +137,23 @@ def decidable(repo, orders, families, rows):
             if fresh and f": cannot revise {slug}:" not in log:
                 continue
         row["decidable"] = True
+    return rows
+
+def at_door(repo, rows):
+    """Mark alive each piece the merge door would take or carries, while a door is at work or its newest log moved
+    within stall_minutes (bug 270); a stop that is decidable now stays one."""
+    ceo, minutes = repo / ".ceo", 45
+    with contextlib.suppress(Refused):
+        minutes = settings(repo).get("stall_minutes", 45)
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)):
+        return rows  # watch_stalls() refuses it
+    moved = 0
+    for log in (ceo / "runs").glob("*/door.log"):
+        with contextlib.suppress(OSError):  # a concurrent sweep may remove it
+            moved = max(moved, log.stat().st_mtime)
+    if held(ceo / "locks" / "door.lock") or time.time() - moved <= minutes * 60:
+        from ceo_door import door_runs  # not at the top: ceo_door imports this chain
+        for slug, _ in door_runs(repo):
+            if slug in rows and not rows[slug].get("decidable"):
+                rows[slug]["alive"] = True
     return rows

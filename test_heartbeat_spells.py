@@ -1,10 +1,6 @@
-"""Tick and disk spell persistence, upgrade, clock-correction, and retry tests for ceo_heartbeat.py."""
-import errno
-import fcntl
+"""Tick spell persistence, stale rewrite and restart spacing tests for ceo_heartbeat.py."""
 import json
 import os
-import shutil
-import signal
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -87,69 +83,6 @@ class TickSpells(test_heartbeat.HeartbeatCase):
         self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 4700), [])
         self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 5500), [])
 
-    def test_tick_legacy_spell_retains_cap_and_remaining_budget_across_upgrade(self):
-        passed, hb_path = 1_760_000_000.0, self.repo / ".ceo" / "heartbeat.json"
-        self._stamp_tick(passed, passed, every=60)
-        calls, real_run = [], ceo_heartbeat.subprocess.run
-        def manager(cmd, *a, **kw):
-            if cmd and cmd[0] in ("systemctl", "launchctl"):
-                calls.append(cmd)
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-            return real_run(cmd, *a, **kw)
-        # Capped legacy spell stays capped across upgrade and startup tick.json touches until a new pass.
-        hb_path.write_text(json.dumps({"tick": {
-            "last_seen": passed, "restarts": 3, "last_restart": passed + 3120, "reported": True,
-        }}))
-        with patch.object(ceo_heartbeat.subprocess, "run", side_effect=manager):
-            self.assertEqual(ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=passed + 4200), [])
-            os.utime(self.repo / ".ceo" / "tick.json", (passed + 4300, passed + 4300))
-            self.assertEqual(ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=passed + 4360), [])
-            self.assertEqual(ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=passed + 5300), [])
-        self.assertEqual(calls, [])
-        # Partial legacy spell (2 of 3 used) allows only its 3rd restart, then caps until a pass completes.
-        self._stamp_tick(passed, passed + 300, every=60)
-        hb_path.write_text(json.dumps({"tick": {
-            "last_seen": passed + 300, "restarts": 2, "last_restart": passed + 2100, "reported": False,
-        }}))
-        with patch.object(ceo_heartbeat.subprocess, "run", side_effect=manager):
-            third = ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=passed + 3100)
-            capped = ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=passed + 4100)
-            self.assertEqual(ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=passed + 5100), [])
-        self.assertEqual(len(calls), 1)
-        self.assertIn("(3 of 3)", third[0])
-        self.assertIn("already restarted ceo-demo.service 3 times", capped[0])
-
-    def test_tick_backward_clock_pass_restores_restart_eligibility(self):
-        t0 = 1_760_000_000.0
-        self._stamp_tick(t0 - 1200, t0 - 1200, every=60)
-        calls, real_run = [], ceo_heartbeat.subprocess.run
-        def manager(cmd, *a, **kw):
-            if cmd and cmd[0] in ("systemctl", "launchctl"):
-                calls.append(cmd)
-                return subprocess.CompletedProcess(cmd, 1, "", "the service was unavailable")
-            return real_run(cmd, *a, **kw)
-        with patch.object(ceo_heartbeat.subprocess, "run", side_effect=manager):
-            for at in (t0, t0 + 960, t0 + 1920):
-                ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=at)
-            self.assertEqual(len(calls), 3)
-            # Backward clock correction with a completed pass seen on a healthy beat clears the cap.
-            corrected = t0 + 1920 - 3600
-            self._stamp_tick(corrected, corrected, every=60)
-            self.assertEqual(ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=corrected + 60), [])
-            restarted = ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=corrected + 960)
-            self.assertEqual(len(calls), 4)
-            self.assertIn("(1 of 3)", restarted[0])
-            # Exhaust cap again, then jump backward with no healthy beat before the next silence.
-            for at in (corrected + 1920, corrected + 2880):
-                ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=at)
-            self.assertEqual(len(calls), 6)
-            earlier = corrected - 7200
-            self._stamp_tick(earlier, earlier, every=60)
-            again = ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=earlier + 960)
-            self.assertEqual(len(calls), 7)
-            self.assertIn("(1 of 3)", again[0])
-
-
     def _manager(self, calls, code=0):
         real_run = ceo_heartbeat.subprocess.run
         def manager(cmd, *a, **kw):
@@ -158,27 +91,6 @@ class TickSpells(test_heartbeat.HeartbeatCase):
                 return subprocess.CompletedProcess(cmd, code, "", "" if code == 0 else "the service was unavailable")
             return real_run(cmd, *a, **kw)
         return manager
-
-    def test_tick_legacy_cap_holds_through_clock_correction_and_restart_until_a_new_pass(self):
-        passed, hb_path, calls = 1_760_000_000.0, self.repo / ".ceo" / "heartbeat.json", []
-        # The legacy spell was written on a clock running ahead; the host clock was then set back, and the service
-        # manager started the tick again on the corrected clock, which made no pass.
-        self._stamp_tick(passed, passed + 650, every=60)
-        hb_path.write_text(json.dumps({"tick": {
-            "last_seen": passed + 600, "restarts": 3, "last_restart": passed + 5000, "reported": True,
-        }}))
-        os.utime(hb_path, (passed + 5400, passed + 5400))
-        with patch.object(ceo_heartbeat.subprocess, "run", side_effect=self._manager(calls)):
-            for at in (passed + 700, passed + 1700, passed + 2700, passed + 3700):
-                self.assertEqual(ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=at), [])
-            self.assertEqual(calls, [])
-            # A pass the heartbeat can tell apart (a Last tick it has not seen) clears the spell and its cap.
-            self._stamp_tick(passed + 3800, passed + 650, every=60)
-            self.assertEqual(ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=passed + 3900), [])
-            self.assertNotIn("tick", json.loads(hb_path.read_text()))
-            fresh = ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=passed + 4800)
-        self.assertEqual(len(calls), 1)
-        self.assertIn("(1 of 3)", fresh[0])
 
     def test_tick_stale_status_rewrite_keeps_the_capped_spell(self):
         import ceo_status
@@ -218,135 +130,6 @@ class TickSpells(test_heartbeat.HeartbeatCase):
             later = ceo_heartbeat.beat(self.repo, service="ceo-demo.service", at=t0 + 960)
         self.assertEqual(len(calls), 2)
         self.assertIn("(1 of 3)", later[0])
-
-
-class DiskSpells(test_heartbeat.HeartbeatCase):
-    def test_disk_fallback_sweep_runs_once_after_tick_exits_in_reported_spell(self):
-        t0 = 1_760_000_000.0
-        (self.repo / "ceo.toml").write_text("disk_floor_gb = 20\n", encoding="utf-8")
-        tick_lock = self.repo / ".ceo" / "tick.lock"
-        holder = self.hold_lock(tick_lock)
-        calls, real_run = [], ceo_heartbeat.subprocess.run
-        def run(cmd, *a, **kw):
-            if cmd and cmd[-1] == "sweep":
-                calls.append(cmd)
-                return subprocess.CompletedProcess(cmd, 0, "ceo: Job: the clean-up at test\n", "")
-            return real_run(cmd, *a, **kw)
-        low = shutil._ntuple_diskusage(100 * ceo_heartbeat.GB, 90 * ceo_heartbeat.GB, 10 * ceo_heartbeat.GB)
-        with patch.object(ceo_heartbeat.shutil, "disk_usage", return_value=low), \
-                patch.object(ceo_heartbeat.subprocess, "run", side_effect=run):
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0), [])
-            first = ceo_heartbeat.beat(self.repo, at=t0 + 960)
-            self.assertEqual(len(first), 1)
-            self.assertTrue(first[0].startswith("free disk is "))
-            self.assertNotIn("the sweep ran:", first[0])
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 1020), [])
-            self.assertEqual(calls, [])
-            os.kill(holder.pid, signal.SIGKILL)
-            holder.wait(timeout=10)
-            self._holders.pop()
-            self.wait_for(lambda: not test_heartbeat._held(tick_lock), "tick.lock freed")
-            swept = ceo_heartbeat.beat(self.repo, at=t0 + 1080)
-            self.assertEqual(len(swept), 1)
-            self.assertIn("the sweep ran: Job: the clean-up at test", swept[0])
-            self.assertEqual(len(calls), 1)
-            # Subsequent beats in the same low-disk spell do not re-sweep or re-report, free or re-held.
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 2040), [])
-            self.hold_lock(tick_lock)
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 3000), [])
-        self.assertEqual(len(calls), 1)
-
-    def test_disk_spell_recovery_and_failed_fallback_sweep_after_tick_exits(self):
-        t0 = 1_760_000_000.0
-        (self.repo / "ceo.toml").write_text("disk_floor_gb = 20\n", encoding="utf-8")
-        tick_lock = self.repo / ".ceo" / "tick.lock"
-        low = shutil._ntuple_diskusage(100 * ceo_heartbeat.GB, 90 * ceo_heartbeat.GB, 10 * ceo_heartbeat.GB)
-        ok = shutil._ntuple_diskusage(100 * ceo_heartbeat.GB, 50 * ceo_heartbeat.GB, 50 * ceo_heartbeat.GB)
-        calls, real_run = [], ceo_heartbeat.subprocess.run
-        def run(cmd, *a, **kw):
-            if cmd and cmd[-1] == "sweep":
-                calls.append(cmd)
-                if len(calls) == 1:
-                    return subprocess.CompletedProcess(cmd, 1, "", "sweep failed: busy\n")
-                return subprocess.CompletedProcess(cmd, 0, "ceo: Job: the clean-up at second\n", "")
-            return real_run(cmd, *a, **kw)
-        with patch.object(ceo_heartbeat.subprocess, "run", side_effect=run):
-            # Spell 1: reported while tick.lock held, then tick exits -> fallback sweep runs once even on failure.
-            holder = self.hold_lock(tick_lock)
-            with patch.object(ceo_heartbeat.shutil, "disk_usage", return_value=low):
-                self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0), [])
-                self.assertEqual(len(ceo_heartbeat.beat(self.repo, at=t0 + 960)), 1)
-                os.kill(holder.pid, signal.SIGKILL)
-                holder.wait(timeout=10)
-                self._holders.pop()
-                self.wait_for(lambda: not test_heartbeat._held(tick_lock), "tick.lock freed")
-                failed = ceo_heartbeat.beat(self.repo, at=t0 + 1080)
-                self.assertEqual(len(failed), 1)
-                self.assertIn("the sweep ran: sweep failed: busy", failed[0])
-                self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 2040), [])
-            self.assertEqual(len(calls), 1)
-            # Disk recovers -> spell clears; a second low-disk spell gets its own report and fallback sweep.
-            with patch.object(ceo_heartbeat.shutil, "disk_usage", return_value=ok):
-                self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 2200), [])
-            self.assertNotIn("disk", json.loads((self.repo / ".ceo" / "heartbeat.json").read_text()))
-            holder2 = self.hold_lock(tick_lock)
-            with patch.object(ceo_heartbeat.shutil, "disk_usage", return_value=low):
-                self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 2300), [])
-                again = ceo_heartbeat.beat(self.repo, at=t0 + 3260)
-                self.assertEqual(len(again), 1)
-                self.assertNotIn("the sweep ran:", again[0])
-                os.kill(holder2.pid, signal.SIGKILL)
-                holder2.wait(timeout=10)
-                self._holders.pop()
-                self.wait_for(lambda: not test_heartbeat._held(tick_lock), "tick.lock freed again")
-                second = ceo_heartbeat.beat(self.repo, at=t0 + 3380)
-                self.assertEqual(len(second), 1)
-                self.assertIn("the sweep ran: Job: the clean-up at second", second[0])
-                self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 4400), [])
-        self.assertEqual(len(calls), 2)
-
-    def test_disk_fallback_sweep_retries_after_process_start_oserror(self):
-        t0 = 1_760_000_000.0
-        (self.repo / "ceo.toml").write_text("disk_floor_gb = 20\n", encoding="utf-8")
-        low = shutil._ntuple_diskusage(100 * ceo_heartbeat.GB, 90 * ceo_heartbeat.GB, 10 * ceo_heartbeat.GB)
-        ok = shutil._ntuple_diskusage(100 * ceo_heartbeat.GB, 50 * ceo_heartbeat.GB, 50 * ceo_heartbeat.GB)
-        calls, errors, real_run = [], [errno.EAGAIN], ceo_heartbeat.subprocess.run
-        def run(cmd, *a, **kw):
-            if cmd and cmd[-1] == "sweep":
-                calls.append(cmd[-1])
-                if errors:
-                    raise OSError(errors.pop(0), "cannot start sweep")
-                return subprocess.CompletedProcess(cmd, 0, "ceo: Job: the clean-up at retry\n", "")
-            return real_run(cmd, *a, **kw)
-        with patch.object(ceo_heartbeat.shutil, "disk_usage", return_value=low), \
-                patch.object(ceo_heartbeat.subprocess, "run", side_effect=run):
-            # Reported while tick.lock held, then freed: EAGAIN leaves the spell unswept for the next beat.
-            with (self.repo / ".ceo" / "tick.lock").open("w") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                ceo_heartbeat.beat(self.repo, at=t0)
-                self.assertEqual(len(ceo_heartbeat.beat(self.repo, at=t0 + 960)), 1)
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 1080), [])
-            swept = ceo_heartbeat.beat(self.repo, at=t0 + 1200)
-            self.assertEqual(len(swept), 1)
-            self.assertIn("the sweep ran: Job: the clean-up at retry", swept[0])
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 2160), [])
-        self.assertEqual(len(calls), 2)
-        # Spell 2 with tick.lock free from the start: repeated OSError reports once, then runs once on recovery.
-        with patch.object(ceo_heartbeat.shutil, "disk_usage", return_value=ok):
-            ceo_heartbeat.beat(self.repo, at=t0 + 2200)
-        errors[:] = [errno.EAGAIN, errno.ENOMEM]
-        with patch.object(ceo_heartbeat.shutil, "disk_usage", return_value=low), \
-                patch.object(ceo_heartbeat.subprocess, "run", side_effect=run):
-            ceo_heartbeat.beat(self.repo, at=t0 + 2300)
-            first_err = ceo_heartbeat.beat(self.repo, at=t0 + 3260)
-            self.assertEqual(len(first_err), 1)
-            self.assertIn("the clean-up did not start:", first_err[0])
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 3380), [])
-            ran = ceo_heartbeat.beat(self.repo, at=t0 + 3500)
-            self.assertEqual(len(ran), 1)
-            self.assertIn("the sweep ran: Job: the clean-up at retry", ran[0])
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 4500), [])
-        self.assertEqual(len(calls), 5)
 
 
 if __name__ == "__main__":

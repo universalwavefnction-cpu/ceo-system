@@ -1,7 +1,8 @@
 #!/bin/sh
 # Makes this machine ready for the kernel and says plainly what is missing: python3, git, GitHub and an agent, one
-# line each, then the `ceo` link in ~/.local/bin and one question about Claude Code's transcripts. It installs no
-# package, edits no shell file, starts nothing and reads no credential: `gh api user` is its only `gh` call.
+# line each, then the `ceo` link in ~/.local/bin, this clone's path in ~/.ceo, where the CEO app looks for its kernel,
+# and one question about Claude Code's transcripts. It installs no package, edits no shell file,
+# starts nothing and reads no credential: `gh api user` is its only `gh` call.
 # Run it again and it says the same and changes nothing. Exit 0 with nothing missing, else 1.
 clone=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 missing=0 pyok=
@@ -62,6 +63,16 @@ elif [ "$(readlink "$link" 2>/dev/null)" = "$target" ] || [ "$link" -ef "$target
 else
     cross ceo "could not link $link" "ln -sf $target $link"
 fi
+
+# The CEO app finds its kernel by one file in the CEO home it reads: ~/.ceo when Finder starts it, whatever CEO_HOME
+# this shell has, and $CEO_HOME when it is started with one. It names this clone, and is left as it is when it does.
+ceo_home=${CEO_HOME:-$HOME/.ceo}
+case $ceo_home in "~") ceo_home=$HOME ;; "~/"*) ceo_home=$HOME/${ceo_home#"~/"} ;; esac
+for file in "$HOME/.ceo/kernel-checkout" "$ceo_home/kernel-checkout"; do
+    [ "$(cat "$file" 2>/dev/null)" = "$clone" ] ||
+        { mkdir -p "${file%/*}" && printf '%s\n' "$clone" > "$file.$$" && mv -f "$file.$$" "$file"; } 2>/dev/null ||
+        { cross 'CEO app' "could not write $file" "mkdir -p ${file%/*} && chmod u+rwx ${file%/*}"; break; }
+done
 
 # The one setting, asked only when Claude Code is here and has not set its own transcript keeping: a y adds the
 # key to its settings.json, whole, beside the old file and renamed over it. Not readable JSON: left alone, unasked.

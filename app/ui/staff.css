@@ -1,25 +1,10 @@
-/* A project's staff beside the line (staff.js): the crew of icons after the line, the members beside the thread while
-   talking, the open member's chat; the mock's sizes (design/2026-12-16-calm-column, lean.css), front.css's tokens, the
-   mock's own white washes. The Enter button moves left by the crew's width (--crew, set by tell.js) to stay on the line. */
-.say > .bar > .give:first-child { display: flex; align-items: center; gap: 12px; } .say > .bar > .give:first-child > .line { flex: 1; }
-.say .give.send { right: calc(7px + var(--crew, 0px)); }
-.crew { flex: none; display: flex; gap: 6px; padding: 6px; border-radius: 99px; background: var(--glass-quiet); box-shadow: var(--edge); }
-.crew .ci { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); background: rgba(255, 255, 255, .55); }
-.ci svg, .mb .ic svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.talk:has(> .members) { max-width: none; display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 30px; align-items: start; }
-.members { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.members .mb { display: grid; grid-template-columns: 26px auto minmax(0, 1fr); align-items: center; column-gap: 9px; height: 32px; text-align: left; }
-.mb b { font-size: 13px; font-weight: 600; color: var(--ink); }
-.mb .st { min-width: 0; font-size: 12px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mb .ic { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; color: var(--ink-2); background: rgba(255, 255, 255, .6);
-  box-shadow: inset 0 0 0 1px var(--hair); }
-.mb .ic svg { width: 13px; height: 13px; } .mb[aria-expanded="true"] .ic { background: #fff; color: var(--ink); }
-.mchat { margin: 2px 0 6px 35px; padding: 10px 12px; border-radius: 14px; background: rgba(255, 255, 255, .72); box-shadow: inset 0 0 0 1px var(--hair);
+/* The open member's chat under the line (staff.js); the mock's sizes (design/2026-12-16-calm-column,
+   lean.css), front.css's tokens, the mock's own white washes. The staff itself stands in its project (place.css). */
+.mchat { width: 320px; max-width: 100%; margin: 2px 0 0 auto; padding: 10px 12px; border-radius: 14px; background: rgba(255, 255, 255, .72); box-shadow: inset 0 0 0 1px var(--hair);
   display: flex; flex-direction: column; gap: 9px; }
 .mchat .me { font-size: 12.5px; max-width: 100%; }
 .mchat .rr { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--ink-2); white-space: nowrap; }
-.mchat .rr span { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .mchat .terr { align-self: flex-start; margin-top: 0; }
+.mchat .rr span { min-width: 0; white-space: normal; overflow-wrap: anywhere; } .mchat .terr { align-self: flex-start; margin-top: 0; }
 .mchat .pill.ink { flex: none; height: 28px; padding: 0 13px; border-radius: 999px; font-size: 13px; font-weight: 650; background: var(--ink); color: #fff;
-  box-shadow: none; } .ch[data-agent] .cl { color: var(--ink-2); }
-.mchat .real { align-self: flex-start; padding: 0; border: 0; background: none; font-size: 12px; font-weight: 550; color: var(--ink-2); text-align: left; }
+  box-shadow: none; } .mchat .bye { align-self: flex-start; font-size: 12px; font-weight: 550; color: var(--ink-3); } .mchat .bye:hover { color: var(--ink); text-decoration: underline; }
 .say > .terr { margin: 8px 18px 0; text-align: right; }

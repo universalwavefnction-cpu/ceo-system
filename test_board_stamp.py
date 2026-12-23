@@ -1,10 +1,12 @@
 """The board ties each order to the line of a keyed Map it serves by its stamp alone. Scratch projects only: the real board
 in subprocesses."""
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 import board
 import ceo
+import ceo_base
+import ceo_heartbeat
 from test_board_on_top import order
 
 BOOK = "### Book\n- plans/money.md — the book\n"
@@ -205,7 +207,17 @@ class Stamp(Scene):
         for name in ("plans/first.md", "plans/second.md"):
             self.assertEqual({k: waved[name][k] for k in fields}, {k: mapped[name][k] for k in fields})
 
-    def test_multi_stage_done_at_keeps_earlier_stage_and_dates_last_stage_by_latest_unlisted_on_top_round(self):
+    def test_events_no_longer_stamp_host(self):
+        (self.repo / ".ceo").mkdir(exist_ok=True)
+        ceo_base.event(self.repo, "merged", "099-check", "Checked.")
+        ceo_heartbeat._event(self.repo, "alive", time.time())
+        rows, bad = ceo_base.events(self.repo)
+        self.assertEqual((bad, len(rows)), (0, 2))
+        for row in rows:
+            self.assertNotIn("host", row)
+            self.assertEqual(set(row), {"time", "event", "slug", "sentence"})
+
+    def test_the_last_stage_is_done_with_the_latest_unlisted_on_top_round(self):
         self.write("intents/two.md", (
             "# Two\n\n## Map\n### First\n- plans/first.md\n  - P1 #p1\n"
             "### Last\n- plans/last.md\n  - P2 #p2\n  - P3 #p3\n"))
@@ -228,17 +240,15 @@ class Stamp(Scene):
         feb5 = self.commit("feb 5")
         self.merged("005-mid-extra", sha=feb5)
         before = self.board()["maps"][0]["stages"]
-        self.assertEqual((before[0]["state"], before[0]["done_at"]), ("done", "2026-02-01T00:00:00+00:00"))
-        self.assertEqual((before[1]["state"], before[1]["done_at"]), ("running", None))
+        self.assertEqual(before[0]["state"], "done")
+        self.assertEqual(before[1]["state"], "running")
         self.env.update(GIT_AUTHOR_DATE="2026-02-10T00:00:00+00:00", GIT_COMMITTER_DATE="2026-02-10T00:00:00+00:00")
         feb10 = self.commit("feb 10")
         self.merged("004-round-2", sha=feb10)
         after = self.board()["maps"][0]
         self.assertEqual((after["open"], after.get("closed")), (True, None))
-        self.assertEqual((after["stages"][0]["state"], after["stages"][0]["done_at"]),
-                         ("done", "2026-02-01T00:00:00+00:00"))
-        self.assertEqual((after["stages"][1]["state"], after["stages"][1]["done_at"]),
-                         ("done", "2026-02-10T00:00:00+00:00"))
+        self.assertEqual(after["stages"][0]["state"], "done")
+        self.assertEqual(after["stages"][1]["state"], "done")
 
     def test_replaces_continuations_under_new_numbers_follow_stamp_assigned_families_across_plans(self):
         original = (

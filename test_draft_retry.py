@@ -220,7 +220,9 @@ print(json.dumps({{"decision": "file", "reason": "Filed at planned path.", "orde
         (self.repo / "drafts" / "orders" / "001-same.md").write_text(order_text("test -f built", title="Draft same"))
 
         self.ticks_until(lambda: (self.repo / "orders" / "001-same.md").is_file()
-                         and (self.repo / ".ceo" / "drafts" / "001-same.filed.md").is_file(),
+                         and (self.repo / ".ceo" / "drafts" / "001-same.filed.md").is_file()
+                         # an answer landing mid-pass leaves the line's record to the next pass
+                         and not (self.repo / ".ceo" / "unfiled" / "001-same.json").exists(),
                          "combined line and draft re-armed, filed and set aside")
         stops = [s for s in (json.loads(line) for line in seen.read_text().splitlines()) if s.get("state") == "unfiled"]
         self.assertEqual([s["slug"] for s in stops], ["001-same"] * 3)
@@ -541,6 +543,16 @@ Path("drafts/orders/pipeline.md").write_text(
         peer.write_bytes(b"mutated-through-peer\n")
         self.assertEqual(dest.read_bytes(), b"original-hardlinked\n")
         self.assertFalse(linked.exists())
+
+        # An archive that takes no draft, its disk failing, leaves the draft its name and no staging folder behind.
+        for code in (errno.EIO, errno.ENOSPC):
+            stuck = self.repo / "drafts" / "orders" / "stuck.md"
+            stuck.write_bytes(b"kept\n")
+            with mock.patch.object(ceo_movers.os, "link", side_effect=OSError(code, "disk")), self.assertRaises(OSError):
+                ceo_movers._move_aside(stuck, archive, "stuck", "dropped")
+            self.assertEqual(stuck.read_bytes(), b"kept\n")
+            self.assertEqual(list(archive.glob("*stuck*")) + list(archive.glob(".stuck*")), [])
+        stuck.unlink()
 
         # A draft finished after an earlier decision is not discarded by aside() even with a coarse/stale mtime.
         stale_key = "a" * 64

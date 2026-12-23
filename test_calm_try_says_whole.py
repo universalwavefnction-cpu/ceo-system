@@ -1,6 +1,6 @@
 """A local try (no web address: a command or a path to open) is cut short on screen with the rest of its line, in the
 lanes and in a project's opened detail alike; its words still say the whole command in their title, so the owner
-can read it on hover. Drawn by Node with test_calm_column's helpers, its try words written by book_try.try_what."""
+can read it on hover. Drawn by Node with test_calm_column's helpers, its try rows written by `ceo.py need try`."""
 import json
 import os
 import shlex
@@ -11,9 +11,9 @@ from pathlib import Path
 
 import test_calm_column as column
 from book import Refused, need_row, now
-from book_try import try_what
 from ceo_trial import keep_verdict, parse_verdict
 from test_calm_column import book, every, feed, intent, need, one, status, words
+from test_ceo import USED, hand
 from test_trial import SHOP, TrialCase, order
 
 
@@ -26,8 +26,7 @@ class TrySaysWhole(unittest.TestCase):
         path = "~/Documents/Weekly Reviews/Nine Hours — December.numbers"
         for how in (script, f"Open {path} in Numbers", "Open: " + path):
             with self.subTest(how=how):
-                what = try_what({"title": "A long week of nine hours, each one planned"}, "intents/nine-hours.md",
-                                {"how_to_open": how, "saw": "The weekly sheet opened on its first tab with every hour placed."})
+                what = f"A long week of nine hours, each one planned — ready for you to try: {how} — every hour placed."
                 board = feed(status("personal-soft", book(needs=[need("try", what, 60)], intents=[intent("The week", 1, 2, 60)])))
                 root = self.draw(board, open_=("personal-soft",))[1]
                 for place in ("lanes", "dasks"):
@@ -54,7 +53,9 @@ class TrySaysWhole(unittest.TestCase):
             verdict = parse_verdict(json.dumps({"runs": True, "how_to_open": how, "saw": "The weeks opened."}))
             keep_verdict(case.repo, dict(verdict, intent="intents/shop.md", main=case.git("rev-parse", "main"), at=now(),
                                          valid=True, exit=0, error="", fix_order=""))
-            self.assertEqual(case.ceo("tick").returncode, 0)
+            handed = case.ceo(*hand(case, "Shop — ready for you to try", "--intent", "intents/shop.md"))
+            self.assertEqual((handed.returncode, case.ceo("tick").returncode), (0, 0), handed.stderr)
+            self.assertIsNotNone(case.show("intents/shop.closed"))
             row = [json.loads(r) for r in case.show("book.jsonl").splitlines() if '"need"' in r][-1]
             case.file({"intents/next.md": "# Next\n\n## Map\n### Next\n- plans/next.md — next\n  - Plan it #next\n",
                        "plans/next.md": "# Next\n- orders/002-next.md\n",
@@ -64,7 +65,7 @@ class TrySaysWhole(unittest.TestCase):
             board = json.loads(reported.stdout)
         finally:
             self.assertTrue(case.doCleanups())
-        self.assertEqual(list(row), ["need", "id", "what", "intent", "at", "main"], "the book row gained a field")
+        self.assertEqual(list(row), ["need", "id", "what", "intent", "used", "build", "at", "main"], "the book row gained a field")
         self.assertNotIn(how, row["what"], "the case is not one the words lose")
         self.assertEqual([n.get("opens") for n in board["book"]["needs"]], [how])
         root = self.draw(feed(board), open_=("p",))[1]
@@ -83,7 +84,8 @@ class TrySaysWhole(unittest.TestCase):
         for kind in ("taste", "blocker"):
             with self.assertRaises(Refused):
                 need_row(kind, 1, "Look", now(), "0" * 40, shows="https://x.test/")
-        self.assertEqual(list(need_row("try", 1, "Try", now(), "0" * 40, "intents/a.md")), ["need", "id", "what", "intent", "at", "main"])
+        self.assertEqual(list(need_row("try", 1, "Try", now(), "0" * 40, "intents/a.md", "", USED, "0" * 40)),
+                         ["need", "id", "what", "intent", "used", "build", "at", "main"])
 
     def test_an_old_try_row_naming_no_intent_still_copies_its_whole_command_from_the_verdict_in_both_places(self):
         """A try row written before rows named their intent: the page finds it by the commit that closed it, and its
@@ -100,7 +102,7 @@ class TrySaysWhole(unittest.TestCase):
             (case.repo / ".ceo/trials").mkdir(parents=True, exist_ok=True)
             verdict = parse_verdict(json.dumps({"runs": True, "how_to_open": how, "saw": "The week opened."}))
             keep_verdict(case.repo, dict(verdict, intent="intents/shop.md", main=base, at=at, valid=True, exit=0, error="", fix_order=""))
-            what = try_what({"title": "Shop"}, "intents/shop.md", verdict)
+            what = f"Shop — ready for you to try: {' '.join(how.split())} — The week opened."  # as the tick wrote it then
             case.file({"intents/shop.closed": f"Built and closed by the tick at {at} on {base}.\n",
                        "book.jsonl": json.dumps(dict(need="try", id=1, what=what, at=at, main=base)) + "\n"}, "Close it, the row naming no intent")
             case.file({"intents/next.md": "# Next\n\n## Map\n### Next\n- plans/next.md — next\n  - Plan it #next\n",

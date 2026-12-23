@@ -49,7 +49,7 @@ pub fn remove(python: &Path, tool: &Path, project: &str, intent: &str, word: &st
 }
 
 /// The kernel's checkout, found when the app runs and never built into it (the bundle must hold no build path):
-/// `$CEO_KERNEL` when set and not empty, else the absolute path `tools/app.sh` wrote to `kernel-checkout` in the CEO home.
+/// `$CEO_KERNEL` when set and not empty, else the absolute path `install.sh` wrote to `kernel-checkout` in the CEO home.
 pub fn kernel(set: Option<OsString>, ceo_home: &Path) -> Result<PathBuf, String> {
     if let Some(set) = set.filter(|one| !one.is_empty()) {
         return Ok(PathBuf::from(set));
@@ -60,5 +60,5 @@ pub fn kernel(set: Option<OsString>, ceo_home: &Path) -> Result<PathBuf, String>
     if path.is_absolute() && path.join("tools/reach.py").is_file() {
         return Ok(path);
     }
-    Err(format!("{} names no kernel checkout: run tools/app.sh from the kernel's checkout, or set CEO_KERNEL", file.display()))
+    Err(format!("{} names no kernel checkout: run install.sh from the kernel's checkout, or set CEO_KERNEL", file.display()))
 }

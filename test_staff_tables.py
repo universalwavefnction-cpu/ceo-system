@@ -18,9 +18,9 @@ const row = proj => click(".pr", {proj});
 const pick = ceo => { click(".to"); click(".ch", {ceo}); };
 const held = () => [...markup.matchAll(/<div class="rr">.*?<\/div>((?:<div class="me">[^<]*<\/div>)*)/g)].flatMap(m => [...m[1].matchAll(/<div class="me">([^<]*)<\/div>/g)].map(x => x[1]));
 const terr = () => markup.includes('class="terr"');
-const fold = () => { files = [file("alpha", 2), file("beta", 1)]; };
+const fold = () => { files = [file("beta", 1), file("alpha", 2)]; };
 const ERR = "reach: refused: a member's line holds 1 to 300 characters, not all blank, and no control character";
-const open = () => click(".ci", {member: "researcher"});
+const open = () => mate("kernel", "researcher");
 """
 L = ("Review the release draft for changes to the ship date. List which decisions still need the team's attention, check "
      "the source for every date and claim, and identify any dependency on a vendor. Group the results by project and "
@@ -37,7 +37,7 @@ class Page:
 
 
 class Recipient(unittest.TestCase, Page):
-    """Table A: the open member, else the CEO picked, else the CEO kept, else home(); the crew and the chat follow."""
+    """Table A: the open member, else the CEO picked, else the CEO kept, else home(); its staff and the chat follow."""
 
     def test_row_a1(self):
         self.assertEqual(self.see(AB, "return [who(), crew(), chat()];"), ["alpha", ["watch"], False])
@@ -46,11 +46,11 @@ class Recipient(unittest.TestCase, Page):
         self.assertEqual(self.see(FILE(("alpha", 1), ("kernel", 1)), "return [who(), crew()];"), ["kernel", ["researcher"]])
 
     def test_row_a3(self):
-        self.assertEqual(self.see(AB, """click(".ci", {member: "watch"}); await refresh(); await turn(); return [who(), chat()];"""),
+        self.assertEqual(self.see(AB, """mate("alpha", "watch"); await refresh(); await turn(); return [who(), chat()];"""),
                          ["member watch", True])
 
     def test_row_a4(self):
-        got = self.see(AB, """click(".ci", {member: "watch"}); type("Check the captions"); fold(); await refresh(); await turn();
+        got = self.see(AB, """mate("alpha", "watch"); type("Check the captions"); fold(); await refresh(); await turn();
 const kept = [who(), chat(), input.value]; enter(); await turn(); return [kept, sent("staff_run"), sent("tell")];""")
         self.assertEqual(got, [["member watch", True, "Check the captions"],
                                [{"ceo": "alpha", "name": "watch", "line": "Check the captions"}], []])
@@ -64,7 +64,7 @@ return [w, sent("tell").map(a => a.ceo)];""")
         self.assertEqual(self.see(AB, "fold(); await refresh(); await turn(); return [who(), crew()];"), ["beta", ["researcher"]])
 
     def test_row_a7(self):
-        got = self.see(AB, """click(".ci", {member: "watch"}); type("half a line"); files = [file("beta", 1)]; await refresh(); await turn();
+        got = self.see(AB, """mate("alpha", "watch"); type("half a line"); files = [file("beta", 1)]; await refresh(); await turn();
 return [who(), crew(), chat(), input.value];""")
         self.assertEqual(got, ["beta", ["researcher"], False, "half a line"])
 
@@ -79,11 +79,11 @@ return [who(), crew()];""")
         self.assertEqual(got, ["beta", ["researcher"]])
 
     def test_row_a10(self):
-        got = self.see(AB, """click(".ci", {member: "watch"}); row("beta"); await turn(); return [who(), crew(), chat()];""")
+        got = self.see(AB, """mate("alpha", "watch"); row("beta"); await turn(); return [who(), crew(), chat()];""")
         self.assertEqual(got, ["beta", ["researcher"], False])
 
     def test_row_a11(self):
-        self.assertEqual(self.see(AB, """click(".ci", {member: "watch"}); row("alpha"); await turn(); return [who(), chat()];"""),
+        self.assertEqual(self.see(AB, """mate("alpha", "watch"); row("alpha"); await turn(); return [who(), chat()];"""),
                          ["member watch", True])
 
     def test_row_a12(self):
@@ -95,15 +95,15 @@ return [who(), crew()];""")
         self.assertEqual(got, [["beta", ["researcher"]], "alpha", ["watch"]])
 
     def test_row_a14(self):
-        got = self.see(AB, """click(".ci", {member: "watch"}); fold(); await refresh(); await turn(); click(".mb", {member: "watch"});
+        got = self.see(AB, """mate("alpha", "watch"); fold(); await refresh(); await turn(); mate("alpha", "watch");
 const closed = who(); await refresh(); await turn(); const kept = [who(), crew()]; row("beta"); await turn(); const opened = [who(), crew()];
 row("beta"); await turn(); const shut = [who(), crew()]; type("Is the release ready?"); enter(); await turn();
 return [closed, kept, opened, shut, sent("tell").map(a => a.ceo)];""")
         self.assertEqual(got, ["alpha", ["alpha", ["watch"]], ["beta", ["researcher"]], ["beta", ["researcher"]], ["beta"]])
 
     def test_row_a15(self):
-        got = self.see(AB, """click(".ci", {member: "watch"}); pick("beta"); await turn(); return [who(), crew(), chat(), sent("staff").at(-1).ceo];""")
-        self.assertEqual(got, ["beta", ["researcher"], False, "beta"])
+        got = self.see(AB, """mate("alpha", "watch"); pick("beta"); await turn(); return [who(), crew(), chat(), sent("staff")];""")
+        self.assertEqual(got, ["beta", ["researcher"], False, []])
 
     def test_row_a16(self):
         got = self.see(AB, """click(".to"); click(".ch", {ceo: "alpha", member: "watch"}); await turn(); type("Check it"); enter(); await turn();
@@ -111,7 +111,7 @@ return [who(), chat(), sent("staff_run")];""")
         self.assertEqual(got, ["member watch", True, [{"ceo": "alpha", "name": "watch", "line": "Check it"}]])
 
     def test_row_a17(self):
-        got = self.see(AB, """click(".ci", {member: "watch"}); click(".mb", {member: "watch"}); await turn(); return [who(), chat(), crew()];""")
+        got = self.see(AB, """mate("alpha", "watch"); mate("alpha", "watch"); await turn(); return [who(), chat(), crew()];""")
         self.assertEqual(got, ["alpha", False, ["watch"]])
 
 
@@ -119,7 +119,7 @@ class Refusal(unittest.TestCase, Page):
     """Table B: board kernel, member researcher; L a 330-character line its stand-in refuses, F a follow-up."""
 
     def test_row_b1(self):
-        got = self.see(K, SENT + """ return [sent("staff_run"), input.value, markup.includes("<span>received</span>")];""")
+        got = self.see(K, SENT + """ return [sent("staff_run"), input.value, markup.includes("<span>sent</span>")];""")
         self.assertEqual(got, [[{"ceo": "kernel", "name": "researcher", "line": L}], "", True])
 
     def test_row_b2(self):
@@ -131,7 +131,7 @@ class Refusal(unittest.TestCase, Page):
         self.assertEqual(got, [L, True, []])
 
     def test_row_b4(self):
-        got = self.see(K, B4 + """ return [input.value, terr(), held(), sent("staff_run").length, markup.includes(ERR.replace("'", "&#39;"))];""")
+        got = self.see(K, B4 + """ return [input.value, terr(), held(), sent("staff_run").length, markup.includes('<div class="terr">a member&#39;s line holds 1 to 300')];""")
         self.assertEqual(got, [F, True, [L], 1, True])
 
     def test_row_b5(self):
@@ -150,12 +150,12 @@ return [sent("staff_run").map(a => a.line), input.value, held()];""")
         self.assertEqual(got, [[L, F], L, []])
 
     def test_row_b9(self):
-        got = self.see(K, SENT + """ click(".mb", {member: "researcher"}); runs[0].no(ERR); await turn(); const shut = input.value;
+        got = self.see(K, SENT + """ mate("kernel", "researcher"); runs[0].no(ERR); await turn(); const shut = input.value;
 open(); await turn(); return [shut, input.value, held()];""")
         self.assertEqual(got, ["", L, []])
 
     def test_row_b10(self):
-        got = self.see(K, SENT + f""" click(".mb", {{member: "researcher"}}); runs[0].no(ERR); await turn(); type({json.dumps(F)});
+        got = self.see(K, SENT + f""" mate("kernel", "researcher"); runs[0].no(ERR); await turn(); type({json.dumps(F)});
 open(); await turn(); return [input.value, held()];""")
         self.assertEqual(got, [F, [L]])
 

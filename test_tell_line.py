@@ -1,7 +1,7 @@
 """The app's line to a CEO (order 855): app/ui/tell.js in Node, tools/reach.py's `tell` and `thread` against a scratch
 fleet, a stand-in ssh and a stand-in python standing in for ceo.py, and app/src-tauri/src/tell.rs built by rustc alone
-against a stand-in python. The page itself, and the real `ceo.py tell` behind it, are proven by the order's own check in
-Chromium; `ceo.py tell --detach` and `--show` are tested in test_tell.py."""
+against a stand-in python. The conversation it opens is tested in test_talk_page.py, the real `ceo.py tell` behind it in
+Chromium by the order's own check; `ceo.py tell --detach` and `--show` are tested in test_tell.py."""
 import json
 import os
 import shlex
@@ -63,59 +63,25 @@ return [t.home(m, new Set()), t.home(m, new Set(["orchard"])), t.home(m, new Set
 return [list([], null, ["watch", "night-shift"]), list(["north"], {ceo: "kernel", to: "watch"}, []),
   t.choices({ceos: [ceo("solo")], unreadable: []}, new Set(), {ceo: "solo", to: null})];""")
         self.assertEqual(got[0], [["kernel's CEO", "kernel", None, True], "Its staff", ["Watch", "kernel", "watch", False],
-                                  ["Night-shift", "kernel", "night-shift", False], "Other CEOs",
+                                  ["Night shift", "kernel", "night-shift", False], "Other CEOs",
                                   ["north's CEO", "north", None, False], ["orchard's CEO", "orchard", None, False]])
         self.assertEqual(got[1], [["north's CEO", "north", None, False], "Other CEOs", ["kernel's CEO", "kernel", None, False],
                                   ["orchard's CEO", "orchard", None, False]])
         self.assertEqual(got[2], [{"ceo": "solo", "to": None, "text": "solo's CEO", "on": True}])
 
     def test_the_line_draws_the_chip_the_field_and_one_send_button_and_the_chooser_only_while_open(self):
-        shut, open_ = self.node("""return [false, true].map(menu => t.line(m, new Set(), {pick: {ceo: "kernel", to: "watch"}, menu, thread: null},
-  {names: ["watch"], crew: "", members: ""}));""")
+        shut, open_ = self.node("""return [false, true].map(menu => t.line(m, new Set(), {pick: {ceo: "kernel", to: "watch"}, menu},
+  {names: ["watch"], chat: ""}));""")
         self.assertIn('<button type="button" class="to" aria-expanded="false">to the watch <i>▾</i></button>', shut)
         self.assertIn('placeholder="One line"', shut)
         self.assertEqual(shut.count("<button"), 2)
         self.assertIn('<button type="button" class="kbd" aria-label="Send">⏎</button>', shut)
         self.assertNotIn("chooser", shut)
-        self.assertNotIn('class="talk"', shut)
+        self.assertTrue(shut.endswith("</button></div></div></div>"), "nothing stands under the line")
         self.assertIn('<div class="chooser" role="menu">', open_)
         self.assertIn('role="menuitemradio" aria-checked="true" data-ceo="kernel" data-member="watch"><span class="cic"></span><span class="cl">Watch</span><i>✓</i>',
                       open_)
         self.assertIn('<div class="cg">Its staff</div>', open_)
-
-    def test_a_thread_awake_and_asleep_and_received_until_an_answer_follows_his_newest_line(self):
-        got = self.node("""const file = (awake, ...lines) => t.thread(JSON.stringify({id: 1, to: null, awake, lines: lines.map(([who, text]) =>
-  ({who, text, at: "2026-12-19T10:00:00+00:00"}))}));
-const th = (more) => t.talk({id: "1", file: null, mine: [], busy: false, failed: null, ...more});
-return [th({file: file(true, ["owner", "a"], ["ceo", "b"]), mine: ["a"]}), th({file: file(false, ["owner", "a"]), mine: ["a"]}),
-  th({file: file(false, ["owner", "a"], ["ceo", "b"], ["owner", "c"])}), th({file: file(false, ["owner", "a"]), mine: ["a"], busy: true}),
-  th({id: null, mine: ["a"], busy: true}), th({file: file(false, ["owner", "a"], ["ceo", "b"]), mine: ["a", "c"], busy: true}),
-  th({id: null, failed: {text: "hello", why: "exited 2: orchard is not in fleet.json"}}),
-  th({file: file(false, ["owner", "a"], ["watch", "Checked:\\nall fine"])})];""")
-        awake, asleep, again, busy, sending, follow, failed, member = got
-        self.assertIn('<span class="who"><i></i>CEO · awake in its chat</span>', awake)
-        self.assertIn('<span class="who" data-asleep><i></i>CEO · asleep, the watch has the eye</span>', asleep)
-        self.assertEqual([one.count('class="rcv"') for one in got], [0, 1, 1, 0, 0, 0, 0, 0])
-        self.assertEqual(awake.count('class="me"'), 1)
-        self.assertIn('<div class="it"><b>CEO</b><span>b</span></div>', awake)
-        self.assertNotIn("who", sending)
-        self.assertEqual((sending.count('class="me"'), follow.count('class="me"')), (1, 2))
-        self.assertLess(follow.index("<span>b</span>"), follow.rindex('<div class="me">c</div>'))
-        self.assertIn('<div class="me">hello</div><div class="terr">exited 2: orchard is not in fleet.json</div>', failed)
-        self.assertIn('<div class="it"><b>watch</b><span>Checked:\nall fine</span></div>', member)
-
-    def test_names_and_texts_are_escaped_and_a_malformed_thread_is_drawn_as_nothing(self):
-        got = self.node("""const bad = ['nope', '[]', 'null', '{"awake": 1, "lines": []}', '{"awake": true, "lines": [{"who": "owner"}]}',
-  '{"awake": true, "lines": [{"who": "", "text": "x"}]}', '{"awake": true, "lines": [null]}', '{"awake": true}'].map(t.thread);
-const evil = '<b>&"x</b>', file = t.thread(JSON.stringify({awake: false, lines: [{who: "owner", text: evil}, {who: evil, text: evil}]}));
-return [bad, t.talk({id: "1", file: null, mine: [], busy: false, failed: null}),
-  t.talk({id: "1", file, mine: [], busy: false, failed: {text: evil, why: evil}}),
-  t.line({ceos: [{name: evil, staff: []}], unreadable: []}, new Set(), {pick: null, menu: true, thread: null})];""")
-        self.assertEqual(got[0], [None] * 8)
-        self.assertEqual(got[1], '<div class="talk"><div class="thread"></div></div>')
-        for html in got[2:]:
-            self.assertNotIn('<b>&"x', html)
-            self.assertIn("&lt;b&gt;&amp;&quot;x&lt;/b&gt;", html)
 
     def test_with_no_kernel_file_the_line_goes_to_the_columns_first_row_never_a_folded_ceo(self):
         got = self.node(f"""const {{model}} = await import({json.dumps((ROOT / "app/ui/model.js").as_uri())});
@@ -162,7 +128,7 @@ const m = model({{files: [{{name: "shop.json", text: readFileSync(0, "utf8")}}]}
 console.log(JSON.stringify(choices(m, new Set(), target(m, new Set(), null), staff).map(one => typeof one === "string" ? one : one.text)));"""],
                               input=status.stdout, capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(json.loads(done.stdout), ["shop's CEO", "Its staff", "Watch", "Loud", "Mute", "Night-shift"])
+        self.assertEqual(json.loads(done.stdout), ["shop's CEO", "Its staff", "Watch", "Loud", "Mute", "Night shift"])
 
 
 @unittest.skipUnless(NODE, "node is not installed, and the app's page runs in it")
@@ -170,7 +136,7 @@ class Queue(unittest.TestCase):
     """app/ui/view.js in Node, its page stood in for: what Enter sends while a line before it is on its way."""
     PAGE = """const handlers = {}, sent = [], input = {value: "", matches: q => q === ".give input"}, waits = [];
 globalThis.document = {addEventListener(name, fn) { (handlers[name] ??= []).push(fn); }, getElementById() { return {}; },
-  querySelector(q) { return q === ".give input" ? input : q === "#main .col" ? {insertAdjacentHTML() {}, classList: {toggle() {}}} : null; }};
+  querySelector(q) { return q === "#main .give input" ? input : q === "#main .col" ? {insertAdjacentHTML() {}, classList: {toggle() {}}} : null; }};
 const board = {files: [{name: "kernel.json", text: JSON.stringify({ceo: "kernel", status: {}, wave: {}})}]};
 globalThis.window = {addEventListener() {}, __TAURI__: {core: {invoke(name, args) {
   if (name === "feed") return Promise.resolve(JSON.stringify(board));
@@ -200,101 +166,6 @@ const before = sent.length; waits[0].ok("ceo: kept\\n12\\n"); await turn(); awai
 submit("fourth"); await turn(); waits[1].ok("13\\n"); await turn(); waits[2].ok("14\\n"); await turn(); await turn();
 if (before !== 1) throw new Error(`sent ${before} lines before the first was received`);""")
         self.assertEqual(got, {"sent": [[None, "first"], ["12", "second"], ["12", "third"], ["12", "fourth"]], "field": ""})
-
-    def test_a_failed_line_brings_it_and_every_line_behind_it_back_to_the_field_and_sends_none_of_them(self):
-        got = self.page("""submit("first"); await turn(); submit("second"); await turn();
-waits[0].no("exited 2: orchard is not in fleet.json"); await turn(); await turn();""")
-        self.assertEqual(got, {"sent": [[None, "first"]], "field": "first second"})
-
-
-@unittest.skipUnless(NODE, "node is not installed, and the app's page runs in it")
-class Kept(unittest.TestCase):
-    """app/ui/view.js in Node: an open conversation outlives a read of the board, and what he sent outlives his switching away."""
-    PAGE = """const handlers = {}, sent = [], waits = [], main = {}, input = {value: "", matches: q => q === ".give input"};
-let markup = "", refresh;
-globalThis.document = {addEventListener(name, fn) { (handlers[name] ??= []).push(fn); }, getElementById() { return main; },
-  querySelector(q) { return q === ".give input" ? input : q === "#main .col" ? {insertAdjacentHTML(_, html) { markup = html; }, classList: {toggle() {}}} : null; }};
-const at = new Date().toISOString(), file = (ceo, merged, planned) => ({name: ceo + ".json", text: JSON.stringify({ceo, time: at, last_tick: at,
-  status: {rows: [], agents: []}, wave: {}, book: merged === null ? null : {percent: 50, needs: [], says: null, intents: [{intent: "intents/a.md",
-  title: "A", state: merged === planned ? "built" : "building", built: 1, total: 2, merged, planned}]}})});
-let board = {files: %s};
-const answers = {};  // each CEO's thread as read back: none answered unless a test says so
-globalThis.window = {addEventListener() {}, __TAURI__: {core: {invoke(name, args) {
-  if (name === "feed") return Promise.resolve(JSON.stringify(board));
-  if (name === "staff") return Promise.resolve("[]");
-  if (name === "tell_thread") return Promise.resolve(JSON.stringify({id: 5, to: null, awake: false, lines: answers[args.ceo] ?? []}));
-  sent.push(args);
-  return new Promise((ok, no) => waits.push({ok, no}));
-}}}};
-globalThis.setInterval = fn => { refresh = fn; };
-globalThis.setTimeout = () => 0;
-await import(%s);
-const turn = () => new Promise(setImmediate);
-const submit = value => { input.value = value; for (const fn of handlers.input) fn({target: input});
-  for (const fn of handlers.keydown) fn({key: "Enter", target: input}); };
-const row = proj => { const button = {matches: q => q === ".pr", dataset: {proj}};
-  for (const fn of handlers.click) fn({target: {closest: q => (q === "button" ? button : null)}}); };
-const chip = () => markup.match(/class="to"[^>]*>([^<]*)/)[1].trim().replace(/&#39;/g, "'");
-await turn();
-"""
-
-    def page(self, files, script):
-        done = subprocess.run([NODE, "--input-type=module", "-e", self.PAGE % (files, json.dumps((ROOT / "app/ui/view.js").as_uri())) + script +
-                               "\nprocess.stdout.write(JSON.stringify(out));"], capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
-
-    def test_a_board_read_that_reorders_the_column_keeps_the_open_thread_until_he_opens_another_row(self):
-        got = self.page('[file("alpha", 1, 3), file("beta", 2, 3)]', """const out = [chip()];
-submit("Is alpha ready?"); await turn(); waits[0].ok("9\\n"); await turn();
-board = {files: [file("alpha", 3, 3), file("beta", 2, 3), file("gamma", 0, 4)]}; await refresh();
-out.push(chip(), main.innerHTML.match(/class="pr" data-proj="([^"]+)"/)[1]);
-submit("And its captions?"); await turn(); waits[1].ok("9\\n"); await turn();
-row("gamma"); out.push(chip()); submit("Hello gamma"); await turn();
-row("gamma"); out.push(chip(), sent.map(a => [a.ceo, a.thread, a.line]));""")
-        self.assertEqual(got, ["to alpha's CEO", "to alpha's CEO", "beta", "to gamma's CEO", "to beta's CEO",
-                               [["alpha", None, "Is alpha ready?"], ["alpha", "9", "And its captions?"], ["gamma", None, "Hello gamma"]]])
-
-    def test_lines_left_on_their_way_when_he_opens_another_row_are_sent_or_given_back_when_he_returns(self):
-        got = self.page('[file("kernel", null), file("north", 1, 3)]', """const out = [];
-submit("first"); await turn(); submit("second"); submit("third"); row("north"); out.push(chip());
-waits[0].ok("4\\n"); await turn(); submit("to north"); await turn(); waits[1].no("exited 1: ssh: Connection timed out"); await turn();
-waits[2].ok("7\\n"); await turn(); out.push(input.value); row("north"); await turn();
-out.push(chip(), input.value, markup.includes("second third"), markup.includes("exited 1: ssh: Connection timed out"),
-  sent.map(a => [a.ceo, a.thread, a.line]));""")
-        self.assertEqual(got, ["to north's CEO", "", "to kernel's CEO", "second third", True, True,
-                               [["kernel", None, "first"], ["kernel", "4", "second"], ["north", None, "to north"]]])
-
-    def test_a_complete_conversation_he_leaves_by_another_row_is_closed_and_an_unanswered_one_is_kept(self):
-        got = self.page('[file("kernel", null), file("north", 1, 3)]', """const out = [];
-answers.kernel = [{who: "owner", text: "Are the captions ready?"}, {who: "ceo", text: "They are ready."}];
-submit("Are the captions ready?"); await turn(); waits[0].ok("4\\n"); await turn(); await turn();
-out.push(markup.includes("They are ready."));
-row("north"); submit("Is the search ready?"); await turn(); waits[1].ok("8\\n"); await turn(); await turn();
-row("north"); out.push(chip(), markup.includes("They are ready.")); submit("When is the next release?"); await turn();
-waits[2].ok("11\\n"); await turn(); row("north"); submit("And the new list?"); await turn();
-out.push(sent.map(a => [a.ceo, a.thread, a.line]));""")
-        self.assertEqual(got, [True, "to kernel's CEO", False, [["kernel", None, "Are the captions ready?"], ["north", None, "Is the search ready?"],
-                                                                ["kernel", None, "When is the next release?"], ["north", "8", "And the new list?"]]])
-
-
-    def test_a_conversation_with_an_earlier_line_unanswered_is_kept_though_its_newest_line_is_answered(self):
-        got = self.page('[file("kernel", null), file("north", 1, 3)]', """const out = [], timers = [];
-globalThis.setTimeout = fn => timers.push(fn);
-const lines = (...said) => said.map(([who, text]) => ({who, text}));
-answers.kernel = lines(["owner", "first"], ["ceo", "Noted."], ["owner", "second"], ["owner", "third"], ["ceo", "At noon."]);
-submit("first"); await turn(); waits[0].ok("4\\n"); await turn(); submit("second"); await turn(); waits[1].ok("5\\n"); await turn();
-submit("third"); await turn(); waits[2].ok("6\\n"); await turn(); await turn();
-out.push(markup.includes("At noon."));
-row("north"); out.push(chip(), markup.includes("At noon."));
-for (const fn of timers.splice(0)) fn();  // the left thread's next read comes due while another is shown
-answers.kernel = lines(["owner", "first"], ["ceo", "Noted."], ["owner", "second"], ["ceo", "It has finished."], ["owner", "third"], ["ceo", "At noon."]);
-row("north"); await turn(); await turn();
-out.push(chip(), markup.includes("It has finished."), markup.includes("At noon."));
-submit("Thanks."); await turn();
-out.push(sent.map(a => [a.ceo, a.thread, a.line]));""")
-        self.assertEqual(got, [True, "to north's CEO", False, "to kernel's CEO", True, True,
-                               [["kernel", None, "first"], ["kernel", "4", "second"], ["kernel", "4", "third"], ["kernel", "4", "Thanks."]]])
 
 class Reach(unittest.TestCase):
     def setUp(self):
@@ -378,11 +249,9 @@ class Tell(unittest.TestCase):
         main = cls.work / "try.rs"
         main.write_text(f"#[path = {json.dumps(str(ROOT / 'app/src-tauri/src/tell.rs'))}] mod tell;\nuse std::path::Path;\n"
                         "fn main() { let a: Vec<String> = std::env::args().skip(1).collect();\n"
-                        "  if a[0] == \"kernel\" { match tell::kernel(Path::new(&a[1])) { Ok(p) => println!(\"ok {}\", p.display()), "
-                        "Err(w) => println!(\"err {w}\") } return; }\n"
-                        "  let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();\n"
-                        "  match tell::reach(Path::new(&a[0]), Path::new(&a[1]), &rest) { Ok(s) => print!(\"ok {s}\"), "
-                        "Err(w) => println!(\"err {w}\") } }\n")
+                        "  let rest: Vec<&str> = a[3..].iter().map(String::as_str).collect();\n"
+                        "  match tell::run(Path::new(&a[0]), Path::new(&a[1]), Path::new(&a[2]), &rest) { Ok(s) => print!(\"ok {s}\"), "
+                        "Err((how, last)) => println!(\"err {how}: {last:?}\") } }\n")
         built = subprocess.run([RUSTC[0], "--edition", "2021", "-o", str(cls.work / "try"), str(main)], env=RUSTC[1],
                                capture_output=True, text=True, timeout=900)
         assert built.returncode == 0, built.stderr[-1500:]
@@ -393,16 +262,13 @@ class Tell(unittest.TestCase):
 
     def setUp(self):
         self.home, self.kernel = Path(tempfile.mkdtemp(dir=self.work)), Path(tempfile.mkdtemp(dir=self.work)) / "kernel copy"
-        (self.kernel / "tools").mkdir(parents=True)
-        (self.kernel / "tools" / "reach.py").write_text("")
-        (self.home / "app-kernel").write_text(f"{self.kernel}\n")
         self.record = self.home / "argv.jsonl"
 
     def run_try(self, *args, **said):
         python = stand_in(self.home / "python", self.record, **said)
         env = {k: v for k, v in os.environ.items() if k != "CEO_HOME"}
-        done = subprocess.run([str(self.work / "try"), str(python), str(self.home), *args], env=env, capture_output=True, text=True,
-                              timeout=60)
+        done = subprocess.run([str(self.work / "try"), str(python), str(self.kernel / "tools" / "reach.py"), str(self.home), *args], env=env,
+                              capture_output=True, text=True, timeout=60)
         return done.stdout, ran(self.record)
 
     def test_a_call_passes_each_argument_alone_with_ceo_home_and_returns_what_it_printed(self):
@@ -413,19 +279,16 @@ class Tell(unittest.TestCase):
 
     def test_a_failed_run_returns_its_last_stderr_line_with_its_exit(self):
         self.assertEqual(self.run_try("thread", "x", "1", out="o\n", err="first\nreach: exited 2: refused.\n\n", code=1)[0],
-                         "err exited 1: reach: exited 2: refused.\n")
-        self.assertEqual(self.run_try("thread", "x", "1", code=3)[0], "err exited 3\n")
+                         'err exited 1: Some("reach: exited 2: refused.")\n')
+        self.assertEqual(self.run_try("thread", "x", "1", code=3)[0], "err exited 3: None\n")
 
-    def test_the_kernel_is_the_absolute_path_in_app_kernel_whose_tools_reach_py_is_a_file(self):
-        sentence = "err the app does not know its kernel: build it with tools/app.sh\n"
-        found = lambda: subprocess.run([str(self.work / "try"), "kernel", str(self.home)], capture_output=True, text=True, timeout=60).stdout
-        self.assertEqual(found(), f"ok {self.kernel}\n")
-        for bad in ("", "kernel copy\n", f"{self.kernel.parent}\n", f"{self.kernel}\n\n/x\n"):
-            (self.home / "app-kernel").write_text(bad)
-            self.assertEqual(found(), sentence, bad)
-        (self.home / "app-kernel").unlink()
-        self.assertEqual(found(), sentence)
-        self.assertEqual(self.run_try("tell", "k", "--", "x"), (sentence, []))
+    def test_the_line_its_thread_and_a_pin_find_the_kernel_as_every_other_command_does(self):
+        sources = ROOT / "app" / "src-tauri" / "src"
+        main = (sources / "main.rs").read_text()
+        for name in ("tell", "tell_thread", "pin", "staff", "staff_run", "staff_made", "staff_assign", "staff_dismiss", "talk", "piece", "press"):
+            body = main.split(f"async fn {name}(", 1)[1].split("#[tauri::command]", 1)[0]
+            self.assertIn("bridge(&", body, f"{name} reaches the kernel by a way of its own")
+        self.assertNotIn("app-kernel", "".join(path.read_text() for path in sources.glob("*.rs")))
 
 
 if __name__ == "__main__":

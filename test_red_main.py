@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import ceo
-import ceo_red
+import ceo_refusal
 from test_ceo import order_text
 from test_door import STUB, DoorCase
 
@@ -78,6 +78,22 @@ class RedMain(DoorCase):
         self.assertTrue(result.get("merged"), result)
         self.assertTrue(result["red_main"].get("spent"), "the parked piece was not taken once")
 
+    def test_a_piece_the_ceo_merges_waits_on_a_red_main_with_its_yes_and_lands_once_main_is_green(self):
+        slug = "074-cleared"
+        self.piece(slug)
+        yes = {"decision": "d1", "head": self.read(slug)["head"], "time": ceo.now()}
+        ceo.note(self.repo, slug, ceo_merge=yes)
+        self.clock(False, "main's own test_clock red")
+        for _ in range(2):
+            self.door()
+        result = self.read(slug)
+        self.assertEqual((result["red_main"]["bug"], result["ceo_merge"]), (1, yes), "main's red spent the CEO's yes")
+        self.assertFalse(any(result.get(key) for key in ("attention", "door_refusal", "door_failures", "merged")), result)
+        self.assertEqual((self.bugs(), self.probes(slug)), (["bugs/1.md"], 1))
+        self.clock(True, "the repair: main is green again")
+        self.door()
+        self.assertTrue(self.read(slug).get("merged"), self.read(slug))
+
     def test_a_closed_bug_takes_the_piece_again(self):
         slug = "074-parked"
         self.piece(slug)
@@ -127,16 +143,16 @@ class RedMain(DoorCase):
         (self.repo / "orders" / "080-bug-3-reproduce.md").write_text(order_text("true"))
         (self.repo / "orders" / "081-other.md").write_text(order_text("true"))
         with patch.dict(os.environ, self.env):
-            self.assertEqual(ceo_red.ahead(self.repo, "081-other"), "main is red, and its repair 080-bug-3-reproduce starts first")
-            self.assertEqual(ceo_red.ahead(self.repo, "080-bug-3-reproduce"), "")
+            self.assertEqual(ceo_refusal.ahead(self.repo, "081-other"), "main is red, and its repair 080-bug-3-reproduce starts first")
+            self.assertEqual(ceo_refusal.ahead(self.repo, "080-bug-3-reproduce"), "")
             ready = self.repo / ".ceo" / "ready"
             ready.mkdir()
             ceo.write_json(ready / "080-bug-3-reproduce.json", {"since": "x", "reason": "its order is written wrong: no test"})
-            self.assertEqual(ceo_red.ahead(self.repo, "081-other"), "", "a repair held by its own refusal held every start")
+            self.assertEqual(ceo_refusal.ahead(self.repo, "081-other"), "", "a repair held by its own refusal held every start")
             ceo.write_json(ready / "080-bug-3-reproduce.json", {"since": "x", "reason": "below the disk floor: 1 GB"})
-            self.assertTrue(ceo_red.ahead(self.repo, "081-other"), "a repair waiting for room let another start first")
+            self.assertTrue(ceo_refusal.ahead(self.repo, "081-other"), "a repair waiting for room let another start first")
             ceo.write_json(runs / "result.json", {"order": "orders/074-parked.md", "red_main": {"command": "c", "bug": 3, "spent": "t"}})
-            self.assertEqual(ceo_red.ahead(self.repo, "081-other"), "", "a spent red main still held starts")
+            self.assertEqual(ceo_refusal.ahead(self.repo, "081-other"), "", "a spent red main still held starts")
 
     def two_modules(self, slug):
         """A piece whose done-when runs test_clock and test_second, both red on main: parked on both."""

@@ -69,11 +69,6 @@ class HeartbeatCase(TickCase):
         self.assertEqual(bad, 0)
         return [row for row in found if row.get("event") == "heartbeat"]
 
-    def book_rows(self):
-        shown = subprocess.run(["git", "show", "main:book.jsonl"], cwd=self.repo, env=self.env,
-                               capture_output=True, text=True)
-        return [json.loads(line) for line in shown.stdout.splitlines() if line.strip()] if shown.returncode == 0 else []
-
     def _stamp_tick(self, status_ts, json_ts, every=60, timeout=1800):
         saved = self.repo / ".ceo" / "tick.json"
         saved.write_text(json.dumps({"every": every, "timeout": timeout}))
@@ -88,31 +83,6 @@ class Contract(HeartbeatCase):
         self.assertEqual(ceo_heartbeat.NET, ceo_base.NET)
         self.assertEqual(ceo_heartbeat.MIN_LIMIT, 3 * ceo_base.NET)
         self.assertEqual(ceo_heartbeat.MIN_LIMIT, 900)
-        self.assertEqual(ceo_heartbeat.GB, ceo_base.GB)
-        self.assertEqual(ceo_heartbeat.HOST, ceo_base.HOST)
-        self.assertEqual(ceo_heartbeat.DISK_FLOOR_DEFAULT, 20)
-        # Disk floor parsing matches ceo_workspace.low_disk across top-level, defaulted, commented, and tabled configs.
-        conf = self.repo / "ceo.toml"
-        cases = [
-            (None, 20),
-            ("", 20),
-            ("disk_floor_gb = 35 # comment\n", 35.0),
-            ("disk_floor_gb = 0\n", 0.0),
-            ("disk_floor_gb = -5\n", -5.0),
-            ('disk_floor_gb = "bad"\n', 0),
-            ("[workers]\ndisk_floor_gb = 999\n", 20),
-            ("disk_floor_gb = 12.5\n[workers]\ndisk_floor_gb = 999\n", 12.5),
-        ]
-        for text, expected in cases:
-            with self.subTest(text=text):
-                if text is None:
-                    conf.unlink(missing_ok=True)
-                else:
-                    conf.write_text(text, encoding="utf-8")
-                self.assertEqual(ceo_heartbeat.disk_floor(self.repo), expected)
-                if text is None or text != 'disk_floor_gb = "bad"\n':
-                    parsed = ceo_base.settings(self.repo).get("disk_floor_gb", 20)
-                    self.assertEqual(ceo_heartbeat.disk_floor(self.repo), parsed)
         # Event row round-trips through ceo_base.events() cleanly.
         t0 = 1_760_000_000.25
         ceo_heartbeat._event(self.repo, "the tick was silent   test", t0)
@@ -120,7 +90,7 @@ class Contract(HeartbeatCase):
         self.assertEqual((bad, len(found)), (0, 1))
         self.assertEqual(found[0], {
             "time": datetime.fromtimestamp(t0, timezone.utc).isoformat(timespec="microseconds"),
-            "event": "heartbeat", "slug": "", "sentence": "the tick was silent test", "host": ceo_base.HOST,
+            "event": "heartbeat", "slug": "", "sentence": "the tick was silent test",
         })
 
     def test_imports_no_kernel_module_calls_no_banned_ops_and_refuses_without_ceo_dir(self):
@@ -151,17 +121,26 @@ class Contract(HeartbeatCase):
         os.utime(self.repo / ".ceo" / "tick.json", (old, old))
         self.assertEqual(ceo_heartbeat.beat(self.repo, at=time.time()), [])
         self.assertEqual(self.heartbeat_events(), [])
-        # Release heartbeat.lock and verify a failing check does not prevent subsequent checks.
+        # Release heartbeat.lock and verify a failing check neither raises nor loses the spell already kept.
         holder = self._holders.pop()
         os.kill(holder.pid, signal.SIGKILL)
         holder.wait(timeout=10)
         self.wait_for(lambda: not _held(lock), "heartbeat.lock released")
-        (self.repo / "ceo.toml").write_text(
-            (self.repo / "ceo.toml").read_text().replace("disk_floor_gb = 0", "disk_floor_gb = 1000000000"))
+        self.assertEqual(len(ceo_heartbeat.beat(self.repo, at=time.time())), 1)
+        kept = (self.repo / ".ceo" / "heartbeat.json").read_text()
         with patch.object(ceo_heartbeat, "_check_tick", side_effect=RuntimeError("boom")):
-            ceo_heartbeat.beat(self.repo, at=1000.0)
-            recorded = ceo_heartbeat.beat(self.repo, at=2000.0)
-        self.assertTrue(any(line.startswith("free disk is ") for line in recorded), recorded)
+            self.assertEqual(ceo_heartbeat.beat(self.repo, at=time.time()), [])
+        self.assertEqual((self.repo / ".ceo" / "heartbeat.json").read_text(), kept)
+
+    def test_leftover_rows_of_retired_watches_are_read_without_a_report_and_dropped(self):
+        t0, state = 1_760_000_000.0, self.repo / ".ceo" / "heartbeat.json"
+        self._stamp_tick(t0, t0)
+        rows = {"locks": {".ceo/locks/001-held.review": {"since": t0 - 90000, "reported": False}}, "origin": 5, "logins": [],
+                "disk": {"since": t0 - 90000, "reported": False, "swept": False}, "tick_restart": t0 - 5000}
+        state.write_text(json.dumps(rows))
+        self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 60), [])
+        self.assertEqual(json.loads(state.read_text()), {"tick_restart": t0 - 5000})
+        self.assertEqual(self.heartbeat_events(), [])
 
 
 class Checks(HeartbeatCase):
@@ -208,114 +187,6 @@ class Checks(HeartbeatCase):
                 self.assertEqual((len(r1), len(r_soon), len(r2), len(r3), len(r_wait), len(r_stop), len(r_done)),
                                  (1, 0, 1, 1, 0, 1, 0))
                 self.assertTrue(all(s.startswith("the tick was silent ") for s in r1 + r2 + r3 + r_stop))
-
-    def test_held_locks_probes_all_families_honors_timeout_and_skips_tick_and_heartbeat(self):
-        t0 = 1_760_000_000.0
-        (self.repo / ".ceo" / "tick.json").write_text(json.dumps({"every": 60, "timeout": 10000}))  # hold = 30000
-        os.utime(self.repo / ".ceo" / "tick.json", (t0, t0))
-        paths = [
-            self.repo / ".ceo" / "shared.lock",
-            self.repo / ".ceo" / "locks" / "005-a.run",
-            self.repo / ".ceo" / "decisions" / "d1" / "launch",
-            self.repo / ".ceo" / "decisions" / "d1" / "lock",
-            self.repo / ".ceo" / "plan-starts" / "005-a",
-        ]
-        ignored = self.repo / ".ceo" / "tick.lock"
-        for p in [*paths, ignored]:
-            self.hold_lock(p)
-        ceo_heartbeat.beat(self.repo, at=t0)
-        os.utime(self.repo / ".ceo" / "tick.json", (t0 + 25000, t0 + 25000))
-        self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 25000), [])  # < 30000
-        os.utime(self.repo / ".ceo" / "tick.json", (t0 + 30000, t0 + 30000))
-        reported = ceo_heartbeat.beat(self.repo, at=t0 + 30000)
-        self.assertEqual(len(reported), len(paths), reported)
-        for p in paths:
-            rel = p.relative_to(self.repo).as_posix()
-            self.assertTrue(any(line.startswith(f"`{rel}` has been held by a live process since ")
-                                and line.endswith(": reported, never stopped") for line in reported), reported)
-        self.assertFalse(any("tick.lock" in line for line in reported), reported)
-        os.utime(self.repo / ".ceo" / "tick.json", (t0 + 31000, t0 + 31000))
-        self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 31000), [])
-
-    def test_disk_check_sweeps_only_when_tick_lock_is_free_and_sweep_is_tight_under_floor(self):
-        t0 = 1_760_000_000.0
-        conf = self.repo / "ceo.toml"
-        conf.write_text(conf.read_text().replace("disk_floor_gb = 0", "disk_floor_gb = 1000000000"))
-        tick_lock = self.repo / ".ceo" / "tick.lock"
-        holder = self.hold_lock(tick_lock)
-        with patch.dict(os.environ, self.env):
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0), [])
-            seen = ceo_heartbeat.beat(self.repo, at=t0 + 960)
-        self.assertEqual(len(seen), 1)
-        self.assertTrue(seen[0].startswith("free disk is "))
-        self.assertNotIn("the sweep ran:", seen[0])
-        # Clear spell, drop tick.lock, and confirm sweep runs when tick is gone.
-        os.kill(holder.pid, signal.SIGKILL)
-        holder.wait(timeout=10)
-        self._holders.pop()
-        self.wait_for(lambda: not _held(tick_lock), "tick.lock freed")
-        conf.write_text(conf.read_text().replace("disk_floor_gb = 1000000000", "disk_floor_gb = 0"))
-        ceo_heartbeat.beat(self.repo, at=t0 + 1000)
-        conf.write_text(conf.read_text().replace("disk_floor_gb = 0", "disk_floor_gb = 1000000000"))
-        with patch.dict(os.environ, self.env):
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 1100), [])
-            seen = ceo_heartbeat.beat(self.repo, at=t0 + 2100)
-        self.assertEqual(len(seen), 1)
-        self.assertIn("the sweep ran: Job: the clean-up at ", seen[0])
-
-    def test_origin_check_reports_once_past_limit_and_clears_when_origin_answers(self):
-        t0 = 1_760_000_000.0
-        remote = self.tmp / "origin.git"
-        self.git("remote", "add", "origin", str(remote))
-        with patch.dict(os.environ, self.env):
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0), [])
-            got = ceo_heartbeat.beat(self.repo, at=t0 + 960)
-            self.assertEqual(len(got), 1)
-            self.assertTrue(got[0].startswith(f"origin {remote} has not answered since "))
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 1020), [])
-            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(remote)], env=self.env, check=True)
-            self.assertEqual(ceo_heartbeat.beat(self.repo, at=t0 + 1080), [])
-            self.assertNotIn("origin", json.loads((self.repo / ".ceo" / "heartbeat.json").read_text()))
-
-    def test_login_blocker_opens_after_30_minutes_retries_on_refusal_and_closes_when_answered(self):
-        t0 = 1_760_000_000.0
-        outage = self.repo / ".ceo" / "outage.json"
-        # Under 30 minutes or stale (last >= 3600 s old): no blocker.
-        outage.write_text(json.dumps({
-            "young": {"since": int(t0 - 1700), "last": int(t0 - 60), "why": "still young"},
-            "stale": {"since": int(t0 - 5000), "last": int(t0 - 3700), "why": "not probed recently"},
-        }))
-        with patch.dict(os.environ, self.env):
-            ceo_heartbeat.beat(self.repo, at=t0)
-        self.assertEqual(self.book_rows(), [])
-        # Dry >= 30 min with long multiline why: clipped to <= 300 chars, one line; refused need is retried.
-        outage.write_text(json.dumps({
-            "claude-auto": {"since": int(t0 - 2000), "last": int(t0 - 60), "why": "Not logged in.\n" + "x" * 400},
-        }))
-        orig_run = ceo_heartbeat.subprocess.run
-        fail_once = [True]
-        def flaky(cmd, *a, **kw):
-            if "need" in cmd and fail_once[0]:
-                fail_once[0] = False
-                return subprocess.CompletedProcess(cmd, 2, "", "ceo: refused: busy.\n")
-            return orig_run(cmd, *a, **kw)
-        with patch.dict(os.environ, self.env), patch.object(ceo_heartbeat.subprocess, "run", side_effect=flaky):
-            ceo_heartbeat.beat(self.repo, at=t0)
-            self.assertEqual(self.book_rows(), [], "refused need should not record")
-            ceo_heartbeat.beat(self.repo, at=t0 + 60)
-            ceo_heartbeat.beat(self.repo, at=t0 + 120)
-        needs = [row for row in self.book_rows() if "need" in row]
-        self.assertEqual(len(needs), 1)
-        self.assertEqual(needs[0]["need"], "blocker")
-        self.assertTrue(needs[0]["what"].startswith(f"Log in to claude-auto on {ceo_base.HOST}: "))
-        self.assertLessEqual(len(needs[0]["what"]), 300)
-        self.assertNotIn("\n", needs[0]["what"])
-        # Program answers: outage clears, blocker is closed via need done.
-        outage.write_text("{}\n")
-        with patch.dict(os.environ, self.env):
-            ceo_heartbeat.beat(self.repo, at=t0 + 180)
-        self.assertTrue(any(row.get("done") == needs[0]["id"] for row in self.book_rows()))
-        self.assertNotIn("logins", json.loads((self.repo / ".ceo" / "heartbeat.json").read_text()))
 
 
 class TightSweep(DoorCase):

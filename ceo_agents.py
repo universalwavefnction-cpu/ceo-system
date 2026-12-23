@@ -1,40 +1,87 @@
 from ceo_train import *  # The agents at work: who runs and what each does, how one starts, the login probe.
-import ceo_again, ceo_judged, ceo_waits  # a review blocked for good made again; a wait past its deadline moved aside
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import ceo_judged, ceo_waits  # who judged each review; a wait past its deadline moved aside
 PROBE, FRESH = b"Reply with the single word ok.\n", 600  # the login probe, and its seconds of trust
 # An agent's phase, named by the first words of the kernel's last mark in its log; before one, setup.
 PHASES = (("worker starts", "model"), ("reviewer starts", "model"), ("done-when", "done-when"), ("replay", "replay"),
           ("recovery", "recovery"), ("door: its done-when", "done-when"), ("door: ./gate.sh", "gate"),
           ("door: push", "push"), ("night: tests", "tests"), ("researcher starts", "model"))
 TAIL = 2 * 2**20  # bytes of a log, from its end, searched for its newest line of text
-LOGIN_LIMIT = re.compile(r"\b(?:session|weekly|usage) limit\b|usage_limit_reached", re.I)
+LOGIN_LIMIT = re.compile(r"\b(?:session|weekly|usage) limit\b|usage_limit_reached|\b(?:hit|reached) your (?:[\w'’]+ ){0,3}limit\b"
+                         r"|\bout of (?:extra usage|usage credits)\b|\bcredit balance is too low\b|\bbilling_error\b", re.I)
+LOGIN_AUTH = re.compile(  # the CLI's sentences for a login it cannot use, and its api_error and api_error_type words
+    r"\b(?:auth(?:entication|orization)?(?:_error|_failed)?|authenticate|unauthorized|refresh(?:ed|ing)?|401|not (?:logged|signed) in"
+    r"|(?:log|sign)-?in expired|invalid (?:x-)?api[- ]key|oauth token|credentials expired|(?:organization|allocation) has been disabled|does not have access to claude|payment is past due"
+    r"|no_credential|cloud_credential_error|oauth_org_not_allowed|account_on_hold|verification_required)\b|\brun /login\b", re.I)
+RESET_AT = re.compile(r"\bresets (.{0,39}[^.\s])\.?$")
+MONTHS = {m[:k]: i for i, m in enumerate(
+    "january february march april may june july august september october november december".split(), 1) for k in (3, len(m))}
+RESET_DATE = re.compile(
+    r"^(?:(?P<mon>[a-z]{3,9})\s+(?P<day>\d{1,2})(?:,?\s+(?P<year>\d{4}))?(?:\s+at\s+|,\s*|\s+))?"
+    r"(?P<hour>\d{1,2})(?::(?P<min>\d{2}))?\s*(?P<ap>am|pm)?$", re.I)
+def _notice_line(line, auth=True):
+    if LOGIN_LIMIT.search(line):
+        return "limit", (found := RESET_AT.search(line)) and found[1], line
+    return ("auth", None, line) if auth and LOGIN_AUTH.search(line) else None
+def login_notice(raw, auth=True):
+    """(kind, reset, line) when raw (log bytes or reason text) names a spent ("limit") or refused ("auth") login, else None."""
+    data = raw if isinstance(raw, (bytes, bytearray)) else str(raw or "").encode("utf-8", "replace")
+    end = last_result(data)
+    if end.get("is_error") or end.get("terminal_reason") == "api_error":
+        for key in ("result", "api_error", "api_error_type", "api_error_status"):
+            if isinstance(val := end.get(key), (str, int)) and (hit := _notice_line(" ".join(str(val).split()), auth)): return hit
+    for line in reversed(data.decode("utf-8", "replace").splitlines()):
+        if not line.lstrip().startswith("{") and (hit := _notice_line(line.strip(), auth)): return hit
+    return None
+def parse_reset(text, ref=None):
+    """UTC timestamp for a reset phrase like 'Nov 18 at 7pm (UTC)' or '3am', or None if unreadable or past."""
+    if not isinstance(text, str) or not (body := text.strip().rstrip(".").strip()): return None
+    ref_ts = time.time() if ref is None else float(ref)
+    if tz_m := re.search(r"\s*(?:\(([^()]+)\)|(UTC|GMT))$", body, re.I):
+        tz_name, body = (tz_m[1] or tz_m[2]).strip(), body[:tz_m.start()].strip()
+        try: tz = timezone.utc if tz_name.upper() in ("UTC", "GMT", "Z") else ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError, KeyError): return None
+    else: tz = datetime.fromtimestamp(ref_ts).astimezone().tzinfo
+    if not (m := RESET_DATE.fullmatch(body)): return None
+    hour, minute, ap = int(m["hour"]), int(m["min"] or 0), m["ap"]
+    if minute >= 60 or (ap and not 1 <= hour <= 12) or (not ap and (m["min"] is None or hour >= 24)): return None
+    if ap: hour = (hour % 12) + (12 if ap.lower() == "pm" else 0)
+    local_ref = datetime.fromtimestamp(ref_ts, tz)
+    if m["mon"]:
+        if not (month := MONTHS.get(m["mon"].lower())): return None
+        for year in ((int(m["year"]),) if m["year"] else (local_ref.year, local_ref.year + 1)):
+            with contextlib.suppress(ValueError, OverflowError, OSError):
+                if ref_ts < (ts := datetime(year, month, int(m["day"]), hour, minute, tzinfo=tz).timestamp()) <= ref_ts + 35 * DAY: return ts
+        return None
+    for delta in (0, 1):
+        d = local_ref.date() + timedelta(days=delta)
+        with contextlib.suppress(ValueError, OverflowError, OSError):
+            if (ts := datetime(d.year, d.month, d.day, hour, minute, tzinfo=tz).timestamp()) > ref_ts: return ts
+    return None
 def heal(repo):
-    """Retry unreadable blocks older kernels left; API blocks wait a day, or for login recovery after limit/auth
+    """Retry blocked reviews: API blocks wait a day, or for login recovery after limit/auth
     errors or a failed login probe spell of their program covering the block. A capped unreadable or missing answer
     outside such an outage waits the day: what its agent said last is no login's state. A replay sandbox that could
     not start is retried once it starts, thrice a day; an unstarted replayed command gets at most one retry total."""
     ceo_waits.aside(repo)  # first: a wait gone, its order and review may start in this very pass
     sandbox = functools.cache(lambda: replay_box.starts(repo / ".ceo"))  # one try a pass, only if a block needs it
+    cache = {}
     for path in sorted((repo / ".ceo" / "runs").glob("*/review.json")):
         found = read_json(path)
-        if found.get("verdict") == "blocked" and found.get("reason") == UNREADABLE_REVIEW and order_active(repo, path.parent.name):
-            edit_record(path, lambda record: {**record, "verdict": "retry"} if record.get("verdict") == found.get("verdict") else None)
-            continue
         reason, retries = str(found.get("reason")), found.get("retries") if isinstance(found.get("retries"), list) else []
         in_box = reason.startswith(NO_REPLAY + replay_box.COMMAND_UNSTARTED)
         if (found.get("verdict") == "blocked" and reason.startswith(NO_REPLAY)
                 and (not retries if in_box else sum(isinstance(when, str) and when[:10] == now()[:10] for when in retries) < 3)
-                and order_active(repo, path.parent.name) and sandbox()):
+                and order_active(repo, path.parent.name, cache=cache) and sandbox()):
             why = (f"the next pass tries the review once more: {reason}" if in_box
                    else f"the replay sandbox starts again, so the next pass runs the review again: {reason}")
             edit_record(path, lambda record: {**record, "verdict": "retry", "reason": why,
                         "retries": [*(record.get("retries") if isinstance(record.get("retries"), list) else ()), now()]}
                         if (record.get("verdict"), record.get("reason"), record.get("retries")) == ("blocked", reason, found.get("retries")) else None)
             continue
-        if ceo_again.again(repo, path, found): continue  # once more, then each stand-in, then the stall clock
         if not (blocked := api_blocked(repo, found)): continue
         next_day, reviewer, ended = blocked[0] < now()[:10], ceo_judged.command_of(found.get("reviewer")), found.get("ended") or found["retries"][-1]
-        recoverable = not blocked[1].startswith((UNREADABLE_REVIEW, "it exited ")) and re.search(
-            r"\b(?:session|weekly|usage) limit\b|usage_limit_reached|\b(?:auth(?:entication|orization)?|unauthorized|refresh(?:ed|ing)?|401)\b", blocked[1], re.I)
+        recoverable = not blocked[1].startswith((UNREADABLE_REVIEW, "it exited ")) and bool(login_notice(blocked[1]))
         if next_day or (recoverable and login_recovered(repo, reviewer, ended)) or outage_heals(repo, reviewer, ended):
             when = "next day's first pass" if next_day else "login now answers and the next pass"
             why = f"the reviewer met an api error after three retries on {blocked[0]}, so the {when} makes it again: {blocked[1]}"
@@ -84,8 +131,7 @@ def probe(repo, model):
         why = "it gave no answer in 120 s" if code is None else api_error(log, 0, began, code, said)
         if code and not why:
             log.seek(0)
-            why = next((line.strip() for line in reversed(log.read().decode("utf-8", "replace").splitlines())
-                        if not line.lstrip().startswith("{") and LOGIN_LIMIT.search(line)), "")
+            if hit := login_notice(log.read(), auth=False): why = hit[2]
         return why or (f"it exited {code}" if code else "")
 def login_of(model):
     """The program whose login model uses: the commands of one program share it, whatever their flags."""
@@ -204,11 +250,10 @@ def start(repo, kind, order, args, children, busy, slug, source=None, planned=Fa
                     event(repo, "waiting", slug, question)
                 return
             if kind == "review":  # a run's builder, and so its reviewer, is chosen by quota below, then checked
-                model = ceo_again.stand_in(repo, read_json(repo / ".ceo" / "runs" / slug / "review.json")) or crew(
-                    repo, text, model, model, read_json(repo / ".ceo" / "runs" / slug / "result.json"))[1]  # a stand-in's login is the one probed
+                model = crew(repo, text, model, model, read_json(repo / ".ceo" / "runs" / slug / "result.json"))[1]
         except (OSError, UnicodeDecodeError, Refused) as why:
             return not_started(why)
-    if kind == "run" and (why := ceo_red.ahead(repo, slug)): return not_started(why)  # a red main's repair starts first
+    if kind == "run" and (why := ceo_refusal.ahead(repo, slug)): return not_started(why)  # a red main's repair starts first
     if kind == "run":  # a floor's refusal, or routing along [else], runs before probing the builder that will build
         if not healthy(repo, "*"):
             need = model or default_worker(repo)

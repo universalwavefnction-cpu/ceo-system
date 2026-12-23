@@ -6,9 +6,10 @@ import shutil
 import subprocess
 import unittest
 
+import book
 import ceo_base
 import ceo_orders
-from test_ceo import order_text
+from test_ceo import hand, order_text
 from test_tick import TickCase
 
 LIVE = ("# Live\n\n## Map\n### Now\n- plans/live.md — the work\n  - Built by its finishing order #a\n  - A part landed, its finish queued #b\n"
@@ -74,7 +75,7 @@ class Book(TickCase):
                          {"#a": "built", "#b": "building", "#c": "stuck", "#d": "stuck", "#e": "not started", "#f": "dropped",
                           "#g": "stuck", "#h": "not started"}, "a step's state is not the rule's")
         self.assertEqual([s["key"] for s in live["steps"]], ["#a", "#b", "#c", "#d", "#e", "#f", "#g", "#h"], "not in Map order")
-        self.assertEqual((live["percent"], live["built"], live["total"], live["state"]), (14, 1, 7, "stuck"))
+        self.assertEqual((live["percent"], live["built"], live["total"], live["state"]), (14, 1, 7, "building"))
         self.assertEqual(next(s for s in live["steps"] if s["key"] == "#f")["text"], "Given up")
         a = next(s for s in live["steps"] if s["key"] == "#a")["orders"]
         self.assertEqual(a, [dict(number="001", title="A", state="landed", ends="finishes", commit=base,
@@ -100,7 +101,7 @@ class Book(TickCase):
         self.assertEqual(self.git("rev-parse", "main"), base, "a refusal wrote something")
         self.said("say", "The book is filed; its door is next.")
         said_at = self.git("rev-parse", "main~1")
-        self.said("need", "try", "Try the card on the Mac")
+        self.said(*hand(self, "Try the card on the Mac"))
         self.said("need", "blocker", "Sign the server in")
         self.said("need", "taste", "Pick the shop's layout")
         self.said("need", "done", "2")
@@ -175,14 +176,13 @@ class Book(TickCase):
         book = self.book()["book"]
         self.assertEqual(book["says"]["text"], "Last words", "a line was split inside its words or a good row was skipped")
         self.assertEqual([(n["id"], n["kind"]) for n in book["needs"]], [(1, "taste")])
-        self.said("need", "try", "Try")
+        self.said(*hand(self, "Try"))
         self.assertEqual([(n["id"], n["kind"]) for n in self.book()["book"]["needs"]], [(1, "taste"), (2, "try")], "a bad row gave an id")
 
     def test_hand_landed_marker_naming_a_commit_on_main_counts_as_built(self):
         intent = "# Done\n\n## Map\n### All\n- plans/done.md — done\n  - The one step #a\n"
         self.file({"intents/done.md": intent, "plans/done.md": "# Done\n- orders/010-done.md\n",
-                   "orders/010-done.md": order("Done", "intents/done.md #a finishes"),
-                   "orders/011-extra.md": order("Extra", "intents/done.md #a")})
+                   "orders/010-done.md": order("Done", "intents/done.md #a finishes")})
         base = self.git("rev-parse", "HEAD")
         self.git("checkout", "-qb", "order/010-done")
         self.file({"built": "ok\n"}, "worker branch commit")
@@ -235,7 +235,10 @@ class Book(TickCase):
         self.assertEqual(step_and_how(), ("built", "landed", "merged", later, True))
         (self.run_dir("010-done") / "result.json").unlink()
 
-        # Declaring a second finishing order is refused once the hand marker names a commit.
+        # Declaring a second finishing order is refused once the hand marker names a commit; open, it holds the step meanwhile.
+        self.file({"orders/011-extra.md": order("Extra", "intents/done.md #a")}, "a second order of the step")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual(step_and_how(), ("stuck", "landed", "merged", squash, True), "a step was ticked while an order of it is open")
         self.assertIn("`orders/010-done.md` built already", self.said("serves", "--declare", "orders/011-extra.md=finishes", code=2))
 
         for bad in ("", "   \n", off_main + "\n", f"{off_main} landed as {squash}\n", f"{off_main}\n{squash}\n",
@@ -291,7 +294,7 @@ class Book(TickCase):
 
     def test_say_and_need_refuse_an_unreadable_book_and_preserve_existing_bytes(self):
         self.file({"intents/live.md": LIVE})
-        self.said("need", "try", "Check the signed build on the phone")
+        self.said(*hand(self, "Check the signed build on the phone"))
         self.said("say", "The first build is ready for inspection.")
         before = self.git("rev-parse", "main")
         old = subprocess.check_output(["git", "show", "main:book.jsonl"], cwd=self.repo, env=self.env)
@@ -307,7 +310,7 @@ class Book(TickCase):
                         blob_path.chmod(0o644)
                         blob_path.write_bytes(b"not a valid zlib git object")
                     for args in (("say", "The next build is ready for inspection."),
-                                 ("need", "try", "Check the second build"),
+                                 hand(self, "Check the second build"),
                                  ("need", "done", "1")):
                         self.assertIn("book.jsonl cannot be read", self.said(*args, code=2))
                     self.assertEqual(self.git("rev-parse", "main"), before)
@@ -334,7 +337,7 @@ class Book(TickCase):
                 self.git("add", "book.jsonl")
                 self.git("commit", "-qm", f"{kind} book")
                 tip = self.git("rev-parse", "main")
-                for args in (("say", "A sentence should not overwrite a non-blob."), ("need", "try", "Try")):
+                for args in (("say", "A sentence should not overwrite a non-blob."), hand(self, "Try")):
                     self.assertIn("book.jsonl cannot be read", self.said(*args, code=2))
                 self.assertEqual(self.git("rev-parse", "main"), tip)
                 if kind == "tree":
@@ -351,13 +354,48 @@ class Book(TickCase):
         self.git("add", "book.jsonl")
         self.git("commit", "-qm", "raw bytes book")
         self.said("say", "The third build is ready for inspection.")
-        self.said("need", "try", "Check the third build")
+        self.said(*hand(self, "Check the third build"))
         self.said("need", "done", "1")
         final = subprocess.check_output(["git", "show", "main:book.jsonl"], cwd=self.repo, env=self.env)
         self.assertTrue(final.startswith(raw_book + b"\n"))
         added = [json.loads(line) for line in final[len(raw_book) + 1:].decode("utf-8").splitlines()]
         self.assertEqual([(r.get("say"), r.get("id"), r.get("done")) for r in added],
                          [("The third build is ready for inspection.", None, None), (None, 2, None), (None, None, 1)])
+
+
+class IntentState(unittest.TestCase):
+    def test_building_step_beats_stuck_step_while_unmoving_stuck_intent_stays_stuck(self):
+        def tally_of(*rows):
+            pieces = [dict(key=k, line=line) for k, line, _ in rows]
+            orders = [dict(number=n, title=f"Order {n}", piece=k, **row) for k, _, group in rows for n, row in group]
+            ends = {n: "finishes" for _, _, group in rows for n, _ in group}
+            intent = dict(intent="intents/x.md", title="X", open=True, stages=[dict(pieces=pieces, orders=orders)])
+            return book.tally(intent, ends)
+
+        held = ("254", dict(state="held"))
+        for active in ("building", "in review", "queued"):
+            for pair in ((("#a", "Stuck", [held]), ("#b", "Moving", [("260", dict(state=active))])),
+                         (("#a", "Moving", [("260", dict(state=active))]), ("#b", "Stuck", [held]))):
+                got = tally_of(*pair)
+                self.assertEqual(got["state"], "building", (active, pair))
+                by_text = {s["text"]: (s["state"], s.get("why"), s.get("mover")) for s in got["steps"]}
+                self.assertEqual(by_text, {"Stuck": ("stuck", "stopped", "ceo"), "Moving": ("building", None, None)})
+
+        self.assertEqual(tally_of(("#a", "Stuck", [held]))["state"], "stuck")
+        self.assertEqual(tally_of(
+            ("#a", "Built", [("001", dict(state="landed", how="merged", commit="a" * 40))]),
+            ("#b", "Stuck", [held]),
+            ("#c", "Waiting", []),
+            ("#d", "~~Dropped~~", []),
+        )["state"], "stuck")
+        self.assertEqual(tally_of(
+            ("#a", "Built", [("001", dict(state="landed", how="merged", commit="a" * 40))]),
+            ("#b", "Waiting", []),
+        )["state"], "next in line")
+        self.assertEqual(tally_of(
+            ("#a", "Built", [("001", dict(state="landed", how="merged", commit="a" * 40))]),
+            ("#b", "~~Dropped~~", []),
+        )["state"], "built")
 
 
 if __name__ == "__main__":

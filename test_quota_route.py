@@ -328,6 +328,7 @@ class QuotaRoute(TickCase):
         # Same check in tick when a fallback alias is reassigned mid-quota-check.
         (root / "quota-reading").unlink()
         (root / "quota-release").unlink()
+        self.commit_order(f"{slug}.cut", "cut\n")  # still filed, it would read the quota first and {slug2} would start
         reviewers = [f'anthropic = "{self.cmd("codex", "--review")}"', f'codex = "{self.cmd("codex", "--review")}"']
         self.conf(anthropic=2, openai=quota, google=80, reviewers=reviewers)
         slug2 = "075-tick-reassigned"
@@ -338,7 +339,7 @@ class QuotaRoute(TickCase):
         config.write_text(config.read_text().replace(f'codex = "{self.cmd("codex")}"', f'codex = "{self.cmd("gem")}"'))
         (root / "quota-release").touch()
         out, _ = tick.communicate(timeout=20)
-        self.assertIn("both of the vendor openai", out)
+        self.assertIn(f"orders/{slug2}.md: the order's worker and its reviewer are both of the vendor openai", out)
         self.assertFalse(self.run_dir(slug2).exists())
 
     def test_refused_and_retried_routed_starts_leave_exactly_one_matching_routed_event(self):

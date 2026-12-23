@@ -14,7 +14,7 @@ reviewers). Merges need GitHub.
 2. **The CEO decides.** Builders, reviewers and deciders run as separate agents, often from different vendors. A
    failed review gets a fix round; a stuck order is cut, revised or split by the CEO, never parked for you. Only a
    harmful finding holds a merge. Every state has a deadline and a mover, so nothing waits forever.
-3. **A chancellery.** Each CEO keeps headless staff it declares itself, a scribe, a researcher, a courier, run on
+3. **A chancellery.** Each CEO keeps headless staff it declares itself, a scribe, a researcher, an architect, run on
    schedule or by one line, each run recorded. A guard outside the tick restarts what went silent.
 4. **Only three things reach you:** a `taste` pick with its picture, a `blocker` only you can remove (a login, a
    payment), and your `try` of a finished build the CEO has already run itself. The count it shows is checked.
@@ -41,8 +41,8 @@ cp ~/ceo-system/tools/fleet.example.json ~/.ceo/fleet.json && python3 ~/ceo-syst
 ```
 
 The CEO app (signed, for the Mac; or `tools/app.sh`) shows one line per project: its percent, how fresh it is, what
-waits for you. From it you talk to a CEO or one of its staff, drop a pin on anything you see, and open a finished
-build to try. A SwiftBar menu bar reads the same board.
+waits for you. From it you talk to a CEO, by voice too (English or Russian, macOS 26), or to one of its staff, drop a
+pin on anything you see, and open a finished build to try. A SwiftBar menu bar reads the same board.
 
 ## What happens on day one
 

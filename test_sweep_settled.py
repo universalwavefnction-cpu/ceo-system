@@ -155,7 +155,7 @@ class Settled(unittest.TestCase):
         self.write(self.repo / "intents" / "live.md", "# Live\n\n## Map\n### Tries\n- plans/tries.md\n")
         self.commit("plan and intent")
         before = self.counts()
-        self.assertEqual(before["held"], ["001-landed", "002-open", "003-later-cut", "005-unsaved"])
+        self.assertEqual(before["held"], ["002-open"])  # a later round took the others' place
         self.assertEqual(before["plans"][0]["landed"], 2)
         runs, gone = self.repo / ".ceo" / "runs", ("001-landed", "003-later-cut", "004-cut")
         self.tick()
@@ -175,7 +175,7 @@ class Settled(unittest.TestCase):
                          dict.fromkeys(("001-landed", "003-later-cut"), {"merged": None, "failed": True}))
         for name in ("002-open", "005-unsaved"):
             self.kept_whole(name)
-        self.assertEqual(after["held"], ["002-open", "005-unsaved"])
+        self.assertEqual(after["held"], ["002-open"])
         self.assertEqual({k: v for k, v in after.items() if k != "held"}, {k: v for k, v in before.items() if k != "held"})
 
     def test_a_failed_try_goes_two_days_after_its_order_settled_not_after_its_own_records(self):
@@ -266,7 +266,7 @@ class Settled(unittest.TestCase):
         self.assertFalse(ceo.asks_owner(ceo.read_json(waiting)))
         rows = json.loads(self.ceo("status", "--json"))["rows"]
         self.assertEqual(next(row["detail"] for row in rows if row["slug"] == name),
-                         "spins left the kernel, so its pick is taken no more: cut it")
+                         f"its work went on as orders/{name}-round-2.md")
         dry = self.ceo("sweep", "--dry-run")
         self.assertEqual(json.loads(self.ceo("status", "--json"))["rows"], rows)
         self.assertTrue(run.is_dir() and waiting.is_file())
@@ -477,7 +477,7 @@ class Settled(unittest.TestCase):
         self.write(swept / "101-night-failed", {"merged": None, "failed": True})
         self.write(swept / "102-night-merged", {"merged": self.git("rev-parse", "HEAD")})
         self.write(swept / "103-night-empty", "")
-        _, open_, _ = ceo.night_known(self.repo, "HEAD")
+        _, open_ = ceo.night_known(self.repo, "HEAD")
         self.assertEqual(sorted(Path(one["order"]).stem for one in open_), ["101-night-failed", "104-night-kept"])
 
 

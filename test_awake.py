@@ -15,7 +15,7 @@ from test_tick import CEO
 MAC = sys.platform == "darwin"
 LINE = r"ceo: caffeinate cannot start \(No such file or directory\), so this tick does not hold the machine awake"
 # The kernel as it runs off macOS: its arguments follow, the first of them the path of ceo.py.
-ELSEWHERE = ("import os, runpy, sys; sys.platform = 'linux'; sys.path.insert(0, os.path.dirname(sys.argv[1])); sys.argv = sys.argv[1:]; "
+ELSEWHERE = ("import os, runpy, sys, zoneinfo; sys.platform = 'linux'; sys.path.insert(0, os.path.dirname(sys.argv[1])); sys.argv = sys.argv[1:]; "
              "runpy.run_path(sys.argv[0], run_name='__main__')")
 
 

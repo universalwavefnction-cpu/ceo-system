@@ -1,0 +1,89 @@
+/* The open project (place.js), in its row's place: the picked look of design/2026-12-22-see-talk-assign/open-project. The
+   sizes, inks and surfaces are the column's own: 14 px names, 12 px grey lines, the sunset for the pieces; the agents are
+   planets (planet.js). */
+
+/* the empty lanes and the old asks on one line while a project is open */
+.lanes .thin { display: flex; align-items: center; gap: 18px; height: 24px; padding: 0 18px; border-radius: 12px; font-size: 12px; color: var(--ink-3);
+  white-space: nowrap; overflow: hidden; background: var(--glass-quiet); box-shadow: inset 0 0 0 1px var(--hair); }
+.thin .lk { font-size: 11px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; color: var(--li); }
+.thin .lk[data-k="try"] { --li: var(--try-ink); } .thin .lk[data-k="taste"] { --li: var(--taste); } .thin .lk[data-k="blocker"] { --li: var(--you-ink); }
+
+/* the list gives way so that the line stays in the window under it; beside a member's chat it still holds the project
+   with three agents */
+.col.opened { gap: 18px; max-height: 100%; } .col.opened .plist { min-height: 200px; max-height: 528px; }
+.col.opened.talking { max-height: none; } .col.opened.talking .plist { flex: none; max-height: 320px; }
+
+/* a row's end (calm.css's last column has room for the longest age and five planets): how fresh, then how much moves in the open
+   one, else its agents, each lapping the one before with a thin light rim. Who works is there in words, for a screen reader */
+.pr { position: relative; } .pe { display: flex; align-items: center; justify-content: space-between; column-gap: 10px; }
+.pe .mv { font-size: 12px; line-height: 20px; color: var(--ink-3); white-space: nowrap; }
+.tiny { display: flex; } .tiny .orb { flex: none; border-radius: 50%; box-shadow: 0 0 0 1.5px #faf8fb; } .tiny .orb + .orb { margin-left: -3px; }
+.who { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.place { display: flex; gap: 24px; padding: 8px 14px 12px 38px; } .place + .pr { box-shadow: 0 -1px 0 var(--hair); }
+.place > section { min-width: 0; } .place .goal { flex: 1; padding-right: 24px; border-right: 1px solid var(--hair); } .place .team { flex: 0 0 min(322px, 41%); }
+.gh { display: flex; align-items: center; gap: 9px; height: 28px; }
+.gh b { min-width: 0; font-size: 16px; font-weight: 650; letter-spacing: -.01em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.team .gh b { font-size: 14px; font-weight: 600; letter-spacing: 0; }
+.place .allg { flex: none; display: flex; align-items: baseline; gap: 4px; max-width: 60%; margin-left: auto; font-size: 12px; font-weight: 550; color: var(--ink-3); }
+.allg > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .allg i { font-style: normal; font-size: 9px; }
+.allg [data-k="try"] { color: var(--try-ink); } .allg [data-k="taste"] { color: var(--taste); } .allg [data-k="blocker"] { color: var(--you-ink); }
+
+/* the goal's pieces, how many of each, and what moves */
+.pcs { display: block; width: 100%; height: 8px; margin: 7px 0; } .pcs .r { fill: #b48acb; } .pcs .b { fill: #8d45b6; } .pcs .n { fill: var(--track); }
+.key { display: flex; flex-wrap: wrap; gap: 2px 13px; font-size: 12px; color: var(--ink-3); } .key span { display: flex; align-items: center; gap: 5px; }
+.key i { width: 7px; height: 7px; border-radius: 2px; } .key .m { background: #d6619b; } .key .r { background: #b48acb; } .key .b { background: #8d45b6; } .key .n { background: rgba(32, 28, 64, .2); }
+.moves { list-style: none; margin-top: 11px; display: flex; flex-direction: column; gap: 7px; }
+.moves li { display: grid; grid-template-columns: 22px minmax(0, 1fr); column-gap: 11px; align-items: center; }
+.moves .what { display: block; font-size: 13px; font-weight: 550; line-height: 17px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.moves small { display: block; font-size: 12px; line-height: 15px; color: var(--ink-3); }
+.moves .then .what { font-weight: 400; color: var(--ink-3); }
+:is(.then, .came) svg { width: 15px; height: 15px; justify-self: center; fill: none; stroke: var(--ink-3); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* the agents, each a button: its planet, its name, one line; a planet's place is its disc, and its air and ring reach past it */
+.orb { position: relative; display: block; width: var(--d); height: var(--d); }
+/* what this agent prepared waits for his press: one upright circle, thin, still, clear of the disc all the way round and over its neighbours; the CEO's own
+   ring is the project's colour, broad, leans, and passes before and behind its planet */
+.waits::after { content: ""; position: absolute; z-index: 2; inset: -3px; border: 1.5px solid var(--you-ink); border-radius: 50%; pointer-events: none; }
+.waits canvas { z-index: 1; } .tiny .waits::after { box-shadow: inset 0 0 0 1.5px #faf8fb; }
+.team ul { list-style: none; margin: 2px -8px 0; }
+.front .mate { width: 100%; height: 48px; padding: 0 8px; border-radius: 12px; display: grid; grid-template-columns: 42px minmax(0, 1fr); column-gap: 12px; align-items: center; }
+.mate:hover, .mate[aria-expanded="true"] { background: rgba(255, 255, 255, .5); }
+.front .mate:focus-visible { outline-offset: -2px; }
+.mate b { display: block; font-size: 13.5px; font-weight: 600; line-height: 18px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mate small { display: block; font-size: 12px; line-height: 16px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mate.busy small { color: var(--ink); font-weight: 600; }
+
+/* what an agent prepared (press.js): a line under its planet, and the sheet he reads and answers it on, which stands still over the page, beside the chat too */
+.front .prep { display: block; width: calc(100% - 70px); margin: -4px 0 5px 62px; font-size: 12px; line-height: 20px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.front .prep.open { font-weight: 600; color: var(--ink); } .prep:hover { text-decoration: underline; text-decoration-color: var(--hair-2); text-underline-offset: 3px; }
+:is(#sheet, #adds) { --chat: 0px; --top: max(46px, min(var(--y), 100vh - 500px)); position: fixed; z-index: 7; top: var(--top); right: calc(var(--chat) + max(22px, (100vw - var(--chat) - 860px) / 2)); width: min(620px, 100vw - var(--chat) - 44px);
+  height: auto; max-height: calc(100vh - var(--top) - 16px); gap: 11px; padding: 14px 16px; border-radius: var(--r-card); background: #fffdfd; box-shadow: 0 0 0 .5px rgba(32, 28, 64, .14), 0 18px 40px -18px rgba(32, 28, 64, .45); outline: 0; }
+#sheet.long { --top: max(46px, min(var(--y), 100vh - 700px)); } .beside :is(#sheet, #adds) { --chat: calc(var(--side) + 16px); } #sheet[hidden], .paged :is(#sheet, #adds), :is(#sheet, #adds) > :is(p, div):empty { display: none; } :is(#sheet, #adds) > * { flex: none; }
+.by { display: flex; align-items: center; gap: 11px; } .by > span:not(.orb) { flex: 1; min-width: 0; } .by :is(b, small) { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(#sheet, #adds) :is(b, .does p) { font-size: 14px; font-weight: 600; } #sheet :is(small, code) { font-size: 12px; color: var(--ink-3); } #sheet .does { flex: 0 1 auto; min-height: 44px; overflow: auto; overflow-wrap: anywhere; } .does code { display: block; margin-top: 3px; }
+#sheet .text { flex: 0 1000 auto; min-height: 60px; overflow: auto; padding: 12px 14px; border-radius: 12px; background: rgba(32, 28, 64, .035); font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.acts { display: flex; align-items: center; gap: 8px; } #sheet .is { overflow-wrap: anywhere; } .is:has(+ .acts:empty) { padding: 8px 0; line-height: 18px; } .front .see { text-decoration: underline; } .front .acts > .no:first-child { margin-left: -12px; }
+.acts input { flex: 1; min-width: 0; height: 34px; padding: 0 12px; border: 0; border-radius: 99px; background: rgba(32, 28, 64, .06); font: 13px var(--font); color: var(--ink); user-select: text; -webkit-user-select: text; }
+.front .acts button { flex: none; max-width: 280px; height: 34px; padding: 0 12px; border-radius: 99px; font-size: 13px; font-weight: 600; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.front .acts .yes { padding: 0 16px; color: #fff; background: var(--act); box-shadow: var(--act-glow); } .acts button:disabled { opacity: .45; cursor: default; }
+/* a new agent (assign.js): the button beside "Agents", and the sheet under it, as wide as his one sentence needs */
+.front .assign { flex: none; margin-left: auto; height: 28px; padding: 0 12px; border-radius: 99px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--hair-2); } .assign:hover { background: rgba(255, 255, 255, .6); }
+#adds { --top: max(46px, min(var(--y), 100vh - 360px)); width: min(460px, 100vw - var(--chat) - 44px); }
+#adds :is(input, textarea) { padding: 9px 12px; border: 0; border-radius: 12px; background: rgba(32, 28, 64, .05); font: 14px/1.45 var(--font); color: var(--ink); resize: none; user-select: text; -webkit-user-select: text; } #adds select { flex: 1; height: 34px; border: 0; background: none; font: 13px var(--font); color: var(--ink-2); }
+#adds .gone { flex: 0 1 auto; min-height: 30px; overflow: auto; font-size: 12px; color: var(--ink-3); } .gone div { display: flex; gap: 12px; line-height: 26px; }
+#adds .gone b { font-size: 12px; } .gone span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .front .again { font-weight: 600; color: var(--ink-2); }
+
+/* narrow, by its own width: beside the chat in a small window (side.css), or in a window narrower than his ever is: the same parts, one under the other */
+@container board (max-width: 700px) {
+  .front .ln { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 9px; padding-left: 14px; }
+  .front .pr { grid-template-columns: 8px 104px minmax(0, 1fr) 46px; column-gap: 8px; padding: 0 8px 0 6px; } .pr > .pe { display: none; }
+  .front .news > .new { grid-column: 2 / 4; } .front .news > :is(.lb, .nc) { grid-row: 1; }
+  .place { flex-direction: column; gap: 14px; padding: 8px 10px 14px; } .place .goal { padding: 0; border: 0; } .place .team { flex: none; }
+  .pdet { padding: 6px 10px 14px; } .dasks { margin-left: 0; }
+  .di { grid-template-columns: minmax(0, 1fr) auto 22px; gap: 5px 9px; } .di > .t { grid-area: 1 / 1; } .di > .pf { grid-area: 1 / 2; } .di > .more { grid-area: 1 / 3; }
+  .di > :is(.lb, .nc) { grid-area: 2 / 1; } .di > .w { grid-area: 2 / 2 / 3 / 4; }
+  .confirm { flex-wrap: wrap; } .confirm .cq { flex-basis: 100%; } .pfoot { gap: 14px; padding: 9px 10px 3px; } .pfoot .oldt { flex: none; }
+  .hs1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .po { grid-template-columns: 8px 104px minmax(0, 1fr) 22px; column-gap: 8px; padding: 0 8px 0 6px; }
+  .give .line button.to { display: block; flex: 0 1 auto; max-width: 60%; line-height: 36px; overflow: hidden; text-overflow: ellipsis; }
+}

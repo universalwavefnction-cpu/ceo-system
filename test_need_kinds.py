@@ -1,5 +1,5 @@
-"""The book's needs list holds only taste, blocker or try, enforced at book.need_row; built intents write one try row
-instead of per-proof Proof owed rows; and app, menu bar and the glance render the three kinds."""
+"""The book's needs list holds only taste, blocker or try, enforced at book.need_row; a built intent asks for one try,
+its CEO's own, never a per-proof Proof owed row; and app, menu bar and the glance render the three kinds."""
 import importlib.util
 import json
 import os
@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 import book
-from test_ceo import order_text
+from test_ceo import USED, hand, order_text
 from test_tick import TickCase
 from tools import glance
 
@@ -62,13 +62,13 @@ class NeedKinds(TickCase):
             self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
             self.assertIn("taste, blocker or try", res.stderr)
         self.assertEqual(self.git("rev-parse", "main"), base, "a refused need moved main")
-        for kind, words in (("taste", "Pick the layout"), ("blocker", "Add the live key"), ("try", "Try staging")):
-            res = self.ceo("need", kind, words, "--intent", "intents/live.md")
+        for words in (("need", "taste", "Pick the layout"), ("need", "blocker", "Add the live key"), hand(self, "Try staging")):
+            res = self.ceo(*words, "--intent", "intents/live.md")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual([(n["id"], n["kind"], n["intent"]) for n in self.board()["book"]["needs"]],
                          [(1, "taste", "intents/live.md"), (2, "blocker", "intents/live.md"), (3, "try", "intents/live.md")])
 
-    def test_built_intents_write_one_try_row_never_proof_owed_and_handle_zero_proofs_dropped_and_existing(self):
+    def test_built_intents_get_one_try_row_never_proof_owed_and_handle_zero_proofs_dropped_and_existing(self):
         checkout = (
             "# Checkout\n\nOpen: http://127.0.0.1:8791/\n\n## Map\n### Build\n- plans/checkout.md — checkout\n"
             "  - Cart totals #p1\n  - Receipt view #p2\n"
@@ -94,9 +94,9 @@ class NeedKinds(TickCase):
             "plans/tried.md": "# Tried\n- orders/005-tried.md\n",
             "orders/005-tried.md": order("Built step", "intents/tried.md #p1 finishes"),
         })
-        self.assertEqual(self.ceo("need", "try", "Already waiting for you", "--intent", "intents/tried.md").returncode, 0)
+        self.assertEqual(self.ceo(*hand(self, "Already waiting for you", "--intent", "intents/tried.md")).returncode, 0)
         self.land("001-cart", "002-receipt", "003-clean", "004-plain", "005-tried")
-        self.idle_tick()  # all-dropped closes immediately with no trial; built intents wait for passing trials
+        self.idle_tick()  # all-dropped closes immediately with no trial; built intents wait for passing trials and use
         self.assertEqual(subprocess.run(["git", "cat-file", "-e", "main:intents/dropped.closed"], cwd=self.repo, env=self.env, capture_output=True).returncode, 0)
         for path, how, saw in (
             ("intents/checkout.md", "http://127.0.0.1:8791/", "Cart totals and receipt worked."),
@@ -104,43 +104,73 @@ class NeedKinds(TickCase):
             ("intents/plain.md", "open intents/plain.md", "Plain app started."),
             ("intents/tried.md", "open intents/tried.md", "Tried app started."),
         ):
+            for key in {"intents/checkout.md": ("#q1", "#q2", "#q3"), "intents/clean.md": ()}.get(path, ("#q1",)):
+                self.assertEqual(self.ceo("proof", path, key, "true").returncode, 0)
             self.assertNotEqual(subprocess.run(["git", "cat-file", "-e", f"main:{path[:-3]}.closed"], cwd=self.repo, env=self.env, capture_output=True).returncode, 0)
             trials = self.repo / ".ceo" / "trials"
             trials.mkdir(parents=True, exist_ok=True)
-            (trials / f"{Path(path).stem}.json").write_text(json.dumps({
+            trial = trials / f"{Path(path).stem}.json"
+            trial.write_text(json.dumps({
                 "intent": path, "main": self.git("rev-parse", "main"), "at": "2026-12-16T00:00:00+00:00",
                 "runs": True, "valid": True, "how_to_open": how, "saw": saw,
                 "broken": [], "proof_cmd": "", "error": "", "fix_order": "",
             }))
-            self.idle_tick()
+            used = self.ceo(*hand(self, f"{Path(path).stem} — ready for you to try", "--intent", path))
+            self.assertEqual(used.returncode, 0, used.stderr)
+            tick = self.idle_ceo("tick")
+            closed = subprocess.run(["git", "cat-file", "-e", f"main:{path[:-3]}.closed"], cwd=self.repo, env=self.env, capture_output=True)
+            if tick.returncode != 0 or closed.returncode != 0:
+                out = "" if tick.stdout is None else tick.stdout
+                err = "" if tick.stderr is None else tick.stderr
+                try:
+                    trial_text = trial.read_text(encoding="utf-8", errors="replace")
+                except FileNotFoundError:
+                    trial_text = "none (file not found)"
+                except OSError as exc:
+                    trial_text = f"unreadable ({exc})"
+                try:
+                    entry = next((one for one in self.board()["book"]["intents"] if one.get("intent") == path), None)
+                    board_text = json.dumps(entry)
+                except Exception as exc:
+                    board_text = f"unavailable ({exc})"
+                log = subprocess.run(["git", "log", "-n", "8", "--no-show-signature", "--format=%H %cI %s", "main", "--"],
+                                     cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8", errors="replace")
+                commits = log.stdout.rstrip("\n") if log.returncode == 0 else f"git log failed ({log.returncode}): {log.stderr.strip()}"
+                detail = (
+                    f"{path} (tick exit {tick.returncode}, closed exit {closed.returncode})\n"
+                    f"pass stdout:\n{out}\n"
+                    f"pass stderr:\n{err}\n"
+                    f"trial ({trial.relative_to(self.repo)}):\n{trial_text}\n"
+                    f"board intent:\n{board_text}\n"
+                    f"main last 8 commits:\n{commits}"
+                )
+                self.assertEqual(tick.returncode, 0, detail)
+                self.assertEqual(closed.returncode, 0, detail)
         status = self.board()
         by_intent = {}
         for n in status["book"]["needs"]:
             by_intent.setdefault(n["intent"], []).append(n)
         self.assertEqual(len(by_intent["intents/checkout.md"]), 1)
         self.assertEqual(by_intent["intents/checkout.md"][0]["kind"], "try")
-        self.assertEqual(by_intent["intents/checkout.md"][0]["what"], "Checkout — ready for you to try: http://127.0.0.1:8791/ — Cart totals and receipt worked.")
-        self.assertEqual(by_intent["intents/clean.md"][0]["what"], "Clean App — ready for you to try: run ./app — Clean app started.")
-        self.assertEqual(by_intent["intents/plain.md"][0]["what"], "Plain App — ready for you to try: open intents/plain.md — Plain app started.")
+        self.assertEqual([(n.get("shows"), n.get("opens"), n["used"]) for name in ("checkout", "clean", "plain") for n in by_intent[f"intents/{name}.md"]],
+                         [("http://127.0.0.1:8791/", None, USED), (None, "run ./app", USED), (None, "open intents/plain.md", USED)])
         self.assertNotIn("intents/dropped.md", by_intent, "all-dropped intent got a try row")
-        self.assertEqual([n["what"] for n in by_intent["intents/tried.md"]], ["Already Tried — ready for you to try: open intents/tried.md — Tried app started."],
-                         "not one try row, the trial's, beside the earlier preview")
+        self.assertEqual([n["what"] for n in by_intent["intents/tried.md"]], ["tried — ready for you to try"],
+                         "not one try row, the newest, beside the earlier preview")
         rows = book.book_rows(self.repo, self.git("rev-parse", "main"))
         early = next(r["id"] for r in rows if r.get("what") == "Already waiting for you")
-        self.assertIn(early, {r["done"] for r in rows if "done" in r}, "the earlier preview try stayed open beside the trial's")
+        self.assertIn(early, {r["done"] for r in rows if "done" in r}, "the earlier preview try stayed open beside the newest")
         self.assertTrue(all("proof owed" not in n["what"].lower() for n in status["book"]["needs"]))
         proofs = [p["state"] for m in status["maps"] if m["intent"] == "intents/checkout.md" for s in m["stages"] for p in s["proof"]]
-        self.assertEqual(proofs, ["not yet run"] * 3)
+        self.assertEqual(proofs, ["passed"] * 3)
         note = subprocess.check_output(["git", "show", "main:intents/checkout.closed"], cwd=self.repo, env=self.env, text=True)
         self.assertTrue(note.startswith("Built and closed by the tick at "), note)
-        self.assertIn("3 proof line(s) owed (for the CEO to run)", note)
-        # Truncation keeps <= 300 chars, single line, and never drops "ready for you to try".
-        for title, words in (("T" * 350, "Open: http://127.0.0.1:8791/\n"), ("Short", "Open: " + "x" * 350),
-                             ("T" * 200, "Open: " + "y" * 250), ("Line1\nLine2", "")):
-            got = book.try_what({"title": title, "words": words}, "intents/long.md")
-            self.assertLessEqual(len(got), 300, got)
-            self.assertEqual(got.splitlines(), [got], got)
-            self.assertIn("ready for you to try", got.lower())
+        self.assertTrue(note.endswith(": every step is built or dropped and every proof line passed.\n"), note)
+        dropped = subprocess.check_output(["git", "show", "main:intents/dropped.closed"], cwd=self.repo, env=self.env, text=True)
+        self.assertTrue(dropped.endswith(": every step is built or dropped.\n"), dropped)
+        # Its CEO's words are one line of at most 300 characters: refused past that, never cut.
+        for words in ("T" * 301, "Line1\nLine2"):
+            self.assertIn("one line of 1 to 300 characters", self.ceo(*hand(self, words)).stderr)
 
     def test_try_link_reads_the_table(self):
         table = {"open http://127.0.0.1:8000/shop": "http://127.0.0.1:8000/shop", "Visit https://x.test/a.": "https://x.test/a",
@@ -152,35 +182,38 @@ class NeedKinds(TickCase):
 
     def test_shows_on_another_kind_is_refused(self):
         sha, at = "a" * 40, "2026-12-20T00:00:00+00:00"
-        self.assertEqual(book.need_row("try", 1, "Try it", at, sha, "intents/a.md", shows="http://h.test/")["shows"], "http://h.test/")
-        self.assertNotIn("shows", book.need_row("try", 1, "Try it", at, sha, shows=""))
+        self.assertEqual(book.need_row("try", 1, "Try it", at, sha, "intents/a.md", "http://h.test/", USED, sha)["shows"], "http://h.test/")
+        self.assertNotIn("shows", book.need_row("try", 1, "Try it", at, sha, None, "", USED, sha))
         for kind in ("taste", "blocker"):
             self.assertNotIn("shows", book.need_row(kind, 1, "Pick", at, sha))
             with self.assertRaises(book.Refused) as ctx:
                 book.need_row(kind, 1, "Pick", at, sha, shows="http://h.test/")
             self.assertIn("only a try carries a link", str(ctx.exception))
-        # The reader keeps a try's own clean link only.
+            for use in (dict(used=USED), dict(build=sha), dict(used="")):
+                with self.assertRaisesRegex(book.Refused, "only a try says what was used"):
+                    book.need_row(kind, 1, "Pick", at, sha, **use)
+        for use in ({}, dict(used=USED), dict(build=sha), dict(used=USED, build=sha[:12]), dict(used="too short", build=sha)):
+            with self.assertRaisesRegex(book.Refused, "a try says what you used"):
+                book.need_row("try", 1, "Try it", at, sha, **use)
+        # The reader keeps a try's own clean link only, and its use only whole and on a try.
         rows = [dict(need="try", id=1, what="w", shows="http://h.test/a", at=at, main=sha), dict(need="try", id=2, what="w", shows="see http://h.test/a", at=at, main=sha),
                 dict(need="taste", id=3, what="w", shows="http://h.test/a", at=at, main=sha), dict(need="try", id=4, what="w", shows=7, at=at, main=sha)]
         got = book.book_rows(self.repo, None, "\n".join(json.dumps(r) for r in rows))
         self.assertEqual([r.get("shows") for r in got], ["http://h.test/a", None, None, None])
+        rows = [dict(need=kind, id=1, what="w", at=at, main=sha, **use) for kind, use in (
+            ("try", dict(used=USED, build=sha)), ("try", dict(used=USED)), ("try", dict(used="a\ud800" * 9, build=sha)), ("try", dict(used=7, build=[])),
+            ("taste", dict(used=USED, build=sha)))]
+        got = book.book_rows(self.repo, None, "\n".join(json.dumps(r) for r in rows))
+        self.assertEqual([(r.get("used"), r.get("build")) for r in got], [(USED, sha)] + [(None, None)] * 4)
 
-    def test_a_try_row_keeps_the_whole_opening_whenever_it_fits_beside_a_cut_title(self):
-        mid = " — ready for you to try"
-        for title in (("Release candidate for the spring checkout " * 3).strip(), "Shop"):
-            for room in (len(title), 2, 1):  # the whole title fits exactly, one letter and its ellipsis, or one bare letter
-                width = 300 - len(mid) - room
-                url = "https://example.test/?q=" + "u" * (width - 2 - 24)
-                path = "intents/" + "p" * (width - 8 - 8 - 3) + ".md"
-                for words, tail in ((f"Open: {url}\n", f": {url}"), ("", f" (open {path})")):
-                    got = book.try_what({"title": title, "words": words}, path)
-                    self.assertTrue(got.endswith(mid + tail), got)
-                    self.assertEqual(len(got), 300, got)
-                    self.assertTrue(title.startswith(got[:len(got) - len(mid + tail)].rstrip("…")), got)
-        # One character more than a cut title can stand beside: still one line, <= 300, the wording kept.
-        got = book.try_what({"title": "Release candidate", "words": "Open: " + "z" * 276}, "intents/x.md")
-        self.assertLessEqual(len(got), 300, got)
-        self.assertIn(mid, got)
+    def test_a_try_opens_by_its_whole_link_however_long_its_words(self):
+        self.file({"intents/live.md": "# Live\n"})
+        for url in ("https://example.test/?q=" + "u" * 200, "https://example.test/" + "v" * 250):
+            what = f"Release candidate: {url}".ljust(300, ".")
+            done = self.ceo(*hand(self, what))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            need = self.board()["book"]["needs"][-1]
+            self.assertEqual((need["what"], need["shows"], need["used"]), (what, url, USED))
 
     def test_app_menubar_and_phone_accept_and_render_the_three_kinds(self):
         script = """
@@ -238,7 +271,7 @@ if (!readable(b)) throw new Error("unreadable");
         saved = self.tmp / "saved-book-blob"
         blob.rename(saved)
         try:
-            for args in (("say", "A later update."), ("need", "try", "Try the preview"), ("need", "done", "1")):
+            for args in (("say", "A later update."), hand(self, "Try the preview"), ("need", "done", "1")):
                 res = self.ceo(*args)
                 self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
                 self.assertIn("book.jsonl", res.stderr)
@@ -252,7 +285,7 @@ if (!readable(b)) throw new Error("unreadable");
             ("blocker", 2, "Add the signing key", None),
             (None, None, None, "Two builds are waiting."),
         ])
-        res = self.ceo("need", "try", "Try the preview")
+        res = self.ceo(*hand(self, "Try the preview"))
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertEqual([(n["id"], n["kind"]) for n in self.board()["book"]["needs"]],
                          [(1, "taste"), (2, "blocker"), (3, "try")])
@@ -275,7 +308,7 @@ if (!readable(b)) throw new Error("unreadable");
         initial_pin = self.git("rev-parse", "HEAD")
         self.file({"orders/009-bug-9-fix.md": fix_order(initial_pin)}, "pin bug 9 repro")
         # Updating the reproduction to a valid need kind without updating its pin fails the pin check.
-        self.file({"bugs/9/repro.sh": repro("try")}, "update bug 9 repro to try")
+        self.file({"bugs/9/repro.sh": repro("blocker")}, "update bug 9 repro to blocker")
         updated_pin = self.git("rev-parse", "HEAD")
         check = ("pin=$(awk '$1 == \"git\" && $2 == \"diff\" && $3 == \"--quiet\" && $5 == \"--\" "
                  "&& $6 == \"bugs/9/repro.sh\" {print $4}' orders/009-bug-9-fix.md) "

@@ -1,14 +1,14 @@
 from ceo_init import *  # Orders and plans as the kernel reads them: parsed, snapshotted, in families; which may start.
 from ceo_stage import ceo_merge_pending  # the CEO's yes, where a dependent's work may start
-from ceo_serves import BUG_ORDER, JOIN_CAP, MAP_WORD, PIECE_KEY, REPLACES, ROUND, base_order, bug_of, fence_next, order_title, worker_entry, ended_on_origin, family_joins, intent_texts, is_join, join_count, map_entry, family_of, own_family, own_latest, own_members, plan_states, proof_cli, serves_cli, serves_of, word_refusal
+from ceo_serves import BUG_ORDER, JOIN_CAP, MAP_WORD, PIECE_KEY, REPLACES, ROUND, base_order, bug_of, fence_next, order_title, worker_entry, ended_on_origin, family_joins, intent_texts, is_join, join_count, map_entry, family_of, own_family, own_latest, own_members, plan_states, proof_cli, proof_command, proof_line, serves_cli, serves_of, start_refusal
 SECTIONS = ("Goal", "Done when", "Not asked")
 UNREAD = "its blob cannot be read"
 FILED = re.compile(r"orders/[0-9]+-[a-z0-9-]+\.md")  # an order; any other file in orders/ never starts
 PICKS_LEFT = "mocks and spins left the kernel: the owner's picks run on a pick-sheet page outside it"
-PLAN_LINE = re.compile(r"- (orders/([0-9]+)-[a-z0-9-]+\.md)(?!\S)(?: after ([0-9]{3}(?:, *[0-9]{3})*))?")
+PLAN_LINE = re.compile(r"- (orders/([0-9]+)-[a-z0-9-]+\.md)(?!\S)(?: after ([0-9]{3,}(?:, *[0-9]{3,})*))?")
 def plan_afters(texts):
     lines = [(m[1], m[2], m[3] or "") for text in texts.values() for line in text.splitlines() if (m := PLAN_LINE.match(line))]
-    return sorted({path for path, _, _ in lines}), {n: set(re.findall("[0-9]{3}", " ".join(a for _, m, a in lines if m == n))) for _, n, _ in lines}
+    return sorted({path for path, _, _ in lines}), {n: set(re.findall("[0-9]+", " ".join(a for _, m, a in lines if m == n))) for _, n, _ in lines}
 def parse_order(text):
     """Return title, test and worker; refuse bad orders."""
     sections, current, fence, title = {}, None, "", order_title(text)
@@ -21,6 +21,8 @@ def parse_order(text):
             sections[current].append(line)
     if not title: raise Refused("the order has no '# Title' line")
     if "Mocks" in sections or "Spins" in sections: raise Refused(PICKS_LEFT)
+    if (proof := proof_line(text)) is None: raise Refused("the header's `Proof:` must be one shell command on one line, given once")
+    if proof: proof_command(proof)
     for name in SECTIONS:
         if not "\n".join(sections.get(name, [])).strip(): raise Refused(f"the order's '## {name}' section is missing or empty")
     done_when = "\n".join(sections["Done when"]) + "\n"
@@ -66,8 +68,8 @@ def parse_plan(text, afters=None, default=4):
             if limit is not None or not re.fullmatch(r"at once [0-9]+", line) or int(line[8:]) < 1: raise Refused("at once must be one whole number above 0")
             limit = int(line[8:])
         if not line.startswith("- "): continue
-        found = re.fullmatch(r"- (orders/([0-9]{3})-[a-z0-9][a-z0-9-]*\.md)"
-                            r"(?: after ([0-9]{3}(?:, *[0-9]{3})*))?(?: — (\S.*))?", line)
+        found = re.fullmatch(r"- (orders/([0-9]{3,})-[a-z0-9][a-z0-9-]*\.md)"
+                            r"(?: after ([0-9]{3,}(?:, *[0-9]{3,})*))?(?: — (\S.*))?", line)
         if not found: raise Refused("every '- ' line must name an order, optional after numbers and a sentence")
         path, number, after, sentence = found.groups()
         if any(one["number"] == number for one in orders): raise Refused(f"order number {number} occurs twice in the plan")
@@ -134,19 +136,24 @@ def order_snapshot(repo, source=None, cache=None, disk=True, read=None):
         review = read(ceo / "runs" / slug / "review.json")
         picked = bool(result.get("mocks") and result.get("picked"))  # a mock the owner picked, from before mocks left
         hand_ok, hand = getattr(read, "hand", read_hand)(ceo / "landed-by-hand" / slug)
+        reviewed = bool(result.get("head") and not any(result.get(k) for k in ("merged", "attention", "cleared"))
+                        and review.get("verdict") == "survives" and review.get("commit") == result["head"])
         orders[path] = dict(replaces=replaces[1] if replaces else "", round=int(m[1]) if (m := ROUND.search(header)) else 1,
                             revises=revises[1] if revises else "", text=text, unread=raw is None,
                             cut=str(Path(path).with_suffix(".cut")) in files or disk and file.with_suffix(".cut").exists(),
                             merged=result.get("merged") or hand, hand=hand, merge_commit=result.get("merge_commit"),
-                            state=result.get("state", ""), picked=picked,
-                            reviewed=bool(result.get("head") and not any(result.get(k) for k in ("merged", "attention", "cleared"))
-                                          and review.get("verdict") == "survives"
-                                          and review.get("commit") == result["head"]),
-                            complete=hand_ok or picked,  # the CEO's yes, on the order its run carries:
-                            yes=ceo_merge_pending(result) and result.get("head") or None, rides=(result.get("carries") or {}).get("order"),
+                            state=result.get("state", ""), picked=picked, reviewed=reviewed,
+                            complete=hand_ok or picked,  # the CEO's yes or a surviving review the door takes:
+                            yes=(ceo_merge_pending(result) or reviewed and bool(result.get("pr")) and not result.get("door_failures")) and result.get("head") or None,
+                            rides=(result.get("carries") or {}).get("order"),
                             held=ceo_merge_pending(result) and not any(result.get(k) for k in ("attention", "cleared")))  # a yes the door may try
     for p, row in orders.items(): row["round"] = orders[base_order(orders, p)]["round"]
     return orders
+def order_reading(repo, source=None, cache=None, disk=True, read=None):
+    """order_snapshot() and its families, read once a cache."""
+    kept, key = {} if cache is None else cache.setdefault("readings", {}), (source, disk)
+    if key not in kept: kept[key] = (orders := order_snapshot(repo, source, cache, disk, read)), order_families(orders)
+    return kept[key]
 def order_groups(orders, keys=("replaces",)):
     """Each order's connected component: joined by number and by every link of keys its row names."""
     groups, numbers = {}, {}
@@ -176,8 +183,8 @@ def own_families(orders):
     return {path: own_family(orders, family, path) for path, family in order_families(orders).items()}
 def parent_state(orders, families, path):
     """A dependent's parent, path's order family, counted once however many plans list its rounds: ("merged"|"cut", None)
-    once finished, ("yes", what a dependent starting carries) while its latest round, not cut, holds the CEO's yes and the
-    order that round's run carries, if any, merged, else ("open", None)."""
+    once finished, ("yes", what a dependent starting carries) while its latest round, not cut, holds the CEO's yes or a
+    surviving review the door takes and the order that round's run carries, if any, merged, else ("open", None)."""
     family = families.get(path) or dict(finished=False, latest="")
     latest, row = family["latest"], orders.get(family["latest"], {})
     if family["finished"]: return "merged" if family["complete"] else "cut", None
@@ -238,11 +245,10 @@ def plan_snapshot(repo, source=None, cache=None, disk=True, home=None, read=None
     rounds = order_snapshot(repo, source, cache, disk, read)
     families, filed = order_families(rounds), added(repo, source or "HEAD", "orders", cache)
     active, orders = {(kind, slug) for kind, slug, _ in at_work(repo, read)}, {}
-    mains = [rev(repo, "refs/heads/main"), source or rev(repo, "refs/remotes/origin/main")] if home is None else [home, source]  # home: both read once
-    # One walk and one batch answer every receipt: a git per order grows each reading with every order ever filed.
+    mains = [rev(repo, "refs/heads/main"), source or rev(repo, "refs/remotes/origin/main")] if home is None else [home, source]
     mains = list(filter(None, mains))  # rev-list refuses to be asked of none
     reachable = set(git("rev-list", *mains, "--", cwd=repo).stdout.split()) if mains else set()
-    # A receipt may give only its commit's first digits, or capitals: git reads those, all in one process.
+    # Short or uppercase receipts, resolved in one git call.
     short = sorted({s for r in rounds.values() for s in (r["merged"], r["hand"], r["merge_commit"]) if isinstance(s, str)
                     and re.fullmatch("[0-9a-fA-F]{4,64}", s) and s not in reachable})
     if short and reachable:
@@ -262,7 +268,7 @@ def plan_snapshot(repo, source=None, cache=None, disk=True, home=None, read=None
         phase = ("in review" if ("review", slug) in active or row["state"] == "done"
                  and not read.there(folder / "review.json") and round_active(rounds, families, path) else
                  "running" if ("run", slug) in active or held(ceo / "plan-starts" / slug) else "")
-        # The door merges into origin's main, the source read; nobody pulls the folder's main at night.
+        # The door merges into origin's main, not the local branch.
         on_main = isinstance(row["merged"], str) and row["merged"] in reachable
         if not on_main and row["hand"] in reachable: row["merged"], on_main = row["hand"], True
         if not on_main and isinstance(row["merge_commit"], str) and row["merge_commit"] in reachable:
@@ -281,20 +287,20 @@ def plan_snapshot(repo, source=None, cache=None, disk=True, home=None, read=None
                                sentences=[m[1] for line in text.splitlines() if (m := re.match(r"- orders/[0-9]+-[a-z0-9-]+\.md(?!\S)(?: after [0-9, ]*[0-9])? — (\S.*)", line))])
     served, ended = serves_of(rounds, intent_texts(repo, source_orders(repo, source, cache, "intents") if source else None)), order_families(orders)
     for path in orders if served["in_force"] else ():
-        if not (ended[path]["finished"] or orders[path]["invalid"]) and (why := served["orders"][path].get("why") or word_refusal(served, path, orders)):
+        if not (ended[path]["finished"] or orders[path]["invalid"]) and (why := start_refusal(served, path, orders)):
             orders[path].update(valid=False, invalid=why)
     for path in orders if unread else ():
         if not families[path]["members"] & set(members):
             orders[path].update(valid=False, invalid=orders[path]["invalid"] or f"`{min(unread)}` may list it, and {UNREAD}")
     cuts = ({f"{p[:-4]}.md" for p in source_orders(repo, source, cache) if p.endswith(".cut")} if source else set()) | ({f"orders/{p.stem}.md" for p in (repo / "orders").glob("*.cut") if p.is_file()} if disk or not source else set())
-    return dict(plans=plans, orders=orders, members=members, rounds=rounds, served=served, cuts=cuts)
+    return dict(plans=plans, orders=orders, members=members, rounds=rounds, served=served, cuts=cuts, read=read, source=source)
 def decide_plans(snapshot):
     """Select starts in landing order and show states from snapshot."""
     orders, plans = snapshot["orders"], snapshot["plans"]
     families = order_families(orders)
     merged, cut, phases, started, latests, clash = plan_states(orders, families)
     cut = {**dict.fromkeys(snapshot.get("cuts", ()), True), **cut}
-    states, candidates, unreadable, owners, used, targets, carries, graph = {}, [], [], {}, {}, {}, {}, {}
+    states, candidates, unreadable, owners, used, targets, carries, graph, waits = {}, [], [], {}, {}, {}, {}, {}, {}
     for one in (one for plan in plans.values() for one in plan["orders"]): graph.setdefault(one["number"], set()).update(one["after"])
     ancestry = functools.cache(lambda n: graph.get(n, set()).union(*map(ancestry, graph.get(n, ()))))  # by every plan listing it; parse_plan bars cycles
     for name, plan in plans.items():
@@ -303,13 +309,13 @@ def decide_plans(snapshot):
             owners.setdefault(latests.get(path, path), []).append(name)
         used[name] = sum(bool(phases.get(one["path"])) for one in rows)
         for one in rows:
-            number, path, ancestors = one["number"], one["path"], ancestry(one["number"])
+            path, ancestors = one["path"], ancestry(one["number"])
             # An order of another plan: every path a filed plan lists under its number, read or not.
-            before = [row for row in rows if row["number"] in ancestors] + [dict(number=p[7:10], path=p) for p in
-                      snapshot["members"] if p[7:10] in ancestors and all(p[7:10] != r["number"] for r in rows)]
+            before = [row for row in rows if row["number"] in ancestors] + [dict(number=n, path=p) for p in snapshot["members"]
+                      if (n := p[7:].split("-", 1)[0]) in ancestors and all(n != r["number"] for r in rows)]
             blocked = next((row["number"] for row in before if cut.get(row["path"])), "")
-            # One unmerged order family before it, once by its latest round, holding the CEO's yes: it starts on that work (StartsAtYes).
-            unmerged = {latests.get(row["path"], row["path"]) for row in before if not merged.get(row["path"])}
+            # The unmerged families before it, by latest round: on one alone, holding the CEO's yes, it starts (StartsAtYes).
+            waits[name, path] = unmerged = {latests.get(row["path"], row["path"]) for row in before if not merged.get(row["path"])}
             carry = parent_state(orders, families, *unmerged)[1] if len(unmerged) == 1 and next(iter(unmerged)) not in clash else None
             waiting = "" if carry else next((row["number"] for row in before if not merged.get(row["path"])), "")
             own = orders.get(path, {})
@@ -349,7 +355,7 @@ def decide_plans(snapshot):
     capped = [path for path in dict.fromkeys([*(path for _, path in candidates), *alone])
               if orders[path].get("capped") and path not in invalid]
     return dict(start=starts, alone=[path for path in alone if path not in capped + invalid], capped=capped,
-                invalid=invalid, states=states, targets=targets, members=sorted(members), carries=carries)
+                invalid=invalid, states=states, targets=targets, members=sorted(members), carries=carries, waits=waits)
 def plan_lines(snapshot, decision, tried=None):
     """STATUS.md's ## Plans: each plan, each of its orders with its state, and why one eligible did not start (tried)."""
     for name, plan in snapshot["plans"].items():
@@ -396,8 +402,8 @@ def round_reason(repo, text, path=None, orders=None, families=None, source=None,
     if type(cap) is not int or cap < 1:
         raise Refused("round_cap in ceo.toml must be a positive integer")
     if path:
-        orders = order_snapshot(repo, source, cache) if orders is None else orders
-        members = (order_families(orders) if families is None else families).get(path, {}).get("members", {path})
+        if orders is None: orders, families = order_reading(repo, source, cache)
+        members = families.get(path, {}).get("members", {path})
         if (joins := sum(is_join(p, text if p == path else orders[p]["text"]) for p in members)) > JOIN_CAP or is_join(path, text):
             return f"join {joins} exceeds `join_cap` {JOIN_CAP}" if joins > JOIN_CAP else ""
     found = ROUND.search(text.split("\n## ", 1)[0])

@@ -98,7 +98,7 @@ class StatusFile(TickCase):
                  merged_at=None)])
         self.assertEqual(found["unreadable"], [])
         rows = {one["slug"]: one["state"] for one in found["status"]["rows"]}
-        self.assertEqual((rows["002-new-round-2"], rows["002-new"]), ("waiting", "needs attention"))
+        self.assertEqual((rows["002-new-round-2"], rows["002-new"]), ("waiting", "finished"))  # its work went on as round 2
         # Its stall record makes order 003 stuck, and nothing else changes.
         (ceo / "stalls").mkdir(exist_ok=True)
         (ceo / "stalls" / "003-next.json").write_text("{}")

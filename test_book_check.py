@@ -3,7 +3,7 @@ with the book's by the kernel, each try kept in .ceo/check-book.jsonl, the newes
 import json, os, subprocess, sys, time, unittest, unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from test_ceo import order_text
+from test_ceo import hand, order_text
 from test_tick import TickCase
 
 KERNEL = Path(__file__).resolve().parent
@@ -192,7 +192,9 @@ class Check(TickCase):
                           "plans/finished.md": "# Finished\n- orders/002-finish.md\n",
                           "orders/002-finish.md": order("Finish", f"{path} #a finishes")})
         Close.land(self, "002-finish")
-        Close.pass_trial(self, path)  # a built intent closes only once a trial passed on its main
+        Close.pass_trial(self, path)  # a built intent closes only once a trial passed and its CEO used the build
+        used = self.ceo(*hand(self, "Finished — ready for you to try", "--intent", path))
+        self.assertEqual(used.returncode, 0, used.stderr)
         with unittest.mock.patch.dict(os.environ, self.env):
             book.close_built(self.repo)
         self.assertIn(path, [i["intent"] for i in self.book()["intents"]], "the scene's closed intent left the book")
@@ -336,6 +338,45 @@ class Ancestry(unittest.TestCase):
         files = {str(p.relative_to(KERNEL)): p.read_bytes() for p in (KERNEL / "orders").glob("*") if p.is_file()}
         intents = {str(p.relative_to(KERNEL)): p.read_text(encoding="utf-8", errors="replace") for p in (KERNEL / "intents").glob("*.md")}
         self.agree(orders_from_files(files), intents)
+
+    def test_the_rules_and_the_records_hold_sized_steps_and_steps_built_by_an_order(self):
+        """Bug 266: rules 4 and 5 say what count_intents does with both, and the records hold every order it needs."""
+        import book_check
+        from book_count import count_intents, orders_from_files
+        from ceo_serves import serves_of
+        from test_book import order
+        from test_book_count import round_order
+        routine = (KERNEL / "routines" / "check-book.md").read_text(encoding="utf-8")
+        four, five = routine.split("\n4. `merged`", 1)[1].split("\nDo not take the book", 1)[0].split("\n5. `planned`", 1)
+        for words in ("built by <order>", "that no family serves but cut ones", "the family of the order named is merged"):
+            self.assertIn(words, " ".join(four.split()), "rule 4 leaves out how a step built by an order counts")
+        for words in ("`(<n> orders)` or `(1 order)`, n from 1 to 999", "less the number of such families serving it",
+                      "never less than nothing", "It adds nothing to `merged`", "a step built by an order too"):
+            self.assertIn(words, " ".join(five.split()), "rule 5 leaves out how a step's size counts")
+        live, other = "intents/live.md", "intents/other.md"
+        text = ("# Live\n\n## Map\n### Now\n- plans/live.md — the work\n  - A plain step #a\n"
+                "  - Built by a number whose second round merged built by 050 #b\n  - Built by a path not merged built by orders/060-open.md #c\n"
+                "  - Three planned, one filed (3 orders) #d\n  - One planned, two filed (1 order) #e\n"
+                "  - ~~Given up built by 070~~ #f\n  - Unkeyed built by 071\n  - Served by a live order too built by 072 #g\n")
+        orders = orders_from_files({
+            "orders/040-a.md": order("A", f"{live} #a finishes"), "orders/045-d.md": order("D", f"{live} #d part"),
+            "orders/046-e.md": order("E", f"{live} #e part"), "orders/047-e.md": order("E again", f"{live} #e part"),
+            "orders/048-g.md": order("G", f"{live} #g finishes"), "orders/050-other.md": order("Other", f"{other} #z finishes"),
+            "orders/050-round-2.md": round_order("050", 2, "orders/050-other.md"), "orders/060-open.md": order("Open", "on top"),
+            **{f"orders/{n}-merged.md": order("Merged", "on top") for n in ("070", "071", "072", "0501")}})
+        for path in ("orders/050-round-2.md", *(f"orders/{n}-merged.md" for n in ("070", "071", "072", "0501"))):
+            orders[path]["merged"] = True
+        intents = {live: text, other: LIVE.replace("#a", "#z")}
+        count = lambda rows: count_intents(rows, intents, strict=False)[live]
+        self.assertEqual(count(orders), {"merged": 1, "planned": 9}, "a, b, c, three of d, two of e, g")
+        with unittest.mock.patch.object(book_check, "blob", lambda _repo, _main, path: intents[path]):
+            given = book_check.records(KERNEL, "main", [{"intent": live}], orders, serves_of(orders, intents)["orders"])
+        self.assertEqual(list(given["intents"]), [live])
+        self.assertEqual(list(given["orders"]), [f"orders/{name}.md" for name in (
+            "040-a", "045-d", "046-e", "047-e", "048-g", "050-other", "050-round-2", "060-open", "072-merged")],
+            "the checker lacks an order a step names, or is given one no open intent is tied to")
+        self.assertTrue(given["orders"]["orders/050-round-2.md"]["merged"], "the records do not say the named order merged")
+        self.assertEqual(count({p: orders[p] for p in given["orders"]}), count(orders), "the records alone give another count")
 
 
 if __name__ == "__main__":

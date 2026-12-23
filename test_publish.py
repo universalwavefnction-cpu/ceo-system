@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parent
 AUTHOR = "ceo-kernel <1+owner@users.noreply.github.com>"
 PRIVATE_TESTS = ("test_bakeoff.py", "test_ledger.py", "test_private.py", "test_private_bug174.py",
                  "test_private_bug180.py", "test_private_bug225.py", "test_private_bug229.py",
-                 "test_private_bug235.py", "test_private_bug243.py", "test_private_bug244.py", "test_private_bug245.py",
-                 "test_private_bug260.py", "test_private_draft.py", "test_private_scale.py", "test_replay.py",
-                 "test_scorecard.py")
+                 "test_private_bug235.py", "test_private_bug243.py", "test_private_bug244.py",
+                 "test_private_bug251.py", "test_private_bug251_fixtures.py", "test_private_bug260.py",
+                 "test_private_draft.py", "test_replay.py", "test_scorecard.py")
 # the bug record, private names, the replay tool, which public.txt does not ship, and the bake-off, which stands on it
 GATE = '''#!/usr/bin/env python3
 import json, os, subprocess, sys
@@ -230,6 +230,18 @@ class Allowlist(unittest.TestCase):
                 listed = [line for line in (ROOT / "public.txt").read_text().splitlines()
                           if line and not line.startswith("#")]
                 self.assertEqual(publish.leaks(ROOT, listed, []), [])
+
+    def test_a_far_chats_ssh_target_ships_only_at_a_reserved_host(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for host, found in (("far.invalid", []), ("far.test", ["target.py:1: an email address"]),
+                                ("build.far.test", ["target.py:1: an email address"])):
+                with self.subTest(host=host):
+                    (Path(tmp) / "target.py").write_text('fleet(ssh="ceo' + "@" + host + '")\n')
+                    self.assertEqual(publish.leaks(Path(tmp), ["target.py"], []), found)
+        # The files on disk, so a fixture's address shows before its commit.
+        fixtures = [path.name for path in ROOT.glob("test_tell*.py") if path.name not in PRIVATE_TESTS]
+        self.assertIn("test_tell_far.py", fixtures)
+        self.assertEqual(publish.leaks(ROOT, fixtures, []), [])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-from ceo_base import *  # Who judged each review, and the ledger of every review that ended with a verdict.
+from ceo_base import *  # Who judged each review, the head it read whole, and the ledger of verdicts.
 LEDGER, PROBE = "reviews.jsonl", 10  # in .ceo/, which the sweep leaves alone; --print-model's seconds
 
 
@@ -43,18 +43,9 @@ def said_model(path, env):
     the review's own environment, so no kernel credential reaches the probe either."""
     with tempfile.TemporaryDirectory() as away, tempfile.TemporaryFile() as out:
         try:
-            proc = subprocess.Popen([str(path), "--print-model"], cwd=away, stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.DEVNULL, env=env, start_new_session=True)
+            code = run_bounded([str(path), "--print-model"], away, out, PROBE, [], env=env, errors=subprocess.DEVNULL)
         except OSError:
             return "unknown"
-        try:
-            code = proc.wait(timeout=PROBE)
-        except subprocess.TimeoutExpired:
-            code = None
-        finally:
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGKILL)  # and whatever it left behind in its session
-            proc.wait()
         out.seek(0)
         return model_of(code, out.read().decode("utf-8", "replace"))
 
@@ -72,6 +63,17 @@ def identity(repo, command, env=None):
             "model": said_model(path, env) if path and not cli else "unknown"}
 
 
+def reviewed_head(repo, raw, commit):
+    """The commit the review of the order this one REPLACES or Revises read whole, when that review failed or survived
+    and commit holds it; else None. A round's brief names it; a revision's size count also leaves out what it holds."""
+    named = re.search(r"^(?:REPLACES|Revises):[ \t]*(\S+)", raw.decode("utf-8").split("\n## ", 1)[0], re.M)
+    review = named and read_json(repo / ".ceo" / "runs" / slugify(Path(named[1]).stem) / "review.json")
+    head = review and review.get("verdict") in ("fails", "survives") and review.get("commit")
+    if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", head) and not git(
+            "merge-base", "--is-ancestor", head, commit, cwd=repo).returncode:  # never on(): it keeps a missing commit
+        return head
+
+
 def ledger(repo, record, slug):
     """Append a finished review (survives or fails) to .ceo/reviews.jsonl, which outlives its run's records."""
     if record.get("verdict") not in ("survives", "fails"):
@@ -85,3 +87,48 @@ def ledger(repo, record, slug):
             file.write(b"\n" * cut + json.dumps(row, ensure_ascii=False).encode() + b"\n")  # a line cut short ends first
     except OSError as err:  # the review stands without its row
         print(f"ceo: the review was not added to {LEDGER}: {err}", file=sys.stderr, flush=True)
+
+
+def _when(text):
+    with contextlib.suppress(TypeError, ValueError):
+        at = datetime.fromisoformat(text)
+        return (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).replace(microsecond=0)
+    return None
+
+
+def _same_code(kernel, old, new):
+    """Whether commit new only adds records to old, as main's report and book rows do: old is its ancestor and every
+    file changed since is Markdown or JSONL, which the kernel reads and never runs."""
+    if not re.fullmatch("[0-9a-f]{40,64}", old) or git("merge-base", "--is-ancestor", old, new, cwd=kernel).returncode:
+        return False
+    diff = git("diff", "--name-only", "-z", "--no-renames", old, new, "--", cwd=kernel, text=False)
+    return not diff.returncode and all(one.endswith((b".md", b".jsonl")) for one in diff.stdout.split(b"\0") if one)
+
+
+def ran(kernel, before=None):
+    """What a review records of the kernel code it runs: the commit its checkout has, and the files changed there from
+    it (Git's own status, untracked files aside, as on every move); with before, the record at its start, what it
+    ran start to end, a commit that moved meanwhile among the changes unless it only added records (a report, a book
+    row) to the one it started on: that runs the same code."""
+    head, changed = rev(kernel, "HEAD"), git("status", "--porcelain", "-z", "-uno", cwd=kernel, text=False)
+    found = {os.fsdecode(one[3:]) for one in changed.stdout.split(b"\0") if one[3:]} if not changed.returncode else {"?"}
+    if before is not None:
+        start = before.get("kernel")
+        moved = head != start and not (isinstance(start, str) and head and _same_code(kernel, start, head))
+        found |= set(before.get("kernel_changes") or ()) | ({f"HEAD {head}"} if moved else set())
+        head = before.get("kernel")
+    return {"kernel": head, "kernel_changes": sorted(found)}
+
+
+def reviews_on(repo, commit, since, same=lambda ran: False):
+    """The verdict of each ended review that ran kernel commit, or a commit same says runs its code, as its record
+    says (ceo_review keeps it), or, in a record that does not say, that started after the second of since. A review
+    that ran the commit with local changes ran other code: it is none of them."""
+    found = []
+    for path in (repo / ".ceo" / "runs").glob("*/review.json"):
+        record = read_json(path)
+        started, ended, ran = _when(record.get("started")), _when(record.get("ended")), record.get("kernel")
+        mine = ran == commit or same(ran) if isinstance(ran, str) and ran else started and started > since
+        if ended and not record.get("kernel_changes") and mine:
+            found.append(str(record.get("verdict")))
+    return found

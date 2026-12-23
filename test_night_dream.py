@@ -16,7 +16,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from ceo import held
+from ceo import held, worker_lessons
 
 CEO = Path(__file__).resolve().parent / "ceo.py"
 SEEDED = (CEO.parent / "routines" / "lessons.md").read_text()
@@ -170,6 +170,14 @@ class CleanerAlone(Scratch):
         self.assertNotIn("started the night", self.tick())
         self.assertEqual((self.cleaned(), self.passes()), (0, []))
         self.assertFalse((self.repo / ".ceo" / "night").exists())
+
+    def test_the_cleaner_is_handed_of_a_stream_json_worker_its_results_lessons_alone_each_once(self):
+        said = {"type": "assistant", "message": {"content": [{"type": "text", "text": "Lesson: said on the way."}]}}
+        result = {"type": "result", "result": "Built.\nLesson: the door  waits.\nLesson: alt text.\nLesson: the door waits."}
+        log = self.tmp / "worker.log"
+        log.write_text("== ceo 2026-01-02T03:00:00+00:00: worker starts: claude -p\n"
+                       + json.dumps(said) + "\n" + json.dumps(result) + "\n")
+        self.assertEqual(worker_lessons(log), ["the door waits.", "alt text."])
 
     def test_a_night_that_is_off_gets_one_pass_at_three_o_clock_the_lesson_on_origins_page_and_no_research(self):
         self.at(3, "")

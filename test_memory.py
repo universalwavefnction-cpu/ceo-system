@@ -1,8 +1,10 @@
 """One machine's memory shares and pressure: scratch homes, fake readings, real inherited flocks."""
 import contextlib
+import ctypes
 import io
 import os
 import signal
+import struct
 import subprocess
 import sys
 import unittest
@@ -22,6 +24,7 @@ class Memory(TickCase):
         self.ram = self.patch(kernel_patch("free_ram", return_value=64 * ceo.GB))
         self.pressure = self.patch(kernel_patch("pressure", return_value=""))
         self.loadavg = self.patch(mock.patch.object(os, "getloadavg", return_value=(0.0, 0.0, 0.0)))
+        self.ticks = self.patch(kernel_patch("cpu_ticks", side_effect=OSError("no counters")))  # load alone decides
         self.sysconf = self.patch(mock.patch.object(os, "sysconf", side_effect={
             "SC_PHYS_PAGES": 4_000_000, "SC_PAGE_SIZE": 4096}.__getitem__))
         self.patch(kernel_patch("healthy", return_value=True))
@@ -260,7 +263,7 @@ sys.stdin.read()
             return [(cmd[2], Path(cmd[3]).stem) for cmd, _ in self.spawned]
 
         with kernel_patch("night_due") as night:
-            with kernel_patch("seed_lessons", side_effect=lambda *_: self.budget(1)):  # between reviews and builds
+            with kernel_patch("bug_moves", side_effect=lambda *_: self.budget(1)):  # between reviews and builds
                 self.assertEqual(tick(), [])
             night.assert_not_called()
             reason = ceo.read_json(self.repo / ".ceo" / "ready" / "002-next.json")["reason"]
@@ -368,6 +371,60 @@ sys.stdin.read()
             self.assertEqual({(cmd[2], Path(cmd[3]).stem) for cmd, _ in self.spawned},
                              {("review", "001-one"), ("run", "002-next")})
 
+    def sampled(self, load, *ticks, cap=8, during=None):
+        """What a draw at load says with these (idle, all) counters read in turn: (its refusal or "", the sleeps)."""
+        (self.repo / "ceo.toml").write_text(
+            f'disk_floor_gb = 0\nram_floor_gb = 0\nload_cap = {cap}\nnight = ""\ncleaner = ""\n')
+        self.loadavg.return_value, sleeps = (load, 0.0, 0.0), []
+        self.ticks.reset_mock()
+        self.ticks.side_effect = list(ticks)
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            self.assertFalse(ceo.held(self.home / "memory.lock"), "the sample holds every other CEO's start")
+            if during and len(sleeps) == 1: during()
+        with mock.patch.object(ceo.time, "sleep", side_effect=sleep):
+            try:
+                os.close(ceo.draw(self.repo, "run", "sampled"))
+            except ceo.Refused as err:
+                return str(err), sleeps
+        return "", sleeps
+
+    def test_at_the_cap_the_idle_share_decides_and_a_quarter_idle_starts(self):
+        for load, idle, said in ((8.0, 250, ""), (130.0, 500, ""),
+                                 (69.0, 249, "one-minute load 69.00 (cap 8), processor 24 % idle"),
+                                 (8.0, 0, "one-minute load 8.00 (cap 8), processor 0 % idle")):
+            with self.subTest(load=load, idle=idle):
+                why, sleeps = self.sampled(load, (7000, 90000), (7000 + idle, 91000))
+                self.assertEqual(why, said and f"the machine's load is high: {said}")
+                self.assertEqual(sleeps, [1])
+                if said:
+                    self.assertTrue(ceo.FLOOR.match(why))
+                    self.assertIn(f"load {load:g} of 8", ceo.ceo_tell.waiting(why))
+
+    def test_below_the_cap_or_without_one_nothing_is_sampled(self):
+        for load, cap in ((7.99, 8), (99.0, 0)):
+            with self.subTest(cap=cap):
+                self.assertEqual(self.sampled(load, cap=cap), ("", []))
+                self.ticks.assert_not_called()
+
+    def test_counters_that_cannot_be_read_or_stand_still_leave_the_load_to_decide(self):
+        for ticks in ([OSError("no counters")], [IndexError()], [(1, 9), ValueError()], [(1, 9), (1, 9)], [(5, 9), (1, 2)]):
+            with self.subTest(ticks=ticks):
+                self.assertEqual(self.sampled(13.0, *ticks)[0],
+                                 "the machine's load is high: one-minute load 13.00 (cap 8)")
+
+    def test_a_start_drawn_during_a_sample_makes_it_sample_again(self):
+        def other():
+            self.loadavg.return_value = (0.0, 0.0, 0.0)
+            self.fds.add(ceo.draw(self.repo, "run", "other"))
+            self.loadavg.return_value = (13.0, 0.0, 0.0)
+        idle, busy = [(0, 0), (500, 1000)], [(500, 1000), (600, 2000)]
+        why, sleeps = self.sampled(13.0, *idle, *busy, during=other)
+        self.assertEqual((why, sleeps), ("the machine's load is high: one-minute load 13.00 (cap 8), processor 10 % idle", [1, 1]))
+        self.assertEqual(self.shares(), [1])
+        self.assertEqual(self.sampled(13.0, *idle), ("", [1]))  # a share held since before the sample asks for no other
+
 
 class WorkerReservation(TickCase):
     def check_controller_crash(self, ticked):
@@ -455,6 +512,30 @@ class Pressure(unittest.TestCase):
                     read.assert_called_with(Path("/proc/pressure/memory"))
             read.side_effect = FileNotFoundError
             self.assertEqual(ceo.pressure(), "")
+
+
+class Ticks(unittest.TestCase):
+    def test_linux_counts_the_first_eight_fields_of_the_first_line(self):
+        for line in ("cpu  10 20 30 40 5 6 7 8 9000 9000\ncpu0 1 1 1 1\n", "cpu 10 20 30 40 5 6 7 8\n"):
+            with mock.patch.object(sys, "platform", "linux"), mock.patch("builtins.open", return_value=io.StringIO(line)) as read:
+                self.assertEqual(ceo.cpu_ticks(), (40, 126))
+                read.assert_called_once_with("/proc/stat")
+
+    def test_macos_counts_four_unsigned_ints_and_a_failed_call_raises(self):
+        def host_statistics(host, flavor, info, count):
+            self.assertEqual((host, flavor, count._obj.value), (7, 3, 4))
+            ctypes.memmove(info, struct.pack("=4I", 3_000_000_000, 20, 4_000_000_000, 5), 16)
+            return code
+        libc = SimpleNamespace(mach_host_self=lambda: 7, host_statistics=host_statistics)
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(ctypes, "CDLL", return_value=libc):
+            code = 0
+            self.assertEqual(ceo.cpu_ticks(), (4_000_000_000, 7_000_000_025))
+            code = 5
+            self.assertRaises(OSError, ceo.cpu_ticks)
+
+    def test_this_machines_own_counters_are_read(self):
+        idle, total = ceo.cpu_ticks()
+        self.assertTrue(0 < idle < total, (idle, total))
 
 
 if __name__ == "__main__":

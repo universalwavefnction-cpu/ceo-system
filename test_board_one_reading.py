@@ -59,11 +59,16 @@ class OneReading(TickCase):
         self.assertTrue(fired.exists(), "the stand-in git never acted")
         return found
 
+    def off_map(self):
+        """The plans and intents STATUS.md says are off the map, as its lines stand."""
+        lines = (self.repo / "STATUS.md").read_text().splitlines()
+        return [dict(path=found[1], line=line[2:]) for line in lines if (found := ceo.UNMAPPED.fullmatch(line))]
+
     def listed(self):
         """The plans the tick's notice says, read from a real pass and again from the board after it."""
         self.idle_tick()
         lines = (self.repo / "STATUS.md").read_text().splitlines()
-        found = {one["path"]: one["line"] for one in self.board()["unmapped"]}
+        found = {one["path"]: one["line"] for one in self.off_map()}
         self.assertEqual(sorted("- " + line for line in found.values()),
                          sorted(line for line in lines if " no open intent names it: " in line))
         return found
@@ -369,8 +374,7 @@ class OneReading(TickCase):
             return stream
         with patch.object(Path, "open", opening):
             found = sorted(plan for plan, _ in ceo.unmapped(self.repo, snap, seen))
-        self.assertFalse(following.exists(), "the waiting record was never read")
-        self.assertIn(found, [[alpha, beta], []])
+        self.assertEqual(found, [alpha, beta], "the notice read a record its snapshot had read")
 
     def test_a_submodule_filed_as_a_plan_is_dated_whatever_the_submodule_settings(self):
         child, plan = self.tmp / "child", "plans/module.md"
@@ -440,7 +444,7 @@ class OneReading(TickCase):
             capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(waiting.exists())
-        self.assertEqual(self.board()["unmapped"], [])
+        self.assertEqual(self.off_map(), [])
 
     def test_a_status_row_says_merged_only_while_a_main_read_holds_the_merge(self):
         base = self.commit(ONE)
@@ -486,7 +490,7 @@ class OneReading(TickCase):
             """, landed, base], cwd=self.repo, env=dict(self.env, PYTHONPATH=str(Path(__file__).resolve().parent)),
             capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(sorted(one["path"] for one in self.board()["unmapped"]), ["plans/alpha.md", "plans/beta.md"])
+        self.assertEqual(sorted(one["path"] for one in self.off_map()), ["plans/alpha.md", "plans/beta.md"])
 
 if __name__ == "__main__":
     unittest.main()

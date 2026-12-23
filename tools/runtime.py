@@ -35,9 +35,9 @@ def _read_dir_file(tree, name, max_bytes, strict):
     except FileNotFoundError: return None
     except OSError as err: return _fail(strict, f"cannot read Node pin from {name}: {err}")
     if stat.S_ISLNK(lst.st_mode):
-        try: open_path = os.path.realpath(open_path, strict=True)
+        try: open_path = str(Path(open_path).resolve(strict=True))
         except FileNotFoundError: return _fail(strict, f"cannot read Node pin from {name}: dangling symlink")
-        except OSError as err: return _fail(strict, f"cannot read Node pin from {name}: {err}")
+        except (OSError, RuntimeError) as err: return _fail(strict, f"cannot read Node pin from {name}: {err}")
         if not Path(open_path).is_relative_to(root): return _fail(strict, f"Node pin file {name} points outside the checkout")
     try: fd = os.open(open_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
     except OSError as err: return _fail(strict, f"cannot read Node pin from {name}: {err}")
@@ -164,11 +164,6 @@ def select_node(target, conf=None, env=None, repo=None):
         raise ValueError(f"project pins Node {pin[2]} ({source}), but PATH resolves node {ver[2]} ({path}); no matching Node is on PATH")
     extra = f"; also saw {', '.join(others)}" if others else ""
     raise ValueError(f"project pins Node {pin[2]} ({source}), but node at {path} did not report a version ({detail}){extra}; no matching Node is on PATH")
-def node_prefix(executable):
-    """The real installation prefix of executable, or None."""
-    if not executable or not (real := Path(os.path.realpath(executable))).exists(): return None
-    prefix = real.parent.parent if real.parent.name == "bin" else real.parent
-    return str(real.parent if prefix == Path(prefix.anchor) else prefix)
 def _shadows(bin_dir, earlier):
     try: own = {n for n in os.listdir(bin_dir) if n not in NODE_TOOLS and _is_exec_file(os.path.join(bin_dir, n))}
     except OSError: return True

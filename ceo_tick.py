@@ -1,5 +1,5 @@
 from ceo_release import *  # The tick: one pass over orders, answers, stalls and the night; the loop; the daily sweep.
-import book, ceo_decisions, ceo_drop, ceo_movers, ceo_staff  # loaded with the tick's own image: its dispatcher stays if its source changes later
+import book, ceo_decisions, ceo_drop, ceo_movers, ceo_staff, ceo_tell  # kept in the tick's image if sources change
 from tools import score, week  # `ceo.py score` and `week`, and the tick's weekly records: the pass rate, the report
 # The macOS hold: no idle sleep (-i) or sleep on mains power (-s), until this pid ends (-w).
 HOLD = ("caffeinate", "-i", "-s", "-w")
@@ -124,53 +124,24 @@ def sweep(repo, dry=False, tight=False):
             + (f"; kept, with uncommitted changes: {', '.join(kept)}" if kept else ""))
     if not dry: stamp(repo, sweep=line)
     return line
-HOLD_OF = re.compile(r"- `(orders/[^`]+\.md)` (?:is held: |needs attention: |the review |not started: )")  # a run's or review's stop, or a round-cap refusal, in any kernel's words, kept until its family ends
+HOLD_OF = re.compile(r"- `(orders/[^`]+\.md)` (?:is held: |the review |not started: )")  # a run's or review's stop, or a round-cap refusal, kept until its family ends
 def settled(line, families):
     """Whether a Held line is a stop of an order whose family has finished, merged or cut: it holds nothing now."""
     return bool((found := HOLD_OF.match(line)) and families.get(found[1], {}).get("finished"))
 def settled_holds(repo, families, orders=None):  # Held lines of STATUS.md that settled(), or cap refusals that no longer hold
     lines = (repo / "STATUS.md").read_text(encoding="utf-8").split("\n") if (repo / "STATUS.md").is_file() else []
-    return [line for line, held_ in zip(lines, in_held(lines)) if held_ and (settled(line, families) or ceo_asks.stale_cap(repo, line, orders, families, older))]
-def write_return(repo, snapshot, running):
-    """Rewrite the 40-line return screen each pass; exclude it and its temp file in this checkout only."""
-    exclude = repo / git("rev-parse", "--git-path", "info/exclude", cwd=repo).stdout.strip()
-    if b"/RETURN.md" not in (exclude.read_bytes().splitlines() if exclude.is_file() else []):
-        exclude.parent.mkdir(parents=True, exist_ok=True)
-        with open(exclude, "ab") as out:  # the owner's lines kept byte for byte; write_whole's own name, too
-            out.write(b"\n/RETURN.md\n/.RETURN.md.tmp\n")
-    families, plans = own_families(snapshot["orders"]), []  # a line counts by its own rounds, never a namesake's
-    for name, plan in snapshot["plans"].items():
-        found = [families.get(one["path"], {}) for one in plan["orders"]]
-        if plan.get("error"):
-            plans.append(f"- `{name}` {plan['title']}: {plan['error']}")
-        elif not all(family.get("finished") for family in found):
-            plans.append(f"- `{name}` {plan['title']}: {sum(bool(family.get('complete')) for family in found)} of {len(found)} orders merged")
-    asks = [lines[0] + (" (" + "; ".join(line.strip()[2:] for line in lines[1:]) + ")") * bool(lines[1:]) for lines in map(choices, waiting_rows(repo))]
-    stuck = [f"- `{slug}` is eligible and not started since {str(found.get('since'))[:16]}: {found.get('reason')}" for slug, found, _ in unstarted(repo)]
-    bugs = [f"- `{path.relative_to(repo)}`" for path in sorted((repo / "bugs").glob("*.md")) if not re.search(r"^## Closed$", path.read_text(encoding="utf-8", errors="replace"), re.M)]
-    happened = [f"- {str(one.get('time'))[:16]} {'held' if one.get('event') == 'stalled' else one.get('event')} {one.get('slug') or '-'}: {one.get('sentence')}"
-                for one in events(repo)[0][::-1][:7]]
-    dev = settings(repo).get("dev_url")
-    links = [f"- dev: {dev}"] * bool(dev)
-    word = ("needs you" if asks else "working" if running else "held" if stuck else "done" if snapshot["plans"] and not plans else "idle")
-    text = [f"# {repo.name}: {word}", f"Written {now()}; STATUS.md holds every line."]
-    for heading, found, most in (("## Plans", plans, 6), ("## Waiting for your word", asks, 8), (NEEDS, stuck, 2),
-                                 ("## Open bugs", bugs, 3), ("## What happened, newest first", happened, 7),
-                                 ("## Links", links, 2)):
-        text += [heading, *found[:most]] + [f"- and {len(found) - most} more"] * (len(found) > most) if found else []
-    write_whole(repo / "RETURN.md", "\n".join(text) + "\n")
-def tick_pass(repo, args, children):
+    return [line for line, held_ in zip(lines, in_held(lines)) if held_ and (settled(line, families) or ceo_asks.stale_cap(repo, line, orders, families))]
+def tick_pass(repo, args, children, cache=None):
     """Sweep daily, and at once below the disk floor, recover, take cuts and answers, push, review, merge, pull,
     start eligible orders and write status."""
+    import board
     started = now()  # read once: the retry day and both status times come from this instant
-    ceo, remote = repo / ".ceo", origin(repo)
-    cache = {}
+    ceo, remote, cache = repo / ".ceo", origin(repo), {} if cache is None else cache
     heal(repo)
-    spell_cuts(repo)  # before any reader of records: what older kernels spelled otherwise, a .cut on main
     due, tight = time.time() - footprint(ceo / "last-sweep")[0] >= DAY, low_disk(repo)  # tight: before any start is refused
     if due or tight:
         if due:
-            (ceo / "last-sweep").touch()  # first: a sweep that fails is tried again a day later
+            (ceo / "last-sweep").touch()  # first: a failed sweep waits a day
         sweep(repo, tight=tight)
     for slug, outcome in recover(repo, args.timeout):
         print(f"ceo: recovered {slug}: {outcome}", flush=True)
@@ -226,8 +197,6 @@ def tick_pass(repo, args, children):
                     progress = datetime.fromisoformat(found["time"]).timestamp()
                 if ended.get(waiting.stem, 0) > progress:
                     waiting.unlink(missing_ok=True)
-        if found.get("night"):  # the night asks nothing: its old row goes (ring() takes the bell), its draft stays
-            waiting.unlink(missing_ok=True)
     reap_children(children)
     busy = {key for key in children if key[0] != "door"} | {(kind, slug) for kind, slug, _ in at_work(repo)}
     busy |= {("night", "")} if held(ceo / "locks" / "night.lock") else set()  # a night another tick started
@@ -246,17 +215,15 @@ def tick_pass(repo, args, children):
             queued.update({slug: why} if why and FLOOR.match(why) else {})  # a floor's queue, said as a run's, kept off ## Plans
     if (remote and ("door", "") not in children and not held(ceo / "locks" / "door.lock") and door_runs(repo, busy)):
         start(repo, "door", None, args, children, busy, "")
-    # After the pull and before filed orders start, so a run started next has the page; an origin unread waits.
-    seed_lessons(repo, main_ref := "refs/remotes/origin/main" if fetched else None if remote else "refs/heads/main")
+    main_ref = "refs/remotes/origin/main" if fetched else None if remote else "refs/heads/main"  # an origin unread waits
     score.weekly(repo, main_ref)  # last week's first-review pass rate, once, on a main that keeps results/
     week.weekly(repo, main_ref, children, args.worker)  # the kernel's own Sunday report, built by a child, then recorded
     bug_moves(repo)  # after the pull, so an order it files is in the folder, and before filed orders start
-    chute(repo)  # and each finished run's lessons on the kernel, to the owner's inbox and the bug door
+    cache.pop("readings", None)  # orders were filed since
     join_moves(repo, cache)  # and the join round of each conflict the door met
     fix_moves(repo, cache)  # and the fix round of each fresh failed review below round_cap
     rebuild_moves(repo, cache)  # and the next round of each dependent whose parent's work will not land
-    recheck_moves(repo, args.timeout)  # and the done-when, once more, of each dependent whose parent's work landed
-    scale_moves(repo, main_ref, cache)
+    cache.pop("readings", None)
     if source := rev(repo, "refs/remotes/origin/main") if fetched else None:
         cache["origin", repo] = source
         for path in sorted(p for p in source_orders(repo, source, cache) if p.endswith(".cut")): stop_cut(repo, Path(path).stem, children, cut_seen, tell=False)
@@ -271,13 +238,13 @@ def tick_pass(repo, args, children):
     decision, tried = decide_plans(snapshot), {}  # each eligible order: why it did not start, "" once it did
     after = next((f"{why}; that review goes before a new build" for why in queued.values()), "")  # a share freed since is its own
     for path in [*decision["start"], *decision["alone"], *decision["capped"]]:
-        slug, carry = slugify(Path(path).stem), decision["carries"].get(path)  # its parent's reading, taken again before it starts
+        slug, carry = slugify(Path(path).stem), decision["carries"].get(path)  # its parent's reading, taken anew
         why = "" if ("run", slug) in busy else "its parent holds no CEO's yes now, or origin's main cannot be read" if carry and not (
             (reading := parent_reading(repo)) and reading(carry["order"])[1] == carry) else start(
             repo, "run", repo / path, args, children, busy, slug, source=source, planned=path in decision["start"], cache=cache, carries=carry and carry["slug"], after=after)
         if why is not None: tried[path] = why
     ceo_movers.redraft(repo, children)
-    if main_ref: book.close_built(repo); book.put_unbooked(repo); book.put_missing(repo)  # after the starts: a done record never delays a start nor moves its commit
+    if main_ref: book.close_built(repo, args.timeout, cache); book.put_unbooked(repo); book.put_missing(repo)  # after the starts, which no done record delays
     book.wake(repo, main_ref, children)  # after the starts too: the checker's count when due, and the pins a merge fixed
     if not after: night_due(repo, args, children, busy)  # last: the owner's orders go first
     if busy <= working: healthy(repo, worker, answers=False)  # no agent started to meet a dead login: no answer stands in, so it shows at once
@@ -299,17 +266,16 @@ def tick_pass(repo, args, children):
     unfiled += [f"- `{path}` is filed and cannot start: {snapshot['orders'][path]['invalid'].rstrip('.')}: mend it" for path in decision["invalid"]]
     unfiled += shared_numbers(snapshot["orders"])
     readiness(repo, {**ceo_movers.stuck(repo, snapshot, decision), **ceo_asks.join_capped(snapshot["orders"], ended), **queued, **{slugify(Path(path).stem): why for path, why in tried.items()}}, live)
-    missing = unlisted(repo)  # off the fleet: no card, no bell reaches the owner
-    stamp(repo, [line for _, line in shown if not settled(line, ended)] + unfiled + [UNLISTED] * missing,
-          {"## Plans": plans, RUNNING: running, WAITING: asks, THEIRS: theirs}, remove=settled_holds(repo, ended, snapshot["orders"]) + [UNLISTED] * (not missing), anew=ANEW,
+    stamp(repo, [line for _, line in shown if not settled(line, ended)] + unfiled,
+          {"## Plans": plans, RUNNING: running, WAITING: asks, THEIRS: theirs}, remove=settled_holds(repo, ended, snapshot["orders"]), anew=ANEW,
           tick=f"Last tick: {started}", health=f"Health: {started}, {login}, {retries} retries today",
           free=f"Free: disk {shutil.disk_usage(repo).free / GB:.1f} GB, RAM {free_ram() / GB:.1f} GB",
           behind=f"main is {behind} behind origin" if behind else "", night=night_line(repo), orders=source_line)
-    said = unmapped(repo, (seen := open_intents(repo), read := once())[0][2] and plan_snapshot(repo, seen[0], cache, False, seen[3], read), seen, read)
+    said = unmapped(repo, (seen := open_intents(repo))[2] and board.drawing(repo, *seen, cache)[1]["snapshot"], seen)
     stamp(repo, ["- " + line for _, line in said], anew=UNMAPPED)  # from the board's commit and cut markers, not the starts'
-    write_return(repo, snapshot, running)  # from what this pass wrote: the owner's screen on his return
     for path, line in shown:  # after the line is written: a pass cut off between writes it once more
         edit_record(path, lambda record: {**record, "shown": line})
+    cache["snapshot"] = snapshot
     return source
 def hold_awake():
     """On macOS, start caffeinate for this process's lifetime; report its absence and keep working."""
@@ -343,17 +309,16 @@ def tick(args):
     children = {}  # (kind, slug) -> running children
     try:
         while True:
-            stopped = ""
-            read = []  # the main this pass held orders from: plan refusals read it
-            try: read = [tick_pass(repo, args, children)]
-            except (OSError, Refused) as err:  # a ceo.toml that cannot be read stops one pass
-                stopped = str(err)
+            stops, cache = [], {}  # what cut it short; its readings
+            try: tick_pass(repo, args, children, cache)
+            except (OSError, ImportError, Refused) as err:  # a ceo.toml that cannot be read stops one pass
+                stops.append(err)
                 print(f"ceo: this pass stopped early: {err}", file=sys.stderr, flush=True)
             try:
-                spell = idle_spell(repo, snapshot := watch_stalls(repo), time.time())
+                spell = idle_spell(repo, snapshot := watch_stalls(repo), time.time(), cache)
                 stamp(repo, ["- " + spell["said"]] if spell else [], anew=IDLE)  # once while it lasts, gone after
                 ceo_movers.aside(repo)
-                stop = [one for one in (spell, ceo_movers.stop(repo), *ceo_movers.broken(repo, *read)) if one]
+                stop = [one for one in (spell, ceo_movers.stop(repo, snapshot), *ceo_movers.broken(repo, cache.get("snapshot"))) if one]
                 pending = (any((repo / ".ceo/stalls").glob("*.json")) or any(not path.with_name("applied.json").exists()
                            for path in (repo / ".ceo/decisions").glob("*/stall.json"))) or bool(stop)
                 # An empty ceo command decides nothing: said once, in the log and STATUS.md, until ceo.toml names one.
@@ -364,20 +329,22 @@ def tick(args):
                     with open(repo / ".ceo" / "tick.log", "ab") as log:
                         mark(log, "ceo.toml names no ceo command: no stalled order is decided until it names one")
                     stamp(repo, [NO_CEO])
-                elif (said or older(NO_CEO) in lines) and not empty:
+                elif said and not empty:
                     stamp(repo, remove=[NO_CEO])
                 if pending and not empty:
                     ceo_decisions.dispatch(repo, args.timeout, children, stop)
-                ring(repo, snapshot)  # last: an idle intent's bell counts from its wake
+                ring(repo, snapshot, cache=cache)  # last: an idle intent's bell counts from its wake
                 ceo_staff.tend(repo, children)
-            except (OSError, Refused) as err:
-                if str(err) != stopped: print(f"ceo: stalls could not be read: {err}", file=sys.stderr, flush=True)
-            update_kernel(repo, failed=stopped)
+                ceo_tell.retry(repo)
+            except (OSError, ImportError, Refused) as err:
+                if str(err) not in map(str, stops): print(f"ceo: stalls could not be read: {err}", file=sys.stderr, flush=True)
+                stops.append(err)
+            update_kernel(repo)
             if args.every is None: return 0
             if started is not None:
-                restart_kernel(repo, children, started, rejected, seen)
+                restart_kernel(repo, children, started, rejected, seen, stops)
             time.sleep(args.every)
     except KeyboardInterrupt:
         return 130
-    except Exception as err:  # any pass that fails: a kernel copy on trial goes back before this tick dies
-        update_kernel(repo, failed=repr(err)); raise
+    except Exception:  # a tick that dies every pass still fetches its mend
+        update_kernel(repo); raise

@@ -1,6 +1,5 @@
 """One spelling of cut: the .cut beside its order. The kernel's code reads and writes no other, the bug door writes
-its cuts so, and spell_cuts, the conversion each host's tick runs, makes the older spellings left in its records
-.cut files on main in one commit, then takes their notes out."""
+its cuts so, and what an older kernel spelled otherwise is passed over: it starts nothing and is never rewritten."""
 import ast
 import contextlib
 import io
@@ -25,13 +24,13 @@ REPORT = "# Bug 7\n\nFingerprint: f\n\n## Reported\n\n### 2026-12-01 10:00, from
 
 
 def old_forms(path):
-    """Each old spelling of a cut in a file's code, outside spell_cuts and the board's maps (whose `closed` says how an
-    intent closed, never a cut): a closed note written or read, its copy in a tombstone, a bare tombstone {"merged": None}."""
+    """Each old spelling of a cut in a file's code, outside the board's maps (whose `closed` says how an
+    intent closed, never a cut) and the talk's state (a CEO's chat not open now): a closed note written or read, its copy in a tombstone, a bare tombstone {"merged": None}."""
     found, todo = [], [ast.parse(path.read_text(encoding="utf-8"))]
     while todo:
         parent = todo.pop()
         for node in ast.iter_child_nodes(parent):
-            if isinstance(node, ast.FunctionDef) and (node.name == "spell_cuts" or (path.name, node.name) == ("board.py", "maps")):
+            if isinstance(node, ast.FunctionDef) and (path.name, node.name) in (("board.py", "maps"), ("talk.py", "state")):
                 continue
             todo.append(node)
             if (isinstance(node, ast.Constant) and node.value == "closed" or isinstance(node, ast.keyword) and node.arg == "closed"
@@ -42,13 +41,10 @@ def old_forms(path):
 
 
 class Code(unittest.TestCase):
-    def test_the_kernels_code_spells_a_cut_one_way_and_converts_the_old_ones_in_one_place(self):
+    def test_the_kernels_code_spells_a_cut_one_way(self):
         code = [path for folder in (HERE, HERE / "ears", HERE / "tools") for path in sorted(folder.glob("*.py"))
                 if not path.name.startswith("test_")]
         self.assertEqual([where for path in code for where in old_forms(path)], [])
-        self.assertEqual([path.name for path in code if "def spell_cuts(" in path.read_text(encoding="utf-8")], ["ceo_records.py"])
-        tick = (HERE / "ceo_tick.py").read_text(encoding="utf-8").split("\ndef tick_pass(", 1)[1]
-        self.assertLess(tick.index("spell_cuts(repo)"), min(tick.index(name) for name in ("sweep(", "recover(", "bug_moves(")))
 
 
 class Scene(test_tick.TickCase):
@@ -62,93 +58,33 @@ class Scene(test_tick.TickCase):
     def head(self):
         return self.git("rev-parse", "main")
 
-    def added(self, before):
-        """{path: text} of what main's commits after before added."""
-        names = self.git("diff", "--name-only", "--diff-filter=A", before, "main").split()
-        return {name: self.git("show", f"main:{name}") + "\n" for name in names}
-
     def call(self, function, *args):
         """function(*args) in this process, as the tick calls it, with the scratch environment."""
         with patch.dict(os.environ, self.env), contextlib.redirect_stdout(io.StringIO()) as said:
             return function(*args), said.getvalue()
 
 
-class Conversion(Scene):
-    def test_each_old_spelling_becomes_its_orders_cut_in_one_commit_then_its_note_goes_and_a_second_pass_does_nothing(self):
-        for name in ("001-result-note", "002-tombstone-note", "003-bare", "004-cut-before", "005-bare-cut", "006-merged"):
-            self.commit_order(f"{name}.md")
-        self.commit_order("004-cut-before.cut", "cut on the owner's word.\n")
-        self.commit_order("005-bare-cut.cut", "cut on the owner's word.\n")
-        merged = self.head()
-        records = {
-            "001": self.record("runs/001-result-note/result.json",
-                               {"order": "orders/001-result-note.md", "state": "failed", "closed": "dropped on its CEO's word"}),
-            "002": self.record("swept/002-tombstone-note", {"merged": None, "failed": True, "closed": "detail added"}),
-            "003": self.record("swept/003-bare", {"merged": None}),
-            "004": self.record("swept/004-cut-before", {"merged": None, "closed": "dropped on its CEO's word"}),
-            "005": self.record("swept/005-bare-cut", {"merged": None}),
-            "006": self.record("swept/006-merged", {"merged": merged}),
-            "007": self.record("swept/007-never-filed", {"merged": None, "closed": "dropped on its CEO's word"}),
-            "008": self.record("runs/008-gone/result.json", {"order": "orders/008-gone.md", "state": "failed", "closed": "x"}),
-        }
-        untouched = {key: records[key].read_bytes() for key in ("003", "005", "006")}
-        self.call(ceo_records.spell_cuts, self.repo)
-        self.assertEqual(self.git("rev-list", "--count", f"{merged}..main"), "1", "the conversion is one commit")
-        self.assertEqual(self.added(merged), {"orders/001-result-note.cut": "dropped on its CEO's word.\n",
-                                              "orders/002-tombstone-note.cut": "detail added.\n",
-                                              "orders/003-bare.cut": "swept unmerged.\n"})
-        self.assertTrue((self.repo / "orders/003-bare.cut").is_file(), "the folder, on main, follows it")
-        read = {key: ceo.read_json(path) for key, path in records.items()}
-        self.assertEqual(read["001"], {"order": "orders/001-result-note.md", "state": "failed", "moved": "dropped on its CEO's word"})
-        self.assertEqual((read["002"], read["004"], read["007"]), ({"merged": None, "failed": True}, {"merged": None}, {"merged": None}))
-        self.assertEqual(read["008"], {"order": "orders/008-gone.md", "state": "failed", "moved": "x"})
-        self.assertEqual({key: records[key].read_bytes() for key in untouched}, untouched)
-        cuts = {path: row["cut"] for path, row in ceo.order_snapshot(self.repo, "main").items()}
-        self.assertEqual([path for path, cut in sorted(cuts.items()) if cut], [f"orders/00{n}-{name}.md" for n, name in (
-            (1, "result-note"), (2, "tombstone-note"), (3, "bare"), (4, "cut-before"), (5, "bare-cut"))])
-        landed, kept = self.head(), {path: path.read_bytes() for path in records.values()}
-        with patch.object(ceo_records, "record_on_main", side_effect=AssertionError("a pass with nothing to convert recorded")):
-            self.call(ceo_records.spell_cuts, self.repo)
-        self.assertEqual((self.head(), {path: path.read_bytes() for path in records.values()}), (landed, kept))
-
-    def test_a_results_note_outweighs_the_bare_tombstone_of_the_same_order(self):
-        slug, why = "001-result-and-swept", "dropped on its CEO's word"
-        self.commit_order(f"{slug}.md")
-        before = self.head()
-        result = self.record(f"runs/{slug}/result.json", {"order": f"orders/{slug}.md", "state": "failed", "closed": why})
-        swept = self.record(f"swept/{slug}", {"merged": None})
-        self.call(ceo_records.spell_cuts, self.repo)
-        self.assertEqual(self.added(before), {f"orders/{slug}.cut": why + ".\n"}, "the note's words, not 'swept unmerged'")
-        self.assertEqual((ceo.read_json(result), ceo.read_json(swept)),
-                         ({"order": f"orders/{slug}.md", "state": "failed", "moved": why}, {"merged": None}))
-
-    def test_a_refused_commit_keeps_every_note_for_a_later_pass_and_the_bug_door_asks_nothing_again_meanwhile(self):
-        slug, said = "001-bug-1-reproduce", "detail added, and orders/002-bug-1-reproduce.md tries again"
+class Old(Scene):
+    def test_a_cut_an_older_kernel_noted_starts_nothing_moves_no_bug_and_stays_as_it_lies(self):
         (self.repo / "bugs").mkdir()
-        (self.repo / "bugs/1.md").write_text(REPORT.replace("Bug 7", "Bug 1"))
-        self.commit_order(f"{slug}.md", "# Bug 1: reproduce\n")
-        self.commit_order("002-bug-1-reproduce.md", "# Bug 1: reproduce\n")
-        origin = self.tmp / "origin.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True, env=self.env)
-        self.git("remote", "add", "origin", str(origin))
-        self.git("push", "-q", "origin", "main")
-        hook = origin / "hooks" / "pre-receive"
-        hook.write_text("#!/bin/sh\necho main is held >&2\nexit 1\n")
-        hook.chmod(0o755)
-        result = self.record(f"runs/{slug}/result.json", {"order": f"orders/{slug}.md", "state": "failed", "closed": said})
-        before = self.head()
-        _, told = self.call(ceo_records.spell_cuts, self.repo)
-        self.assertIn("ceo: old cuts stay in their records for a later pass: the conversion of old cuts is not saved:", told)
-        self.assertEqual((self.head(), self.git("rev-parse", "origin/main")), (before, before))
-        # The note stays for the later pass, and the run is marked moved at once: the bug door, which reads no note,
-        # passes it by meanwhile instead of putting its open bug to the CEO again.
-        self.assertEqual(ceo.read_json(result), {"order": f"orders/{slug}.md", "state": "failed", "closed": said, "moved": said})
-        self.call(ceo_records.bug_moves, self.repo)
-        self.assertFalse((self.repo / ".ceo/waiting" / f"{slug}.json").exists(), "the bug door asked about it again")
-        hook.unlink()
-        self.call(ceo_records.spell_cuts, self.repo)
-        self.assertEqual(self.git("--git-dir", str(origin), "show", f"main:orders/{slug}.cut"), said + ".")
-        self.assertEqual(ceo.read_json(result), {"order": f"orders/{slug}.md", "state": "failed", "moved": said})
+        for n, tail in ((1, "\n## Closed\n\n2026-12-01 11:00: dropped on its CEO's word.\n"), (2, "")):
+            (self.repo / f"bugs/{n}.md").write_text(REPORT.replace("Bug 7", f"Bug {n}") + tail)
+        # Bug 1 was dropped; bug 2's detail filed its next order, since swept unmerged.
+        slugs = ("001-bug-1-reproduce", "002-bug-2-reproduce", "003-bug-2-reproduce", "004-noted", "005-bare")
+        for slug in slugs:
+            self.commit_order(f"{slug}.md")
+        runs = {"001-bug-1-reproduce": "dropped on its CEO's word", "004-noted": "dropped on its CEO's word",
+                "002-bug-2-reproduce": "detail added, and orders/003-bug-2-reproduce.md tries again"}
+        paths = [self.record(f"runs/{slug}/result.json", {"order": f"orders/{slug}.md", "state": "failed", "closed": why})
+                 for slug, why in runs.items()]
+        paths += [self.record("swept/003-bug-2-reproduce", {"merged": None}), self.record("swept/005-bare", {"merged": None})]
+        before, kept = self.head(), {path: ceo.read_json(path) for path in paths}
+        for _ in range(2):
+            self.assertNotIn("ceo: started", self.tick("--worker", self.model("build")))
+        self.assertEqual(self.head(), before, "a tick committed on main")
+        self.assertEqual({path: {key: value for key, value in ceo.read_json(path).items() if key != "shown"} for path in paths}, kept)
+        self.assertEqual(list((self.repo / ".ceo").glob("waiting/*.json")), [], "a bug was put to its CEO again")
+
 
 class Answers(Scene):
     """Its CEO's word on a bug that cannot be reproduced cuts the failed order by its .cut, in the commit that moves
@@ -208,6 +144,7 @@ class Closed(test_tick.TickCase):
         dropped, failed, merged = "001-bug-1-reproduce", "002-control", "003-merged"
         for slug in (dropped, failed, merged):
             self.commit_order(f"{slug}.md")
+        self.commit_order(f"{dropped}.cut", "swept unmerged.\n")  # as an earlier kernel's tick left it on main
         state = self.repo / ".ceo"
         (state / "swept").mkdir(parents=True)
         # Before closure reasons were retained, these were the complete sweep records.
@@ -217,8 +154,6 @@ class Closed(test_tick.TickCase):
         result.parent.mkdir(parents=True)
         ceo.write_json(result, dict(order=f"orders/{failed}.md", state="failed", reason="Could not reproduce"))
         self.assertNotIn("started the run", self.tick("--worker", self.model("build")))
-        self.assertEqual((self.repo / "orders" / f"{dropped}.cut").read_text(), "swept unmerged.\n")  # the tick converted it
-        self.assertIn(f"orders/{dropped}.cut", self.git("show", "--name-only", "--format=", "main").split())
         (state / "ready").mkdir(exist_ok=True)
         for slug in (dropped, failed, merged):
             ceo.write_json(state / "ready" / f"{slug}.json", {"since": ceo.now(), "reason": ""})

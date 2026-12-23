@@ -107,6 +107,7 @@ class Model(TickCase):
         folder, found = shop.parent, read(shop)
         # A second CEO, the same project stopped 150 minutes before the page's time, its file reached just now.
         at = datetime.now(timezone.utc)
+        del found["staff"]  # as an older kernel writes it
         rows = [dict(row, kind="blocker", act="Add the key", shows=5) if row.get("state") == "waiting" else row for row in found["status"]["rows"]]
         quiet = dict(found, ceo="quiet", last_tick=(at - timedelta(minutes=150)).isoformat(), status=dict(found["status"], rows=rows))
         (folder / "quiet.json").write_text(json.dumps(quiet, ensure_ascii=False))
@@ -114,15 +115,16 @@ class Model(TickCase):
         self.assertEqual([(one["name"], one["online"]) for one in got["ceos"]], [("shop", True), ("quiet", False)])
         self.assertEqual((got["unreadable"], got["feed"]["stale"]), ([], False))
         mine = got["ceos"][0]
+        self.assertIsNone(got["ceos"][1]["staff"], "a file that does not say is taken for a project without staff")
         self.assertEqual((mine["bad"], found["unreadable"]), (1, [".ceo/runs/008-broken/result.json"]))
         self.assertEqual(mine["book"], found["book"])
         self.assertEqual([row["slug"] for row in mine["desk"]["asked"]], ["003-waiting"])
         asked = got["ceos"][1]["desk"]["asked"]  # an ask's kind, link and act: each a string, else null
         self.assertEqual([(one["slug"], one["kind"], one["shows"], one["act"]) for one in asked], [("003-waiting", "blocker", None, "Add the key")])
         self.assertEqual(set(got), {"dir", "error", "feed", "ceos", "unreadable", "fleet"})
-        self.assertEqual(set(mine), {"name", "file", "host", "tick", "reached", "answered", "age", "fresh", "online",
-                                     "resting", "bad", "book", "busy", "desk", "staff"})
-        self.assertEqual(mine["staff"], [], "a status file without staff lists none, for the line's chooser")
+        self.assertEqual(set(mine), {"name", "file", "host", "tick", "reached", "answered", "age", "online",
+                                     "resting", "bad", "book", "busy", "desk", "live", "landed", "staff"})
+        self.assertEqual(mine["staff"], [], "a project without staff has none, which its file says")
         self.assertIs(mine["busy"], True, "two open intents are open work")
         self.assertEqual(set(mine["desk"]), {"asked"})
         self.assertEqual(got["fleet"], {"reached": 2, "of": 2})

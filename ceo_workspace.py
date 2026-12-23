@@ -1,22 +1,22 @@
 from ceo_orders import *  # Where and whether a model runs: the floors, a clean environment, worktrees, clones, checks.
-import ceo_scope as _ceo_scope  # kept out of the chain of import *
+import ceo_scope as _scope  # kept out of the chain of import *
 # An agent CLI's flags that keep it to its folder; claude-auto is claude, whichever account it picks.
 ISOLATION = {"claude": "--setting-sources project", "claude-auto": "--setting-sources project"}
 ROUTING = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")  # the owner's own
 ROUTING += ("OPENAI_BASE_URL", "GOOGLE_GEMINI_BASE_URL")  # Codex's and Gemini's; their API keys are their login
 VENDORS = {"codex": "openai", "gemini": "google", "sol": "openai"}  # a program's vendor where vendor.<program> names none
 KERNEL_CREDENTIALS = ("GH_TOKEN", "GITHUB_TOKEN", "TELEGRAM_BOT_TOKEN")
+_STRIP = (*KERNEL_CREDENTIALS, "CEO_BUILT_BY", "CEO_ORDER_BASE")
 def order_active(repo, slug, source=None, for_merge=False, cache=None):
     """Whether slug's order is active in the folder, its source and origin's main as last fetched."""
     path = read_json(repo / ".ceo" / "runs" / slug / "result.json").get("order") or f"orders/{slug}.md"
     cut, cache = str(Path(path).with_suffix(".cut")), {} if cache is None else cache
     if (repo / cut).exists(): return False
     if ("origin", repo) not in cache: cache["origin", repo] = rev(repo, "refs/remotes/origin/main")
-    return all(not (ref and cut in source_orders(repo, ref, cache)) and round_active(o := order_snapshot(repo, ref, cache), order_families(o), path, for_merge) for ref in dict.fromkeys((None, source, cache["origin", repo] or None)))
+    return all(not (ref and cut in source_orders(repo, ref, cache)) and round_active(*order_reading(repo, ref, cache), path, for_merge) for ref in dict.fromkeys((None, source, cache["origin", repo] or None)))
 def check_environment(env=None):
     """Keep the check's environment, except credentials reserved for the kernel."""
-    return {name: value for name, value in (os.environ if env is None else env).items()
-            if name not in (*KERNEL_CREDENTIALS, "CEO_BUILT_BY", "CEO_ORDER_BASE")}
+    return {name: value for name, value in (os.environ if env is None else env).items() if name not in _STRIP}
 def rider_base(checks, before, after, joined, lock):
     """In checks (at joined), return the ancestor commit whose diff to HEAD is this rider's own files."""
     if after == joined or (m := git("merge-tree", "--write-tree", f"--merge-base={after}", before, joined, cwd=checks, pass_fds=(lock,), errors="surrogateescape")).returncode or not (t := m.stdout.splitlines()[:1]): return before
@@ -63,7 +63,7 @@ def wait_recheck(repo):
 def node_env(repo, target, env=None):
     try: return runtime.node_env(repo, target, settings(repo), env)
     except ValueError as err: raise Refused(str(err)) from None
-def completion_checks(repo, script, checks, timeout, survivors, **bounded):
+def completion_checks(repo, script, checks, timeout, survivors, *, carries=None, **bounded):
     """Judge each (worktree, log, record), retrying only failures once and keeping each output tail."""
     base_env = check_environment(bounded.get("env"))
     for tree, _, record in checks:
@@ -72,12 +72,13 @@ def completion_checks(repo, script, checks, timeout, survivors, **bounded):
         record["uncommitted"] = bool(left.returncode or left.stdout.strip())
         record["done_when_runs"] = []
     if checks:
-        try: bounded["env"] = node_env(repo, checks[0][0], base_env)
+        tree, _, rec = checks[0]
+        try: bounded["env"] = node_env(repo, tree, _scope.carried_env(tree, carries or rec.get("carries"), base_env))
         except Refused as err:
             for _, log, record in checks:
                 mark(log, f"done-when: {err}"); record.update(done_when_exit=None, reason=record.get("reason") or str(err))
             return
-    script = _ceo_scope.scope_block(script)
+    script = _scope.scope_block(script)
     for attempt in range(2):
         offsets = []
         for _, log, _ in checks:
@@ -243,11 +244,23 @@ def pressure():
         some = float(re.search(r"^some avg10=([\d.]+)", Path("/proc/pressure/memory").read_text(), re.M)[1])
         return f"some task waited on memory {some:g} % of the last 10 s" if some >= 10 else ""
     return ""
+def check_load(cap):
+    """Whether the start rests on a sample of the processor: only at or above cap. Refused when under a quarter is idle."""
+    try: load = os.getloadavg()[0]
+    except (AttributeError, OSError): return False
+    if load < cap: return False
+    if (idle := idle_percent()) is not None and idle >= 25: return True
+    raise Refused(f"the machine's load is high: one-minute load {load:.2f} (cap {cap:g})" + (f", processor {idle} % idle" if idle is not None else ""))
+def memory_use():
+    """(the machine's memory budget in GB, the GB its agents hold of it)."""
+    budget = settings(home(), "machine.toml").get("memory_budget_gb", os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / GB)
+    return budget, sum(int(share.read_text() or 0) for share in (home() / "memory").glob("*") if held(share))
 def draw(repo, kind, slug, shares=1):
     """Draw shares GB for an agent from the machine's one memory budget, memory_budget_gb in $CEO_HOME/
     machine.toml (its RAM by default), one CEO at a time: the share's descriptor, newly drawn or inherited,
     or None if only another process holds it. Refused while swapping (unless ram_floor_gb is 0), while
-    one-minute load is at or above load_cap (CPU count by default; 0 disables it), or while budget is spent."""
+    one-minute load is at or above load_cap (CPU count by default; 0 disables it) and under a quarter of the
+    processor is idle (or that cannot be read), or while budget is spent."""
     mine = home() / "memory" / f"{hashlib.sha256(str(repo).encode()).hexdigest()[:12]}.{kind}.{slug}"
     if held(mine):  # handed down: tick and child decide once, so a refused start spawns nothing
         for path in Path("/dev/fd").glob("[0-9]*"):
@@ -256,30 +269,31 @@ def draw(repo, kind, slug, shares=1):
                     return fd
         return None
     mine.parent.mkdir(parents=True, exist_ok=True)
-    with open(home() / "memory.lock", "a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # every CEO of this machine reads and draws the budget in turn
-        conf, budget = settings(repo), settings(home(), "machine.toml").get(
-            "memory_budget_gb", os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / GB)
-        cap = conf["load_cap"] if "load_cap" in conf else (os.cpu_count() or 1)
-        if type(cap) not in (int, float) or not 0 <= cap < float("inf"): raise Refused("load_cap in ceo.toml must be a nonnegative number")
-        if not isinstance(budget, (int, float)): raise Refused("memory_budget_gb in $CEO_HOME/machine.toml is not a number")
-        drawn = sum(int(share.read_text() or 0) for share in mine.parent.iterdir() if held(share))
-        if conf.get("ram_floor_gb", 4) and (why := pressure()): raise Refused(f"the machine is swapping: {why}")
-        with contextlib.suppress(AttributeError, OSError):
-            if cap and (load := os.getloadavg()[0]) >= cap: raise Refused(f"the machine's load is high: one-minute load {load:.2f} (cap {cap:g})")
-        if drawn + shares > budget:
-            raise Refused(f"the machine's memory budget is spent: its agents hold {drawn} of {budget:g} GB "
-                          f"(memory_budget_gb in $CEO_HOME/machine.toml), and this {kind} needs {shares}")
-        share = claim(mine)
-        mine.write_text(str(shares))
-        return share
+    conf = settings(repo)
+    cap = conf["load_cap"] if "load_cap" in conf else (os.cpu_count() or 1)
+    if type(cap) not in (int, float) or not 0 <= cap < float("inf"): raise Refused("load_cap in ceo.toml must be a nonnegative number")
+    drawn_at = lambda: {share.name: share.stat().st_mtime_ns for share in mine.parent.iterdir()}  # each draw writes its share
+    while True:
+        before = drawn_at()
+        sampled = cap and check_load(cap)  # a second long, so never under the lock every CEO of this machine waits for
+        with open(home() / "memory.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # every CEO of this machine reads and draws the budget in turn
+            if sampled and drawn_at() != before: continue  # another start drew since: its work is not in this sample
+            budget, drawn = memory_use()
+            if not isinstance(budget, (int, float)): raise Refused("memory_budget_gb in $CEO_HOME/machine.toml is not a number")
+            if conf.get("ram_floor_gb", 4) and (why := pressure()): raise Refused(f"the machine is swapping: {why}")
+            if drawn + shares > budget:
+                raise Refused(f"the machine's memory budget is spent: its agents hold {drawn} of {budget:g} GB "
+                              f"(memory_budget_gb in $CEO_HOME/machine.toml), and this {kind} needs {shares}")
+            share = claim(mine)
+            mine.write_text(str(shares))
+            return share
 def call_held(repo, model):
     """Why a call of model the tick starts (a probe, the decider, a writer, a check, a trial, the week) is held now, or "":
     the machine's memory budget is spent, or model's vendor is under its quota floor. A drain holds them all (bug 243)."""
     if not model: return ""
     with contextlib.suppress(Refused, OSError, ValueError, TypeError):
-        budget = settings(home(), "machine.toml").get("memory_budget_gb", os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / GB)
-        drawn = sum(int(share.read_text() or 0) for share in (home() / "memory").glob("*") if held(share))
+        budget, drawn = memory_use()
         if isinstance(budget, (int, float)) and drawn + 1 > budget:
             return f"the machine's memory budget is spent: its agents hold {drawn} of {budget:g} GB"
     with contextlib.suppress(Refused, OSError, ValueError, TypeError):
@@ -304,14 +318,12 @@ def clean(repo, model):
     """The command line (None without a model) and environment model starts with, to see only this
     repository: its CLI's isolation, no kernel credentials, routing only as ceo.toml's keep_env names it."""
     keep = str(settings(repo).get("keep_env", "")).split()
-    env = {name: value for name, value in os.environ.items()
-           if name not in (*KERNEL_CREDENTIALS, "CEO_BUILT_BY", "CEO_ORDER_BASE") and (name in keep or name not in ROUTING)}
+    env = {name: value for name, value in os.environ.items() if name not in _STRIP and (name in keep or name not in ROUTING)}
     return model and shlex.split(model) + (isolation(repo, model) or []), env
 def dry_environment(repo):
     """A base proof borrows only the kept tick's named environment, never its Python installation."""
     named = ("PATH", "HOME", "CEO_HOME", *str(settings(repo).get("keep_env", "")).split())
-    env = {key: os.environ[key] for key in named
-           if key in os.environ and key not in (*KERNEL_CREDENTIALS, "CEO_BUILT_BY", "CEO_ORDER_BASE", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
+    env = {key: os.environ[key] for key in named if key in os.environ and key not in (*_STRIP, "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
     if virtual := os.environ.get("VIRTUAL_ENV"):
         virtual = Path(os.path.abspath(virtual))
         root = virtual.resolve()
@@ -322,7 +334,7 @@ def dry_environment(repo):
                GIT_AUTHOR_NAME="CEO kernel", GIT_COMMITTER_NAME="CEO kernel",
                GIT_AUTHOR_EMAIL="ceo@localhost", GIT_COMMITTER_EMAIL="ceo@localhost")
     return env
-def dry_run(repo, slug, base, script, log, timeout, survivors, lock, **bounded):
+def dry_run(repo, slug, base, script, log, timeout, survivors, lock, *, carries=None, **bounded):
     """Run the first before-worker proof once in clone()'s clean copy, keeping its exit and tail."""
     copy = repo / ".ceo" / f"{slug}.dry-run"
     record = {"base": base, "exit_code": None, "output": ""}
@@ -337,8 +349,8 @@ def dry_run(repo, slug, base, script, log, timeout, survivors, lock, **bounded):
             record["output"] = f"no copy of commit {base} could be made: {trouble}"
         else:
             since = log.tell()
-            record["exit_code"] = run_bounded(["bash", "-c", script], copy, log, timeout, survivors,
-                                                env=runtime.node_env(repo, copy, settings(repo), dry_environment(repo)), **bounded)
+            env = runtime.node_env(repo, copy, settings(repo), _scope.carried_env(copy, carries, dry_environment(repo)))
+            record["exit_code"] = run_bounded(["bash", "-c", script], copy, log, timeout, survivors, env=env, **bounded)
             log.seek(since)
             record["output"] = "\n".join(log.read().decode("utf-8", errors="replace").splitlines()[-40:])
     except (OSError, ValueError) as err:

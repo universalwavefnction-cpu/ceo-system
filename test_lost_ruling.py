@@ -1,5 +1,6 @@
-"""A ruling is never lost at save: the decider's answer is kept beside its stop and applied again without asking it, and
-the check's verdict is reused while main moved only by records. Real ticks of a stub decider, as test_decide_ticks."""
+"""A ruling is never lost at save: the decider's answer is kept beside its stop and applied again without asking it. Its
+check holds no lock, its gate passes once, and code that moves main asks its done-when once more. Real ticks of a stub
+decider, as test_decide_ticks."""
 import json
 import os
 import shlex
@@ -67,42 +68,154 @@ class LostRuling(test_decide_ticks.RealTicks):
         self.assertEqual(ceo.read_json(folder / "applied.json")["decision"], "cut")
         self.assertTrue((self.repo / "orders/001-stopped.cut").exists())
 
-    def test_a_verdict_is_reused_only_across_records(self):
+    def commit(self, path, text="x\n"):
+        (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / path).write_text(text)
+        self.git("add", "-f", path)
+        self.git("commit", "-qm", path)
+        return self.git("rev-parse", "main")
+
+    def gate(self, body=""):
+        """A ./gate.sh on main that counts its runs; and a done-when that notes the commit it is asked on."""
+        self.gates, self.heads = self.tmp / "gates", self.tmp / "heads"
+        (self.repo / "gate.sh").write_text(f"#!/bin/sh\necho ran >> {shlex.quote(str(self.gates))}\n{body}\n")
+        (self.repo / "gate.sh").chmod(0o755)
+        self.git("add", "gate.sh")
+        self.git("commit", "-qm", "the gate")
+        return f"git rev-parse HEAD >> {shlex.quote(str(self.heads))}"
+
+    def counted(self):
+        return tuple(len(path.read_text().split()) if path.exists() else 0 for path in (self.gates, self.heads))
+
+    def asked_on(self):
+        return self.heads.read_text().split()
+
+    def test_a_verdict_stands_across_records_and_code_asks_only_the_done_when_again(self):
+        order = order_text(self.gate() + "\ntest -f better", title="Better")
         base = self.git("rev-parse", "main")
-        stall, writes = self.stall, {"orders/010-better.md": "x", "decisions.md": "y"}
-        (self.repo / "bugs").mkdir()
-        (self.repo / "bugs/1.md").write_text("# Bug 1\n")
-        (self.repo / "STATUS.md").write_text("status\n")
-        self.git("add", "bugs", "STATUS.md")
-        self.git("commit", "-qm", "records")
-        records = self.git("rev-parse", "main")
-        self.assertTrue(ceo_ruling.records_only(self.repo, base, records, stall, writes))
-        for path, why in (("ceo_tool.py", "code"), ("orders/001-round-2.md", "its own family"),
-                          ("decisions.md", "a file the ruling writes"), ("tools/x.md", "a nested file outside the records")):
-            with self.subTest(why=why):
-                (self.repo / path).parent.mkdir(exist_ok=True)
-                (self.repo / path).write_text(why + "\n")
-                self.git("add", path)
-                self.git("commit", "-qm", why)
-                self.assertFalse(ceo_ruling.records_only(self.repo, records, self.git("rev-parse", "main"), stall, writes), why)
-                self.git("reset", "-q", "--hard", records)
-        self.assertFalse(ceo_ruling.records_only(self.repo, records, base, stall, writes), "main went back")
-        folder = self.repo / ".ceo/decisions" / decisions.identity(stall)
+        for path, code in (("bugs/1.md", False), ("decisions.md", False), ("orders/001-round-2.md", False),
+                           ("ceo_tool.py", True), ("orders/README.md", True), ("tools/x.md", True), ("VISION.md", True)):
+            with self.subTest(path=path):
+                moved = self.commit(path)
+                self.assertEqual(ceo_ruling.recoded(self.repo, base, moved), moved if code else "")
+                self.assertEqual(ceo_ruling.recoded(self.repo, moved, base), base, "main went back")
+                self.git("reset", "-q", "--hard", base)
+        writes = {"orders/010-better.md": order, "decisions.md": "y\n"}
+        folder = self.repo / ".ceo/decisions" / decisions.identity(self.stall)
+        ask = lambda on, raw="{}", timeout=60, **more: ceo_ruling.verdict(self.repo, self.stall, raw, on, writes, order, timeout, **more)
+        with patch.dict(os.environ, self.env):
+            with self.assertRaises(ceo_ruling.Unchecked) as owed:
+                ask(base, timeout=None)
+            self.assertEqual((owed.exception.args, self.counted()), ((False, base, writes, order), (0, 0)))
+            self.assertIsNone(ask(base))
+            self.assertFalse(folder.exists(), "a check alone made its stop a folder")
+            folder.mkdir(parents=True)
+            self.gates.unlink()
+            self.heads.unlink()
+            self.assertIsNone(ask(base))
+            self.assertIsNone(ask(self.commit("bugs/1.md"), timeout=None), "the verdict did not stand across records")
+            self.assertEqual((self.counted(), self.asked_on()), ((1, 1), [base]))
+            code = self.commit("ceo_tool.py")
+            tip = self.commit("bugs/2.md")
+            with self.assertRaises(ceo_ruling.Unchecked) as owed:
+                ask(tip, timeout=None)
+            self.assertEqual(owed.exception.args[:2], (True, tip))
+            self.assertIsNone(ask(tip, timeout=None, again=True), "a done-when asked again once was owed once more")
+            self.assertIsNone(ask(tip))
+            self.assertEqual((self.counted(), self.asked_on()), ((1, 2), [base, code]), "main's code last changed there")
+            self.assertIsNone(ask(self.commit("bugs/3.md"), timeout=None))
+            self.assertIsNone(ask(tip, raw='{"other": 1}'))
+            self.assertEqual(self.counted(), (2, 3), "a verdict was reused for another answer")
+            path = folder / "checked.json"
+            ceo.write_json(path, {**{key: ceo.read_json(path)[key] for key in ("answer", "refused")}, "base": base})
+            self.assertIsNone(ask(tip, raw='{"other": 1}'))
+            self.assertEqual(self.counted(), (2, 4), "a pass an older kernel kept ran the gate again")
+
+    def test_a_refused_gate_runs_again_only_where_code_moved_main(self):
+        order = order_text(self.gate("test -f fixed") + "\ntest -f better", title="Better")
+        base, writes = self.git("rev-parse", "main"), {"orders/010-better.md": order}
+        (self.repo / ".ceo/decisions" / decisions.identity(self.stall)).mkdir(parents=True)
+        ask = lambda on: ceo_ruling.verdict(self.repo, self.stall, "{}", on, writes, order, 60)
+        with patch.dict(os.environ, self.env):
+            for _ in range(2):
+                self.assertIn("./gate.sh exited 1", ask(base))
+            self.assertIn("./gate.sh exited 1", ask(self.commit("bugs/1.md")))
+            self.assertEqual(self.counted(), (1, 0), "a refusal was not kept")
+            self.assertIsNone(ask(self.commit("fixed")))
+            self.assertIsNone(ask(self.commit("ceo_tool.py")))
+        self.assertEqual(self.counted(), (2, 2))
+
+    def test_code_that_moves_main_under_every_check_costs_one_more_done_when_and_no_gate(self):
+        noted = self.gate()
+        land = (f"n=$(wc -l < {shlex.quote(str(self.heads))}); cd {shlex.quote(str(self.repo))}; echo $n > ceo_tool.py; git add ceo_tool.py\n"
+                "git -c user.name=r -c user.email=r@example.invalid commit -qm code\nexit 1")
+        raw = answer("revise", order=order_text(noted + "\n" + land, title="Better"))
+        with patch.dict(os.environ, self.env):
+            entry = decisions.apply(self.repo, self.stall, raw, 60)
+        self.assertEqual(entry["decision"], "revise", entry)
+        self.assertTrue(self.landed("revise"))
+        self.assertEqual(self.counted(), (1, 2))
+
+    def test_no_lock_of_the_project_is_held_while_a_ruling_is_checked(self):
+        raw, seen, run = answer("round", order=order_text(self.gate() + "\ntest -f better")), [], ceo_ruling.ran
+        locks = (".ceo/asks.lock", ".ceo/record.lock", ".ceo/locks/ceo-pen.turn")
+        def watched(*args):
+            seen.append([lock for lock in locks if ceo.held(self.repo / lock)])
+            return run(*args)
+        with patch.dict(os.environ, self.env), patch.object(ceo_ruling, "ran", watched):
+            self.assertEqual(decisions.apply(self.repo, self.stall, raw, 60)["decision"], "round")
+        self.assertEqual(seen, [[], []])
+
+    def test_a_check_killed_after_its_gate_passed_runs_no_second_gate(self):
+        raw = answer("round", order=order_text(self.gate() + "\ntest -f better"))
+        with patch.dict(os.environ, self.env):
+            with patch.object(ceo_ruling, "probe", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                decisions.apply(self.repo, self.stall, raw, 60)
+            self.assertFalse(self.landed("round"))
+            self.commit("ceo_tool.py")
+            self.assertEqual(decisions.apply(self.repo, self.stall, raw, 60)["decision"], "round")
+        self.assertEqual(self.counted(), (1, 1))
+
+    def test_the_owners_word_overtakes_a_ruling_only_when_its_decider_did_not_read_it(self):
+        self.stall["last_progress"] = time.time() - 600  # a stop the guard hands over keeps its record's own time
+        folder = self.repo / ".ceo/decisions" / decisions.identity(self.stall)
         folder.mkdir(parents=True)
-        calls = []
-        check = lambda: calls.append(1)
-        ceo_ruling.verdict(self.repo, stall, "{}", base, writes, check)
-        ceo_ruling.verdict(self.repo, stall, "{}", records, writes, check)
-        self.assertEqual(len(calls), 1, "the verdict was not reused across records")
-        ceo_ruling.verdict(self.repo, stall, '{"other": 1}', records, writes, check)
-        self.assertEqual(len(calls), 2, "a verdict was reused for another answer")
-        def refuse():
-            calls.append(1)
-            raise ceo.Refused("the drafted done-when is broken")
-        for _ in range(2):
-            with self.assertRaisesRegex(ceo.Refused, "broken"):
-                ceo_ruling.verdict(self.repo, stall, "[]", base, writes, refuse)
-        self.assertEqual(len(calls), 3, "a refusal was not kept with its base")
+        ceo.write_json(folder / "stall.json", self.stall)
+        said, words = self.run_dir("001-stopped") / "owner.json", []
+        def say(word):
+            words.append({"decision": "a" * 64, "question": "Which?", "answer": word, "time": ceo.now()})
+            ceo.write_json(said, {"words": words})
+        self.payload.write_text(answer("cut"))
+        self.configure("answer")
+        self.release.touch()
+        say("Follow plan B.")
+        before = self.git("rev-parse", "main")
+        with patch.dict(os.environ, self.env):
+            with kernel_patch("record_on_main", side_effect=ceo.Refused("main unavailable")), self.assertRaises(ceo.Refused):
+                decisions.run(self.repo, folder.name, 60)
+            self.assertIn("Follow plan B.", self.captured.read_text(), "the decider was not asked with the owner's word")
+            self.assertFalse(decisions.superseded(self.repo, self.stall, "main"), "a ruling that read the word was dropped")
+            say("No, plan C.")
+            decisions.run(self.repo, folder.name, 60)
+        self.assertEqual((self.asked(), self.git("rev-parse", "main")), (1, before), "a ruling landed over a later word")
+        self.assertEqual(ceo.read_json(folder / "applied.json", None), {})
+        (folder / "heard.json").unlink()  # a ruling kept with no count of what it read: any word since the stop is later
+        self.assertTrue(decisions.superseded(self.repo, self.stall, "main"))
+
+    def test_the_owners_word_said_during_the_check_wins_and_one_said_before_the_ruling_does_not(self):
+        self.stall["last_progress"] = time.time() - 600
+        said, run = self.run_dir("001-stopped") / "owner.json", ceo_ruling.ran
+        word = {"decision": "a" * 64, "question": "Which?", "answer": "Follow plan B.", "time": ceo.now()}
+        ceo.write_json(said, {"words": [word]})
+        def answered(*args):
+            ceo.write_json(said, {"words": [word, {**word, "answer": "No, plan C.", "time": ceo.now()}]})
+            return run(*args)
+        raw, before = answer("round", order=order_text("test -f better")), self.git("rev-parse", "main")
+        with patch.dict(os.environ, self.env):
+            with patch.object(ceo_ruling, "ran", answered):
+                self.assertEqual(decisions.apply(self.repo, self.stall, raw, 60), {})
+            self.assertEqual(self.git("rev-parse", "main"), before, "a ruling landed over the owner's word")
+            self.assertEqual(decisions.apply(self.repo, {**self.stall, "since": "later"}, raw, 60)["decision"], "round")
 
 
 def load_tests(loader, tests, pattern):  # only this file's own tests, not those LostRuling inherits

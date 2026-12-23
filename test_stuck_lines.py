@@ -459,20 +459,6 @@ print(json.dumps({"decision": "revise", "reason": "Renumber the namesake.", "ord
         self.commit_order("001-extra.cut", "Dropped unrun.\n")
         self.assertEqual((states()[plan, "orders/001-original.md"], states()[plan, "orders/002-dependent.md"]), want, states())
 
-    def test_return_screen_counts_a_plans_merges_by_its_own_lines(self):
-        # Finding 4's family: a plan of two lines, 002 merged and 001 unrun beside a merged namesake 001-other, is 1 of 2.
-        (self.repo / "plans").mkdir()
-        (self.repo / "plans" / "wave.md").write_text("# Wave\n- orders/001-planned.md\n- orders/002-second.md\n")
-        for slug in ("001-other", "001-planned", "002-second"):
-            self.commit_order(f"{slug}.md", order_text(f"test -f {slug}", title=slug))
-        for slug in ("001-other", "002-second"):
-            self.run_dir(slug).mkdir(parents=True)
-            ceo.write_json(self.run_dir(slug) / "result.json", {"order": f"orders/{slug}.md", "state": "done", "merged": self.git("rev-parse", "HEAD")})
-        ceo.write_return(self.repo, ceo.plan_snapshot(self.repo), [])
-        screen = (self.repo / "RETURN.md").read_text()
-        self.assertIn("- `plans/wave.md` Wave: 1 of 2 orders merged", screen)
-        self.assertNotIn(": done", screen.splitlines()[0])
-
 
 if __name__ == "__main__":
     unittest.main()

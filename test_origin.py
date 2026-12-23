@@ -1,5 +1,6 @@
 """Orders filed on origin's main, with a dirty owner checkout: real git and local clones, no network or model."""
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -208,11 +209,19 @@ class Origin(TickCase):
         self.git("-C", str(self.other), "push", "-q", "origin", "main")
         pushed = self.git("-C", str(self.other), "rev-parse", "HEAD")
         self.assertFalse((self.repo / "plans").exists())  # nothing has merged, so the folder lags origin
-        work = ("--worker", self.model("build"), "--reviewer", self.model("clean"))
+        review_started, review_release = self.tmp / "review-started", self.tmp / "review-release"
+        ceo_dir = self.repo / ".ceo"
+        self.addCleanup(self.wait_for, lambda: not any(
+            ceo.held(p) for folder in ("plan-starts", "locks") for p in (ceo_dir / folder).glob("*")),
+            "children ended", 120)
+        self.addCleanup(review_release.touch)
+        work = ("--worker", self.model("build"),
+                "--reviewer", self.model("review-wait", str(review_started), str(review_release)))
         started = [line for line in self.tick(*work).splitlines() if "started the run" in line]
         self.assertEqual(started, [f"ceo: started the run of {first}"])
         self.wait_for((self.run_dir("301-first") / "result.json").exists, "the plan's first order ended", 120)
         result = self.finished("301-first")
+        self.wait_for(lambda: not ceo.held(ceo_dir / "locks" / "301-first.run"), "the first run exited", 120)
         self.assertEqual(result["source"], pushed)
         self.assertEqual(self.git("-C", str(self.repo / result["worktree"]), "rev-parse", "HEAD^"), pushed)
         self.assertEqual(self.git("rev-parse", "HEAD"), self.initial)
@@ -220,9 +229,97 @@ class Origin(TickCase):
         status = self.status().splitlines()
         self.assertIn(f"  - `{second}` — Build the second. — waiting for 301", status)
         self.assertNotIn("303-drafted", self.status())
-        self.assertNotIn("started the run", self.tick(*work))
+        # Keep 301's review open across this pass so 302 waits regardless of how quickly the review runs.
+        said = self.tick(*work)
+        self.assertIn(f"started the review of {first}", said)
+        self.assertNotIn("started the run", said)
+        self.assertIn(f"  - `{second}` — Build the second. — waiting for 301", self.status().splitlines())
+        self.wait_for(review_started.exists, "the plan's order review started", 120)
+        review_release.touch()
         self.wait_for((self.run_dir("301-first") / "review.json").exists, "the plan's order was reviewed", 120)
         self.assertEqual(self.read("301-first", "review.json")["verdict"], "survives")
+        self.assertFalse(self.run_dir("302-second").exists())
+        self.assertFalse(self.run_dir("303-drafted").exists())
+        self.assertEqual(self.git("rev-parse", "origin/main"), pushed)
+
+    def test_a_plan_from_origin_still_waits_when_tick_pauses_before_snapshot_while_parent_is_in_review(self):
+        first, second, drafted = "orders/301-first.md", "orders/302-second.md", "drafts/orders/303-drafted.md"
+        for path in (first, second, drafted):
+            slug = path.rsplit("/", 1)[1][:-3]
+            (self.other / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.other / path).write_text(order_text(f"grep -q 'Order {slug}' received.md", title=f"Order {slug}"))
+        (self.other / "plans").mkdir()
+        (self.other / "drafts" / "plans").mkdir()
+        (self.other / "plans/sent.md").write_text(
+            f"# Sent from another checkout\nat once 2\n- {first} — Build the first.\n"
+            f"- {second} after 301 — Build the second.\n")
+        (self.other / "drafts/plans/drafted.md").write_text(f"# A draft, never read\n- {drafted} — Build the draft.\n")
+        self.git("-C", str(self.other), "add", "-A")
+        self.git("-C", str(self.other), "commit", "-qm", "plan from origin")
+        self.git("-C", str(self.other), "push", "-q", "origin", "main")
+        pushed = self.git("-C", str(self.other), "rev-parse", "HEAD")
+        review_started, review_release, fired = (self.tmp / name for name in ("review-started", "review-release", "fired"))
+        ceo_dir = self.repo / ".ceo"
+        self.addCleanup(self.wait_for, lambda: not any(
+            ceo.held(p) for folder in ("plan-starts", "locks") for p in (ceo_dir / folder).glob("*")),
+            "children ended", 120)
+        self.addCleanup(review_release.touch)
+        hook = self.tmp / "hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(r'''
+import os, pathlib, sys, time
+sys.dont_write_bytecode = True
+ceo = [a for a in sys.orig_argv if a.endswith("/ceo.py")]
+if ceo and sys.orig_argv[sys.orig_argv.index(ceo[0]) + 1 : sys.orig_argv.index(ceo[0]) + 2] == ["tick"]:
+    sys.path.insert(0, os.path.dirname(ceo[0]))
+    import ceo_tick
+    review_started, fired = pathlib.Path(os.environ["CEO_TEST_STARTED"]), pathlib.Path(os.environ["CEO_TEST_FIRED"])
+    started_here, done = [False], [False]
+    real_start, real_snapshot = ceo_tick.start, ceo_tick.plan_snapshot
+    def start(repo, kind, order, args, children, busy, slug, *rest, **kwargs):
+        why = real_start(repo, kind, order, args, children, busy, slug, *rest, **kwargs)
+        if why == "" and kind == "review" and slug == "301-first":
+            started_here[0] = True
+        return why
+    def plan_snapshot(*args, **kwargs):
+        if started_here[0] and not done[0]:
+            done[0] = True
+            end = time.time() + 60
+            while not review_started.exists() and time.time() < end:
+                time.sleep(0.05)
+            if review_started.exists():
+                fired.touch()
+        return real_snapshot(*args, **kwargs)
+    ceo_tick.start, ceo_tick.plan_snapshot = start, plan_snapshot
+''')
+        prev = self.env.get("PYTHONPATH", "")
+        self.env.update(PYTHONPATH=f"{hook}{os.pathsep}{prev}" if prev else str(hook), PYTHONDONTWRITEBYTECODE="1",
+                        CEO_TEST_STARTED=str(review_started), CEO_TEST_FIRED=str(fired))
+        work = ("--worker", self.model("record"),
+                "--reviewer", self.model("review-wait", str(review_started), str(review_release)))
+        self.assertIn(f"started the run of {first}", self.tick(*work))
+        self.wait_for((self.run_dir("301-first") / "result.json").exists, "first order finished", 120)
+        first_result = self.finished("301-first")
+        self.wait_for(lambda: not ceo.held(ceo_dir / "locks" / "301-first.run"), "first run exited", 120)
+        said = self.tick(*work)
+        self.assertTrue(fired.exists(), "plan_snapshot did not wait for the live review")
+        self.assertIn(f"started the review of {first}", said)
+        self.assertNotIn("started the run", said)
+        self.assertIn(f"  - `{second}` — Build the second. — waiting for 301", self.status().splitlines())
+        review_release.touch()
+        self.wait_for(lambda: (self.run_dir("301-first") / "review.json").exists()
+                      and not ceo.held(ceo_dir / "locks" / "301-first.review"), "first order reviewed", 120)
+        self.assertEqual(self.read("301-first", "review.json")["verdict"], "survives")
+        door = ceo.claim(ceo_dir / "locks" / "door.lock")
+        self.assertIsNotNone(door)
+        try:
+            said = self.tick(*work)
+        finally:
+            os.close(door)
+        self.assertIn(f"started the run of {second}", said)
+        second_result = self.finished("302-second")
+        self.assertEqual(second_result.get("carries"),
+                         {"order": first, "slug": "301-first", "head": first_result["head"]})
         self.assertFalse(self.run_dir("303-drafted").exists())
         self.assertEqual(self.git("rev-parse", "origin/main"), pushed)
     def test_an_order_only_origin_holds_has_its_readiness_clock_and_stalls_like_one_here(self):
@@ -242,31 +339,6 @@ class Origin(TickCase):
         self.idle_tick()
         self.assertEqual(json.loads((self.repo / ".ceo" / "stalls" / f"{self.slug}.json").read_text())["state"], "ready")
         self.assertIn(f"- `{self.slug}` held since ", self.status())
-
-    def test_every_night_row_leaves_on_the_next_pass_with_its_bells_and_each_draft_stays_pushed_or_not(self):
-        (self.repo / ".ceo").mkdir(exist_ok=True)
-        drafts = []
-        for slug, where in (("001-night-pushed", self.other), ("002-night-unpushed", self.repo)):
-            draft = f"drafts/orders/{slug}.md"
-            (where / draft).parent.mkdir(parents=True, exist_ok=True)
-            (where / draft).write_text(order_text("test -f built", title="Night finding"))
-            self.git("-C", str(where), "add", draft)
-            self.git("-C", str(where), "commit", "-qm", f"night draft {slug}")
-            if where == self.other:  # recorded on origin's main, and main here follows it
-                self.git("-C", str(where), "push", "-q", "origin", "main")
-                self.git("pull", "-q", "--ff-only")
-            ceo.wait_on(self.repo, slug, {"order": draft, "title": "Night finding", "night": "2026-11-04",
-                                          "question": "Agree?", "claim": "A finding", "command": "test -f built",
-                                          "choices": [{"pick": "agree", "text": "agree"}]})
-            drafts.append(draft)
-        ceo.ring(self.repo, {}, ceo.time.time() + 3 * 86400)  # three days unanswered: the week's one bell rings
-        bells = self.repo / ".ceo" / "bells"
-        self.assertEqual(len(list(bells.glob("asked-*"))), 1)
-        (self.repo / "code.txt").write_text("owner changes\n")  # the folder has changes: main here lags origin's
-        self.idle_tick()  # the next pass: no night row waits, and no bell of one is left; each draft stays
-        self.assertEqual((list((self.repo / ".ceo" / "waiting").glob("*.json")), list(bells.glob("asked-*"))), ([], []))
-        self.assertTrue(all((self.repo / draft).is_file() for draft in drafts))
-        self.assertEqual(self.git("ls-tree", "--name-only", "refs/remotes/origin/main", drafts[0]), drafts[0])
 
     def test_origin_cut_prevents_review_after_fetch_in_direct_cli_and_when_fetch_fails(self):
         base = self.publish("041-cut", "042-mv-cut", "043-active")

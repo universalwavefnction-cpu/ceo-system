@@ -9,7 +9,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from test_ceo import order_text
+from test_ceo import hand, order_text
 from test_tick import TickCase
 
 KERNEL = Path(__file__).resolve().parent
@@ -167,7 +167,7 @@ class Missing(TickCase):
             "plans/live.md": "# Live\n- orders/001-a.md\n",
             "orders/001-a.md": order("First", "Serves: intents/live.md #a finishes"),
         })
-        self.assertEqual(self.ceo("need", "try", "Check the first step once built").returncode, 0)
+        self.assertEqual(self.ceo(*hand(self, "Check the first step once built")).returncode, 0)
         self.assertEqual(self.board()["book"]["missing"], [NO_SENTENCE])
         self.assertTrue(NO_SENTENCE.endswith("ceo.py say"))
         self.assertEqual(self.ceo("say", "The first step is queued; the second awaits an order.").returncode, 0)

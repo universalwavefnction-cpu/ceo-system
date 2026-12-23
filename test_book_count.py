@@ -284,7 +284,8 @@ class BoardCount(test_tick.TickCase):
         self.assertTrue(fired.exists(), "stand-in git did not run")
         self.assertEqual({k: during[k] for k in ("merged", "planned", "grew")}, {"merged": 1, "planned": 2, "grew": 0})
         after = self.intent("intents/one.md")[1]
-        self.assertEqual({k: after[k] for k in ("merged", "planned", "grew")}, {"merged": 1, "planned": 3, "grew": 1})
+        self.assertEqual({k: after[k] for k in ("merged", "planned", "grew")}, {"merged": 0, "planned": 3, "grew": 1},
+                         "a finishing merge counts while another order of its step is open")
 
     def test_exact_seven_day_boundary_picks_newest_commit_at_or_before_cutoff(self):
         now = int(time.time())
@@ -307,7 +308,6 @@ class BoardCount(test_tick.TickCase):
         }, "today", now)
         _, one = self.intent("intents/edge.md")
         self.assertEqual({k: one[k] for k in ("merged", "planned", "grew")}, {"merged": 0, "planned": 5, "grew": 2})
-
 
     def grown_at(self, name, ago):
         """grew_at of an intent committed ago seconds back with two steps, which gains two orders on #a today; the board's
@@ -395,59 +395,7 @@ class BoardCount(test_tick.TickCase):
         _, one = self.intent("intents/two.md")
         self.assertEqual({k: one[k] for k in ("merged", "planned", "grew")}, {"merged": 2, "planned": 3, "grew": 1})
 
-    def legacy_hand(self, landed_days, marked_days):
-        """A family filed eleven days ago whose first attempt is landed by hand (a marker naming no commit, dated
-        marked_days ago) and whose later round was cut eight days ago; then a documentation-only commit today."""
-        now = int(time.time())
-        self.commit_at({
-            "intents/count.md": "# Count\n\n## Map\n### Now\n- plans/count.md — work\n  - Step A #a\n",
-            "plans/count.md": "# Count\n- orders/001-preview.md\n- orders/002-finish.md\n",
-            "orders/001-preview.md": order("Preview", "intents/count.md #a part"),
-            "orders/001-round-2.md": round_order("001", 2, "orders/001-preview.md"),
-            "orders/002-finish.md": order("Finish", "intents/count.md #a finishes"),
-        }, "file the work", now - 11 * 86400)
-        self.commit_at({"preview.md": "Built by hand.\n"}, "land the preview by hand", now - landed_days * 86400)
-        marker = self.repo / ".ceo" / "landed-by-hand" / "001-preview"
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
-        os.utime(marker, (now - marked_days * 86400,) * 2)
-        self.commit_at({"orders/001-round-2.cut": "Unused.\n"}, "retire the later round", now - 8 * 86400)
-        self.commit_at({"README.md": "Only documentation.\n"}, "document the work", now)
-        _, one = self.intent()
-        return {k: one[k] for k in ("merged", "planned", "grew")}
-
-    def test_a_legacy_hand_marker_before_the_baseline_counts_the_same_at_both_dates_and_earns_no_merge(self):
-        self.assertEqual(self.legacy_hand(10, 10), {"merged": 0, "planned": 2, "grew": 0})
-
-    def test_a_legacy_hand_marker_after_the_baseline_revives_its_family_as_growth_and_earns_no_merge(self):
-        # The marker is dated two days ago: seven days ago the family was cut, today a hand landing settles it.
-        self.assertEqual(self.legacy_hand(2, 2), {"merged": 0, "planned": 2, "grew": 1})
-
-    def test_a_legacy_hand_marker_after_the_baseline_commit_but_before_the_cutoff_counts_the_same_at_both_dates(self):
-        # Baseline is the cut eight days ago; the marker, seven and a half days old, came after it yet before the cutoff.
-        self.assertEqual(self.legacy_hand(9, 7.5), {"merged": 0, "planned": 2, "grew": 0})
-
-    def test_one_main_commit_at_both_dates_counts_only_the_hand_markers_the_cutoff_saw(self):
-        now = int(time.time())
-        head = self.commit_at({
-            "intents/count.md": "# Count\n\n## Map\n### Now\n- plans/count.md — work\n  - Step A #a\n",
-            "plans/count.md": "# Count\n- orders/001-preview.md\n- orders/002-finish.md\n- orders/003-sketch.md\n",
-            "orders/001-preview.md": order("Preview", "intents/count.md #a part"),
-            "orders/001-round-2.md": round_order("001", 2, "orders/001-preview.md"), "orders/001-round-2.cut": "Unused.\n",
-            "orders/002-finish.md": order("Finish", "intents/count.md #a finishes"),
-            "orders/003-sketch.md": order("Sketch", "intents/count.md #a part"),
-            "orders/003-round-2.md": round_order("003", 2, "orders/003-sketch.md"), "orders/003-round-2.cut": "Unused.\n",
-        }, "file the work, both later rounds cut", now - 10 * 86400)
-        for slug, days in (("001-preview", 9), ("003-sketch", 2)):  # one marker the cutoff saw, one written since
-            marker = self.repo / ".ceo" / "landed-by-hand" / slug
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.touch()
-            os.utime(marker, (now - days * 86400,) * 2)
-        status, one = self.intent()
-        self.assertEqual(status["main"], head)
-        self.assertEqual({k: one[k] for k in ("merged", "planned", "grew")}, {"merged": 0, "planned": 3, "grew": 1})
-
-    def test_phone_and_wall_draw_a_built_intent_by_its_waiting_step_and_hide_a_finished_one(self):
+    def test_phone_and_wall_draw_a_built_intent_by_its_waiting_step_and_one_its_ceo_has_not_used_until_it_is_used(self):
         from datetime import datetime
         from test_phone_glance import Parts
         from tools import glance
@@ -468,7 +416,9 @@ class BoardCount(test_tick.TickCase):
         live, shown = glance.bar(status["book"])
         self.assertEqual((live["intent"], shown), ("intents/part.md", True), "the waiting step does not keep its intent the bar")
         alone = {**status, "book": {**status["book"], "intents": [i for i in status["book"]["intents"] if i["intent"] != "intents/part.md"]}}
-        for one, row, folded in ((status, ["100%"], []), (alone, [], ["nothing open"])):
+        used = {**alone, "book": {**alone["book"], "intents": [{k: v for k, v in i.items() if k != "unproven"} for i in alone["book"]["intents"]]}}
+        self.assertEqual([p["state"] for i in alone["book"]["intents"] for p in i["unproven"]], ["not used"])
+        for one, row, folded in ((status, ["100%"], []), (alone, ["100%"], []), (used, [], ["nothing open"])):
             parts = Parts(glance.page([("repo.json", json.dumps(one))], datetime.fromisoformat(status["time"]), ""))
             self.assertEqual((parts.said("pc"), parts.said("pq")), (row, folded))
 

@@ -1,15 +1,10 @@
 from ceo_findings import *  # Records on main: one commit pushed and followed; ideas, answers, the bug door.
-import ceo_bugs, ceo_waits
+import ceo_bugs, ceo_waits, itertools
 ERRORISH = re.compile(r"error|exception|fatal|panic", re.I)  # a line of an attachment naming an error
 CANNOT = "Cannot reproduce: drop, or add detail?"  # what the owner is asked of a bug not reproduced
 DROPPED = ceo_bugs.DROPPED  # why a report its CEO dropped is closed
 LESSON = re.compile(r"\s*Lesson:\s*(.+)")  # a worker's lesson, a line of its final answer
 UNPASSABLE = re.compile(r"\s*Cannot pass:\s*(\S.*)")  # a worker's word that its done-when cannot pass
-MECHANISMS = {"door": "merge door|the door|a door|its door|kernel's door|door's|door run",  # the words naming each
-              "tick": "the tick|a tick|its tick|each tick|every tick|kernel's tick|tick's|ticks", "done-when": "done-when",
-              "stall": "stall|stalls|stalled",  # whole, any case; a lesson's is the first named
-              "sweep": "the sweep|a sweep|its sweep|kernel's sweep|sweep's", "round": r"(?:fix|join) rounds?|round \d+",
-              "review": "(?:review|reviewer's) clones?|fresh reviewer", "ceo.py": r"ceo\.py", "kernel": "kernel|kernel's"}
 
 def pull(repo):
     """After a merge, git pull --ff-only in the owner's folder, only while it is on main with nothing
@@ -31,50 +26,78 @@ def pull(repo):
     behind = git("rev-list", "--count", "refs/heads/main..refs/remotes/origin/main", cwd=repo)
     return int(behind.stdout.strip() or 0) if behind.returncode == 0 else 0
 
-@contextlib.contextmanager
-def recording(repo, name=".ceo/record.lock"):
-    """Held while a commit is recorded on main, or with name another lock of repo's. Beside tick.lock, not among the
-    agents' locks: two ears at once, or an ear and the night, record in turn."""
-    while (lock := claim(repo / name)) is None:
-        time.sleep(0.1)
-    try:
-        yield
-    finally:
-        os.close(lock)
+_TICKET = itertools.count()
 
-def record_on_main(repo, what, change, keep=(), alone=None):
+def _ticket_held(path):
+    """Whether a ticket in a lock's line is held; an unheld regular ticket (its owner died) is unlinked."""
+    try: fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError: return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode): return False
+        try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: return True
+        with contextlib.suppress(OSError):
+            if os.path.samestat(os.fstat(fd), os.stat(path, follow_symlinks=False)): path.unlink(missing_ok=True)
+        return False
+    finally: os.close(fd)
+
+@contextlib.contextmanager
+def recording(repo, name=".ceo/record.lock", last=False):
+    """Held while a commit is recorded on main, or with name another lock of repo's. Beside tick.lock, not among the
+    agents' locks: two ears at once, or an ear and the night, record in turn. Yields whether it waited for the lock.
+    Each holds a ticket in <name>.line: longest waiting goes next, last=True after all others; dead tickets are removed."""
+    line, waited, lock, mine, new, ticket = repo / f"{name}.line", False, None, None, None, None
+    try:
+        try:
+            line.mkdir(parents=True, exist_ok=True)
+            while mine is None:
+                ticket = line / f"{int(last)}-{time.monotonic_ns():020d}-{os.getpid()}-{next(_TICKET):06d}"
+                new = line / f".{ticket.name}"
+                with contextlib.suppress(FileExistsError): mine = os.open(new, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
+            fcntl.flock(mine, fcntl.LOCK_EX); new.rename(ticket)
+            while (any(one < ticket.name and one[0] != "." and _ticket_held(line / one) for one in sorted(os.listdir(line)))
+                   or (lock := claim(repo / name)) is None):
+                waited = True; time.sleep(0.1)
+        finally:
+            if mine is not None: new.unlink(missing_ok=True); ticket.unlink(missing_ok=True); os.close(mine)
+        for one in os.listdir(line):
+            with contextlib.suppress(OSError):
+                if one[0] != "." or time.time() - (line / one).lstat().st_mtime > 60: _ticket_held(line / one)
+        yield waited
+    finally:
+        if lock is not None: os.close(lock)
+
+def record_on_main(repo, what, change, keep=()):
     """Commit on main, as the owner would by hand, what change(base) makes of main's last commit, base:
     (files {path: text}, message, result), or None when nothing is left to record; return result. On
     origin's main, pushed, when there is an origin (built again on a merge that lands between the fetch
     and the push), else on main here. The branch main here, and the folder when it is on main, move with
     it only from where it was built. The git that records it holds keep, a caller's locks, too: a git that
-    outlives a killed caller keeps them held until it is done. A refusal records nothing. When origin's main
-    cannot be fetched nor reached, alone(), if given, may answer at once without it: True, nothing is recorded."""
+    outlives a killed caller keeps them held until it is done. A refusal records nothing."""
     with recording(repo):
         remote, why, flushed = origin(repo), "", False
         for _ in range(3):
-            base, err, empty = remote_main(repo, what) if remote else (rev(repo, "refs/heads/main"), "", False)
-            if not flushed and (base or empty) and unpushed(repo):
+            base, why, empty = remote_main(repo, what)
+            if not (why or flushed) and unpushed(repo):
                 if flush_nights(repo, what, change, base, empty):
                     return None
                 flushed = True
-                base, err, empty = remote_main(repo, what) if remote else (rev(repo, "refs/heads/main"), "", False)
-            if remote and not base and not empty:
-                if alone and empty is False and alone():  # origin answering its probe is fetched again
-                    return None
-                why = err
+                base, why, empty = remote_main(repo, what)
+            if why:  # origin's main could not be fetched: asked again
                 time.sleep(0.5)
                 continue
-            built = build(repo, what, change, base)
-            if built is None:
+            if not base:
+                raise Refused(f"there is no main to record {what} on")
+            here, made = rev(repo, "refs/heads/main"), change(base)
+            if made is None:
                 return None
-            here, base, commit, result = built
+            files, message, result = made
+            commit = commit_files(repo, base, files, message, what)
             done = (git("push", "-q", "origin", f"{commit}:refs/heads/main", cwd=repo, timeout=NET, pass_fds=keep,
                         errors="replace")  # a hook may answer in any encoding
                     if remote else follow(repo, commit, here, keep))
-            landed = done.returncode == 0 or remote and not git(  # a push whose reply was lost may have landed:
-                "fetch", "-q", "origin", "main", cwd=repo, timeout=NET).returncode and not git(  # origin's main says
-                "merge-base", "--is-ancestor", commit, "refs/remotes/origin/main", cwd=repo).returncode
+            # A push whose reply was lost may have landed: origin's main says.
+            landed = done.returncode == 0 or remote and on(repo, commit, remote_main(repo)[0])
             if landed:
                 if remote and here == base:  # it is on origin; here it follows, or waits for a pull
                     follow(repo, commit, here)
@@ -92,31 +115,6 @@ def idea(repo, words):
         new, number = noted(blob(repo, base, "IDEAS.md"), words)
         return {"IDEAS.md": new}, f"Idea {number}", number
     return record_on_main(repo, "the idea", change)
-
-def unseeded(repo, commit):
-    """Whether commit is of a project init set up before it seeded the lessons page: no LESSONS.md, but
-    init's VISION.md and orders/README.md. Asked of git one path at a time: no ls-tree, no fetch."""
-    return all((git("cat-file", "-e", f"{commit}:{path}", cwd=repo).returncode == 0) == want
-               for path, want in (("LESSONS.md", False), ("VISION.md", True), ("orders/README.md", True)))
-
-def seed_lessons(repo, main):
-    """In a tick pass, the page init seeds (routines/lessons.md, byte for byte) recorded as LESSONS.md on main,
-    as record_on_main() records, when main, a ref or None, is unseeded() there and on the fresh base. It waits
-    for a later pass while the folder is off main, has a tracked change but STATUS.md and .ceo/, or holds a
-    LESSONS.md of the owner's own. Said in one line, done or refused."""
-    changed = main and unseeded(repo, main) and not os.path.lexists(repo / "LESSONS.md") and git(
-        "status", "--porcelain", "-uno", "--", ":!STATUS.md", ":!.ceo", cwd=repo)
-    if (not changed or changed.returncode or changed.stdout.strip()
-            or git("symbolic-ref", "-q", "HEAD", cwd=repo).stdout.strip() != "refs/heads/main"):
-        return
-    page = (KERNEL.parent / "routines" / "lessons.md").read_bytes().decode("utf-8", "surrogateescape")
-    message = "LESSONS.md: the lessons page ceo.py init seeds, for a project set up before it did"
-    try:
-        if record_on_main(repo, "the lessons page", lambda base: ({"LESSONS.md": page}, message, True)
-                          if unseeded(repo, base) else None):
-            print("ceo: LESSONS.md, the lessons page init seeds, is on main.", flush=True)
-    except Refused as why:
-        print(f"ceo: refused: {why}.", flush=True)
 
 def fingerprint(line):
     """What makes two reports one bug, given their first error line or their words: the line with case,
@@ -138,26 +136,25 @@ def marked(repo, base, mark):
     return map(int, re.findall(rf"^{base}:bugs/(\d+)\.md$", found, re.M))
 
 def bug_order(repo, base, n, kind, merge=""):
-    """(path, text) of bug n's order of kind, reproduce or fix, numbered after the last order or draft on base:
+    """(path, text) of bug n's order of kind, reproduce or fix, numbered by free_number() as every filer is:
     its template routines/bug-<kind>.md, of main or else of the kernel's folder, with its placeholders filled."""
-    numbers = re.findall(r"^(?:drafts/)?orders/(\d+)-", listed(repo, base, "orders", "drafts/orders"), re.M)
+    from ceo_train import free_number
     text = routine_text(repo, base, f"routines/bug-{kind}.md", {"n": str(n), "merge": merge})
     # A fix order names a builder under [workers] that crew() starts: the template's own stays, of any vendor; any
     # other Worker line, or none, takes neon first (any vendor), then the first such Claude builder, Sonnet first,
     # an unusable alias or reviewer never hiding the next; with none, nothing is filed.
     if kind == "fix" and (why := unstartable(repo, text)):
         conf, named = settings(repo), parse_order(text)[2]
-        for builder in sorted((key[8:] for key in conf if key.startswith("workers.")), key=lambda name: (name != "neon", name != "sonnet")):
-            candidate = with_worker(text, builder)
-            if not unstartable(repo, candidate) and (builder == "neon" or vendor_of(conf, str(conf[f"workers.{builder}"])) == "claude"):
-                text = candidate
-                break
-        else:
+        builders = sorted((key[8:] for key in conf if key.startswith("workers.")), key=lambda name: (name != "neon", name != "sonnet"))
+        fit = [name for name in builders if not unstartable(repo, with_worker(text, name))
+               and (name == "neon" or vendor_of(conf, str(conf[f"workers.{name}"])) == "claude")]
+        if not fit:
             raise Refused("bug fixes need a Claude builder under [workers] in ceo.toml with a compatible reviewer"
                           + ("" if named in ("", "<worker>") else f"; the template's Worker {named} cannot start: {why}"))
+        text = with_worker(text, fit[0])
     if kind == "reproduce":
         text = ceo_bugs.fresh_script(repo, base, n, text)  # an earlier script stays: the order must replace it
-    return f"orders/{max(map(int, numbers), default=0) + 1:03d}-bug-{n}-{kind}.md", text
+    return f"orders/{free_number(repo, base):03d}-bug-{n}-{kind}.md", text
 
 def unstartable(repo, text):
     """Why the order text's Worker cannot start as a builder: no name under [workers], or crew()'s refusal; else None."""
@@ -173,10 +170,9 @@ def filing(repo, n, kind, said, merge="", cut=None, cycle=None):
     said added to its report and the order cut, when named, cut by it; none when its fix order is filed already."""
     def change(base):
         orders = listed(repo, base, "orders")
-        if cycle and not ceo_bugs.current_cycle(repo, base, n, *cycle, orders=orders):
+        if (cycle and not ceo_bugs.current_cycle(repo, base, n, *cycle, orders=orders)
+                or kind == "fix" and ceo_bugs.has_fix(repo, base, n, merge, orders)):  # filed before, by this tick or another
             return None
-        if kind == "fix" and ceo_bugs.has_fix(repo, base, n, merge, orders):
-            return None  # filed before, by this tick or another
         order, text = bug_order(repo, base, n, kind, merge)
         files = {order: text, **({f"bugs/{n}.md": blob(repo, base, f"bugs/{n}.md") + said} if said else {}),
                  **({f"{cut[:-3]}.cut": f"detail added, and {order} tries again.\n"} if cut else {})}
@@ -196,10 +192,9 @@ def closing(repo, n, why, cut=None, cycle=None):
         return {f"bugs/{n}.md": f"{text}\n## Closed\n\n{when}: {why}.\n", **mark}, f"Bug {n}: closed, {why}", why
     return change
 
-def bug(repo, words, source, paths, mark=None, drop=(), check=None):
+def bug(repo, words, source, paths, mark=None, check=None):
     """File a quoted report and its reproduce order, or append to its open bug by fingerprint (mark, when given);
-    drop, paths that leave main in that same commit; check(base), when given, may refuse the main it would land on.
-    None, nothing filed, for a lesson-chute report whose fingerprint has no open bug and one its CEO dropped."""
+    check(base), when given, may refuse the main it would land on."""
     if not words.strip():
         raise Refused("a bug needs words")
     if repo != KERNEL.parent and re.match(r"\s*(?:ceo-)?kernel\s+(?:bug|fault)\b", words, re.I):
@@ -213,75 +208,61 @@ def bug(repo, words, source, paths, mark=None, drop=(), check=None):
             raise Refused(f"the attachment {path} cannot be read as text: {err}") from None
     errors = [line for _, text in attached for line in text.splitlines() if ERRORISH.search(line)]
     mark, said = mark or fingerprint(errors[0] if errors else words), report(f"from the {source}", words, attached)
-    outcome, read, reach = [None], [], [True]
+    results = []
     def change(base):
-        read.append(base)
         if check:
             check(base)
-        kind, *rest = ceo_bugs.decide(repo, base, mark, source, said, dict.fromkeys(drop), bug_order,
-                                      marked(repo, base, mark), reach[0])
-        if kind == "done":
-            outcome[0] = rest[0]
-            return None
-        return tuple(rest)
-    @contextlib.contextmanager
-    def alone():  # origin out of reach: a sighting asks it nothing more
-        reach[0] = False
-        try:
-            yield
-        finally:
-            reach[0] = True
-    try:
-        committed = record_on_main(repo, "the bug", change, alone=lambda: ceo_bugs.offline(repo, change, read, alone))
-    except Refused:
-        if not ceo_bugs.offline(repo, change, read, alone):
-            raise
-        return outcome[0]
-    return committed if committed is not None else outcome[0]
+        made, result = ceo_bugs.decide(repo, base, mark, said, bug_order, marked(repo, base, mark))
+        results.append(result)
+        return made and (*made, result)
+    record_on_main(repo, "the bug", change)
+    return results[-1]  # of the main it landed on, or needed no commit on
 
 def bug_moves(repo):
     """The bug door's moves in a tick pass, each made once: a reproduce order that failed asks the owner
     to drop its bug or add detail, or, of a bug the night found, closes it and cuts that order, asking no one;
     one merged files its bug's fix order; a fix merged closes its report. A CEO round or revision of a bug
     order moves its bug as the order would."""
-    orders = None
+    snapshot = functools.cache(lambda: order_snapshot(repo))  # read once, and only for an order no bug is named in
     source = rev(repo, "refs/remotes/origin/main") or rev(repo, "refs/heads/main")
     for path in sorted((repo / ".ceo" / "runs").glob("*/result.json")):
         slug, found = path.parent.name, read_json(path)
-        named, cut = BUG_ORDER.fullmatch(slug), (repo / found.get("order", "-")).with_suffix(".cut")
-        if found.get("moved") or cut.exists():
+        if found.get("moved") or (repo / found.get("order", "-")).with_suffix(".cut").exists():
             continue  # a cut order moves no further, as the owner said
-        if not named:
-            orders = orders if orders is not None else order_snapshot(repo)
-            named = bug_of(orders, found.get("order", ""))
+        named = BUG_ORDER.fullmatch(slug) or bug_of(snapshot(), found.get("order", ""))
         if not named:
             continue
         n, kind, root_num = int(named[1]), named[2], int(named[0].split("-", 1)[0])
+        order, merged = found.get("order", "-"), found.get("merged")
+        what, cycle, did = f"bug {n}", (kind, root_num, merged), ""
         try:
             if kind == "reproduce" and found.get("state") == "failed":
-                text, order = blob(repo, source, f"bugs/{n}.md"), found.get("order", "-")
+                text = blob(repo, source, f"bugs/{n}.md")
+                closed = re.search(r"^## Closed$", text, re.M)
                 night = re.search(r"^## Reported\n\n### .*, from the night$", text, re.M)  # its first report is the night's
-                landed = night and re.search(r"^## Closed$", text, re.M) and blob(repo, source, f"{order[:-3]}.cut")
-                if not landed and ((repo / ".ceo" / "waiting" / f"{slug}.json").exists() or not text
+                landed = night and closed and blob(repo, source, f"{order[:-3]}.cut")
+                if not landed and ((repo / ".ceo" / "waiting" / f"{slug}.json").exists() or not text or closed
                                    or ceo_waits.set_aside(repo, slug, found.get("ended"))  # the decider's now
-                                   or re.search(r"^## Closed$", text, re.M) or not order_active(repo, slug, source)
-                                   or not ceo_bugs.current_cycle(repo, source, n, "reproduce", root_num)): continue
-                if night:
-                    said = " ".join(tried(repo, n, found).split()).rstrip(".")
-                    why = f"not reproduced by {order}: " + (f"tried: {said[:300]}" if said else "nothing was tried")
-                    moved = why if landed else record_on_main(repo, f"bug {n}", closing(repo, n, why, order, ("reproduce", root_num, None)))
-                    note(repo, slug, moved=moved or "made before")  # or landed, by a pass cut off between its push and this note: noted now
-                    print(f"ceo: bug {n}: {f'closed, {moved}' if moved else 'its move was made before'}.", flush=True)
-                else: cannot(repo, slug, n, found)
-            elif found.get("merged"):
-                if kind == "reproduce":
-                    order = record_on_main(repo, f"bug {n}", filing(repo, n, "fix", "", found["merged"], cycle=("reproduce", root_num, found["merged"])))
-                    moved = order and f"{order} is filed and runs"
-                else:
-                    why = f"fixed by {found.get('order')}, merged as {found['merged']}"
-                    moved = record_on_main(repo, f"bug {n}", closing(repo, n, why, cycle=("fix", root_num, found["merged"]))) and f"closed, {why}"
-                note(repo, slug, moved=moved or "made before")  # once: a later pass passes it by
-                print(f"ceo: bug {n}: {moved or 'its move was made before'}.", flush=True)
+                                   or not order_active(repo, slug, source)
+                                   or not ceo_bugs.current_cycle(repo, source, n, "reproduce", root_num)):
+                    continue
+                if not night:
+                    cannot(repo, slug, n, found)
+                    continue
+                said = " ".join(tried(repo, n, found).split()).rstrip(".")
+                why = f"not reproduced by {order}: " + (f"tried: {said[:300]}" if said else "nothing was tried")
+                # landed: by a pass cut off between its push and the note below, which holds why alone
+                did, moved = "closed, ", why if landed else record_on_main(repo, what, closing(repo, n, why, order, cycle))
+            elif not merged:
+                continue
+            elif kind == "reproduce":
+                filed = record_on_main(repo, what, filing(repo, n, "fix", "", merged, cycle=cycle))
+                moved = filed and f"{filed} is filed and runs"
+            else:
+                why = f"fixed by {order}, merged as {merged}"
+                moved = record_on_main(repo, what, closing(repo, n, why, cycle=cycle)) and f"closed, {why}"
+            note(repo, slug, moved=moved or "made before")  # once: a later pass passes it by
+            print(f"ceo: bug {n}: {did + moved if moved else 'its move was made before'}.", flush=True)
         except Refused as why:
             print(f"ceo: bug {n}: {why}.", flush=True)
 
@@ -303,71 +284,9 @@ def worker_said(text, inside=False, ends=None):
     return said
 
 def worker_lessons(log):
-    """{lesson: the kernel's mechanism it names, or None} of each `Lesson:` line of the worker's own output, once."""
+    """Each `Lesson:` line of the worker's own output, once, in order."""
     said = worker_said(log.read_text(encoding="utf-8", errors="replace") if log.is_file() else "")
-    lessons = dict.fromkeys(" ".join(hit[1].split()) for line in said if (hit := LESSON.match(line)))  # each once
-    return {lesson: next((name for name, words in MECHANISMS.items() if re.search(
-        rf"\b(?:{words})\b", lesson.replace("\u2019", "'"), re.I)), None) for lesson in lessons}  # a typographic ’ reads as '
-
-def private(lesson, projects):
-    """lesson with each of projects' paths and folder names made "the project", whole and in any case, in one pass:
-    whole is no letter or digit beside it, so an underscore beside it (Markdown's _emphasis_, a snake_case) bounds it."""
-    words = sorted({word for where in projects for word in (where, Path(where).name) if word}, key=len, reverse=True)
-    return re.sub("|".join(rf"(?<![^\W_]){re.escape(word)}(?![^\W_])" for word in words) or "(?!)", "the project",
-                  lesson, flags=re.I)  # the longest first: a path before its folder's name, none inside "the project"
-
-def chute(repo, kernel=KERNEL.parent):
-    """The lesson chute: each finished run's lessons on the kernel, read once each time it ended, added to the owner's
-    inbox; one on a mechanism another run named there files a kernel bug in kernel. A failure is said, the pass goes on."""
-    inbox, seen = home() / "kernel-lessons.jsonl", read_json(path := repo / ".ceo" / "lessons.json")
-    for record in sorted((repo / ".ceo" / "runs").glob("*/result.json")):
-        slug, found, rows = record.parent.name, read_json(record), []
-        if not found.get("ended") or found.get("state") == "retry" or seen.get(slug) == found["ended"]:
-            continue
-        try:
-            mine = [{"time": now(), "project": str(repo), "slug": slug, "ended": found["ended"], "mechanism": named,
-                     "lesson": lesson} for lesson, named in worker_lessons(repo / str(found.get("log") or "-")).items() if named]
-            if mine:
-                with open(inbox, "a+b") as box:  # lines are only added, never rewritten; read as bytes, each line alone
-                    fcntl.flock(box, fcntl.LOCK_EX)  # two ticks at once add theirs in turn
-                    box.seek(0)
-                    for line in (text := box.read()).splitlines():
-                        with contextlib.suppress(ValueError):  # a line a crash cut short, or not UTF-8, is skipped alone
-                            rows += [row] if isinstance(row := json.loads(line.decode()), dict) else []
-                    held = [row.get("lesson") for row in rows if (row.get("project"), row.get("slug"), row.get("ended"))
-                            == (str(repo), slug, found["ended"])]  # added by a pass whose read record was not saved
-                    box.write((b"\n" if text and not text.endswith(b"\n") else b"") + "".join(
-                        json.dumps(row, ensure_ascii=False) + "\n" for row in mine
-                        if row["lesson"] not in held).encode(errors="replace"))
-            due = [named for named in dict.fromkeys(row["mechanism"] for row in mine) if any(
-                row.get("mechanism") == named and (row.get("project"), row.get("slug")) != (str(repo), slug) for row in rows)]
-            pending = seen.get(slug)
-            if isinstance(pending, dict) and pending.get("ended") == found["ended"]:
-                due = pending["pending"]  # retry only the mechanisms whose reports were not saved
-            if due and not ((kernel / "ceo.toml").is_file() and (kernel / ".git").is_dir()):  # no linked worktree, no copy
-                print(f"ceo: the lessons on the kernel's {', '.join(due)} stay in {inbox}: {kernel} is no CEO project's "
-                      "own checkout, so no kernel bug is filed.", flush=True)
-                due = []
-            seen[slug] = {"ended": found["ended"], "pending": due} if due else found["ended"]
-            write_json(path, seen)
-        except OSError as err:  # an inbox that cannot be written: the run waits for the next pass
-            print(f"ceo: the lessons of {slug} are read again next pass: {err}", flush=True)
-            continue
-        places = {str(row.get("project") or "") for row in [*rows, *mine]}  # every project the inbox names
-        for named in due[:]:  # their text alone, with no project's path or name: none reaches the kernel
-            said = dict.fromkeys(private(str(row.get("lesson")), places) for row in [*rows, *mine]
-                                 if row.get("mechanism") == named)
-            words = f"Workers' lessons on the kernel's {named}, the newest last:\n" + "".join(f"- {one}\n" for one in said)
-            try:
-                told = (bug(kernel, words, "lesson chute", (), fingerprint(f"kernel lesson: {named}"))
-                        or f"their bug was dropped, so none is filed: they stay in {inbox}")
-                print(f"ceo: the lessons on the kernel's {named}: {told}.", flush=True)
-                due.remove(named)
-                if not due:
-                    seen[slug] = found["ended"]  # acknowledged only after every due report was saved
-                write_json(path, seen)
-            except (OSError, Refused) as why:
-                print(f"ceo: the lessons on the kernel's {named} stay in {inbox}: {why}.", flush=True)
+    return list(dict.fromkeys(" ".join(hit[1].split()) for line in said if (hit := LESSON.match(line))))
 
 def tried(repo, n, result):
     """What the worker of bug n's failed reproduce order said it tried, from its worktree, or ""."""
@@ -423,24 +342,3 @@ def decision_answer(repo, slug, answer):
         raise Refused(f"{choice} is no word on {slug}: answer --comment \"<words>\", or cut")
     path.unlink(missing_ok=True)
     return f"{order}: {told}"
-
-def spell_cuts(repo):
-    """Once on each host, a cut older kernels spelled otherwise as its filed order's .cut on main, in one commit: a closed note's
-    words, or "swept unmerged" for a bare tombstone, read first so a note wins; then the notes go, the rest kept. A refusal keeps all."""
-    records = {path: read_json(path) for path in [*repo.glob(".ceo/swept/*"), *repo.glob(".ceo/runs/*/result.json")]}
-    def change(base):
-        files = listed(repo, base, "orders").splitlines()
-        named = {slugify(Path(path).stem): path for path in filter(FILED.fullmatch, files)}  # a tombstone's, as order_snapshot pairs them
-        cuts = {f"{order[:-3]}.cut": f"{found.get('closed') or 'swept unmerged'}.\n" for path, found in records.items()
-                for order in [found.get("order") or named.get(path.parent.name if path.name == "result.json" else path.name)]
-                if (found.get("closed") or found == {"merged": None}) and order in named.values() and f"{order[:-3]}.cut" not in files}
-        return (cuts, "Cuts older kernels spelled otherwise, each now its order's .cut", None) if cuts else None
-    notes = [path for path, found in records.items() if "closed" in found]
-    for path in notes:  # at once the bug door's own once-mark, which its readers take: a refused commit moves no run again
-        if path.name == "result.json": edit_record(path, lambda found: {"moved": found.get("closed"), **found})
-    try:  # with no note, and nothing to cut on main here, no commit and no push
-        if notes or change(rev(repo, "refs/heads/main")): record_on_main(repo, "the conversion of old cuts", change)
-    except Refused as why: return print(f"ceo: old cuts stay in their records for a later pass: {why}.", flush=True)
-    kept = lambda found: {key: value for key, value in found.items() if key != "closed"}
-    for path in notes:  # a result under shared.lock, as note() writes it; a tombstone alone, as the sweep writes it
-        edit_record(path, kept) if path.name == "result.json" else write_json(path, kept(records[path]))

@@ -1,6 +1,8 @@
 """A project's headless staff: each member a `[staff.<name>]` table of ceo.toml, refused by the first row of its table that
-holds, listed with its last run on main, and run by hand one at a time (`ceo.py staff run`), each run one row of
-book.jsonl on main and its own record."""
+holds, listed with its last run on main and since when it is at work, and run by hand (`ceo.py staff run`) or by the tick, several
+members at once and each one run at a time, each run one row of book.jsonl on main and its own record."""
+import ast
+import fcntl
 import json
 import os
 import shlex
@@ -8,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -16,8 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import ceo_staff
-from ceo_base import Refused, claim, parse_settings
-from ceo_orders import parse_order, with_worker
+from ceo_base import Refused, claim, parse_settings, sign
 
 KERNEL = Path(__file__).resolve().parent
 GIT = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
@@ -59,11 +61,11 @@ class Declaration(unittest.TestCase):
         self.assertIn("'colour'", why('[staff.poster]\ncolour = "red"\n'))  # before its missing trade
 
     def test_row_3_the_trade(self):
-        for trade in ("", "   ", "a\nb", "a b", "x" * 121):
+        for trade in ("", "   ", "a\nb", "a b", "x" * 301):
             self.assertIn("trade", ceo_staff.refusal("poster", {"trade": trade, "command": "c"}), repr(trade))
         self.assertIn("trade", why('[staff.poster]\ncommand = "c"\n'))
         self.assertIn("trade", why('[staff.poster]\ntrade = 7\ncommand = "c"\n'))
-        self.assertIsNone(ceo_staff.refusal("poster", {"trade": "x" * 120, "command": "c"}))
+        self.assertIsNone(ceo_staff.refusal("poster", {"trade": "x" * 300, "command": "c"}))
 
     def test_row_4_the_command(self):
         for command in (None, 7, "", "   ", "post 'unclosed"):
@@ -80,14 +82,10 @@ class Declaration(unittest.TestCase):
             fields = {"trade": "t", "command": "c", "brief": brief}
             self.assertIn("brief", ceo_staff.refusal("poster", fields), repr(brief))
 
-    def test_row_7_an_order_that_is_no_boolean_and_row_8_an_order_member_with_no_brief(self):
-        for order in ("yes", "true", 1, 0, ""):
+    def test_row_7_the_retired_order_field_is_refused(self):
+        for order in (True, False, "yes"):
             fields = {"trade": "t", "command": "c", "brief": "b.md", "order": order}
-            self.assertIn("order is neither", ceo_staff.refusal("courier", fields), repr(order))
-        self.assertIn("no brief", ceo_staff.refusal("courier", {"trade": "t", "command": "c", "order": True}))
-        for order in (True, False):
-            self.assertIsNone(ceo_staff.refusal("courier", {"trade": "t", "command": "c", "brief": "b", "order": order}))
-        self.assertIsNone(ceo_staff.refusal("courier", {"trade": "t", "command": "c", "order": False}))
+            self.assertIn("'order'", ceo_staff.refusal("courier", fields), repr(order))
 
 
 MEMBER = r"""
@@ -191,6 +189,29 @@ class Run(unittest.TestCase):
         self.assertEqual((row["exit"], row["result"], row["artifact"]), (0, "Wrote the note.", None))
         self.assertEqual((record()["exit"], record()["artifact"], record()["failures"]), (0, None, 0))
 
+    def test_an_artifact_is_judged_the_same_where_realpath_takes_no_strict(self):
+        real, out = os.path.realpath, self.tmp / "out.md"
+        out.write_text("not the project's\n")
+        (self.repo / "note.md").write_text("Monday\n")
+        for link, to in (("near.md", "note.md"), ("away.md", out), ("loop.md", "loop.md")):
+            (self.repo / link).symlink_to(to)
+        with mock.patch("os.path.realpath", lambda filename: real(filename)):  # as Python 3.9 has it
+            for path, kept in (("note.md", True), ("near.md", True), ("away.md", False), ("loop.md", False), ("none.md", False),
+                               (".git", False), (str(out), False), ("none/../note.md", False), ("a\0b", False), ("", False)):
+                with self.subTest(path=path):
+                    self.assertEqual(ceo_staff.artifact_at(path, self.repo), path if kept else None)
+
+    def test_no_file_of_the_kernel_asks_realpath_for_strict_which_python_3_9_lacks(self):
+        root, found = Path(ceo_staff.__file__).resolve().parent, []
+        files = [one for one in (*root.glob("*.py"), *(root / "tools").rglob("*.py")) if not one.name.startswith("test_")]
+        self.assertIn(root / "tools" / "runtime.py", files)
+        for one in files:
+            for node in ast.walk(ast.parse(one.read_bytes())):
+                if (isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", None)) == "realpath"
+                        and any(word.arg == "strict" for word in node.keywords)):
+                    found.append(f"{one.relative_to(root)}:{node.lineno}")
+        self.assertEqual(found, [])
+
     def test_a_lone_surrogate_in_a_result_or_line_is_kept_as_an_escape_in_valid_utf_8(self):
         record = self.odd("checker", "check", "invoice-\udcff.pdf")
         word = os.fsdecode(b"name-\xfe")
@@ -215,13 +236,50 @@ class Run(unittest.TestCase):
             self.assertEqual(json.loads((self.repo / ".ceo" / "staff" / "failer.json").read_text())["failures"], count)
         self.assertEqual([row.get("exit") for row in self.book()], [3, 3, None])  # the second failure: a fact
 
-    def test_a_second_member_is_refused_while_one_holds_the_lock_and_nothing_runs(self):
-        lock = claim(self.repo / ".ceo" / "staff" / "run.lock")
-        self.addCleanup(os.close, lock)
-        with self.assertRaisesRegex(Refused, "another member is at work"):
+    def lock(self, name):
+        """name's lock, held whole as its run holds it, until the test ends or closes it."""
+        lock = os.fdopen(claim(self.repo / ".ceo" / "staff" / f"{name}.lock"), "rb")
+        self.addCleanup(lock.close)
+        sign(lock.fileno())
+        return lock
+
+    def test_a_member_at_work_is_refused_a_second_run_and_listed_while_another_runs_beside_it(self):
+        lock = self.lock("poster")
+        with self.assertRaisesRegex(Refused, "poster is already at work"):
             self.run_member("poster", "post")
         self.assertFalse(self.seen.exists())
         self.assertFalse((self.repo / ".ceo" / "staff" / "poster.json").exists())
+        self.assertEqual(self.run_member("failer"), 1)
+        [failer, poster] = ceo_staff.roster(self.repo)
+        self.assertIsNone(failer["working"])
+        self.assertLess(abs(datetime.fromisoformat(poster["working"]).timestamp() - time.time()), 60)
+        lock.close()
+        self.assertIsNone(ceo_staff.roster(self.repo)[1]["working"])
+
+    def test_a_start_that_meets_a_question_waits_it_out_and_two_questions_see_no_run(self):
+        self.assertEqual(self.run_member("poster"), 0)
+        asked = open(self.repo / ".ceo" / "staff" / "poster.lock", "rb")
+        fcntl.flock(asked, fcntl.LOCK_SH)
+        self.assertIsNone(ceo_staff.working(self.repo, "poster"))
+        threading.Timer(0.3, asked.close).start()
+        self.assertEqual(self.run_member("poster"), 0)
+
+    def test_an_overlapping_start_during_admit_or_a_short_run_is_refused(self):
+        seen = []
+        def hold(*_):
+            if seen: return
+            seen.append(ceo_staff.working(self.repo, "poster"))
+            with self.assertRaisesRegex(Refused, "already at work"):
+                self.run_member("poster", "second")
+        with mock.patch("ceo_workspace.admit", hold):
+            self.assertEqual(self.run_member("poster", "first"), 0)
+        self.assertEqual((seen, [r["line"] for r in self.book()]), ([None], ["first"]))
+        def arrive(*_):
+            timer = threading.Timer(0.3, self.lock("poster").close)
+            self.addCleanup(timer.cancel); timer.start()
+        with mock.patch("ceo_workspace.admit", arrive), self.assertRaisesRegex(Refused, "already at work"):
+            self.run_member("poster", "late")
+        self.assertEqual([r["line"] for r in self.book()], ["first"])
 
     def test_the_lock_is_given_back_after_a_run_and_after_a_refusal(self):
         with self.assertRaisesRegex(Refused, "one line"):
@@ -229,9 +287,7 @@ class Run(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "no member"):
             self.run_member("nobody")
         self.assertEqual(self.run_member("poster"), 0)
-        lock = claim(self.repo / ".ceo" / "staff" / "run.lock")
-        self.assertIsNotNone(lock)
-        os.close(lock)
+        self.lock("poster")
 
     def test_the_command_line_lists_and_runs(self):
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
@@ -249,103 +305,6 @@ class Run(unittest.TestCase):
         self.assertEqual([line.split(":")[0] for line in lines], ["failer", "poster"])
         self.assertIn("has not run", lines[0])
         self.assertIn("did posting", lines[1])
-
-
-ORDER_REST = "\n## Goal\nA change.\n\n## Worker\n<worker>\n\n## Done when\n```bash\ntrue\n```\n\n## Not asked\nMore.\n"
-
-
-class Courier(unittest.TestCase):
-    """An order member files one order on main from its brief, numbered past a draft's, its command the worker, unrun."""
-    setUp, run_member, book = Run.setUp, Run.run_member, Run.book
-
-    def file(self, *words, brief=None, command="fix --now"):
-        (self.repo / "drafts" / "orders").mkdir(parents=True, exist_ok=True)
-        (self.repo / "drafts" / "orders" / "041-held.md").write_text("# A draft that holds its number\n")
-        with (self.repo / "ceo.toml").open("a") as toml:
-            toml.write(f'[staff.courier]\ntrade = "files one fix"\ncommand = {json.dumps(command)}\n'
-                       'brief = "routines/courier.md"\norder = true\n')
-        if brief is not None:
-            (self.repo / "routines").mkdir()
-            (self.repo / "routines" / "courier.md").write_text(brief)
-        for args in (("add", "-A"), ("commit", "-qm", "a courier")):
-            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
-        return self.run_member("courier", *words)
-
-    def shown(self, *args):
-        return subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True).stdout
-
-    def test_the_kernels_template_is_filled_and_numbered_past_a_draft(self):
-        self.assertEqual(self.file("fix", "the date"), 0)
-        path, fills = "orders/042-courier-fix-the-date.md", {"title": "fix the date", "line": "fix the date",
-                                                               "number": "042", "worker": "fix --now"}
-        expected = (KERNEL / "routines" / "courier.md").read_text()
-        for key, value in fills.items():
-            expected = expected.replace(f"<{key}>", value)
-        self.assertEqual(self.shown("show", f"main:{path}"), expected)
-        self.assertEqual(self.shown("log", "-1", "--skip=1", "--format=%s", "main"), "Courier 042: fix the date\n")
-        [row] = self.book()
-        self.assertEqual((row["exit"], row["result"], row["artifact"]), (0, f"filed {path}", path))
-        self.assertFalse(self.seen.exists())  # its command is the order's worker, never run here
-
-    def test_mains_own_brief_comes_first_and_a_blank_line_files_nothing(self):
-        with self.assertRaisesRegex(Refused, "give it the line"):
-            self.file(" ", brief=f"# <title>: <line> by <worker> as <number>, <other>\n{ORDER_REST}")
-        self.assertEqual(self.run_member("courier", "go"), 0)
-        self.assertEqual(self.shown("show", "main:orders/042-courier-go.md"),
-                         f"# go: go by fix --now as 042, <other>\n{ORDER_REST.replace('<worker>', 'fix --now')}")
-        self.assertEqual(len(self.book()), 1)
-
-    def test_a_padded_line_files_its_title_stripped(self):
-        self.assertEqual(self.file("\tFix the date  "), 0)
-        [row] = self.book()
-        self.assertEqual((row["line"], row["artifact"]), ("Fix the date", "orders/042-courier-fix-the-date.md"))
-        self.assertEqual(parse_order(self.shown("show", f"main:{row['artifact']}"))[0], "Fix the date")
-
-    def test_a_brief_that_files_no_readable_order_files_nothing(self):
-        self.assertEqual(self.file("go", brief="# <title>\n\n## Goal\n<line>\n"), 1)
-        [row] = self.book()
-        self.assertEqual((row["exit"], row["artifact"]), (1, None))
-        self.assertIn("would not parse", row["result"])
-        self.assertEqual(self.shown("ls-tree", "--name-only", "main", "orders/"), "")
-
-    def test_a_command_whose_quotes_span_lines_is_its_orders_one_worker(self):
-        command = shlex.join([sys.executable, "-c", "if True:\n\n    print('## Worker')", "two words"])
-        self.assertEqual(self.file("go", command=command), 0)
-        [row] = self.book()
-        text = self.shown("show", f"main:{row['artifact']}")
-        self.assertEqual(shlex.split(parse_order(text)[2]), shlex.split(command))
-        self.assertEqual(parse_order(with_worker(text, "neon-high"))[2], "neon-high")
-        with self.assertRaisesRegex(Refused, "one line"):  # two entries, each line closing its quotes
-            parse_order(text.replace(command, "neon-high\n'opus' high"))
-
-    def refused(self, *words, **given):
-        """Bug 245: the run is refused with exit 1, its reason in the book, the list refusing it too, nothing filed."""
-        self.assertEqual(self.file(*words, **given), 1)
-        self.assertEqual(self.book()[-1]["artifact"], None)
-        self.assertEqual(self.shown("ls-tree", "--name-only", "main", "orders/"), "")
-        return self.book()[-1]["result"]
-
-    def test_a_command_no_order_reads_as_itself_is_refused(self):
-        for command in (shlex.join(["python3", "-c", "print(1)\n## Done when\n```bash", "it's\n\n## Worker"]),
-                        "python3 -c 'a\rb'", "fix --a\n--b"):
-            with self.subTest(command=command):
-                self.assertIn("files no order of courier: its order", self.refused("go", command=command))
-                [one] = [one for one in ceo_staff.roster(self.repo) if one["name"] == "courier"]
-                self.assertIn("it files orders, and its order", one["refused"])
-            self.setUp()
-        command = shlex.join(["python3", "-c", "print(1)\f## Done when"])  # bug 246: \f ends no line
-        self.assertEqual((self.file("go", command=command), parse_order(self.shown("show", f"main:{self.book()[-1]['artifact']}"))[2]), (0, command))
-
-    def test_a_brief_naming_a_builder_is_refused_though_it_runs_the_couriers_command(self):
-        with (self.repo / "ceo.toml").open("a") as toml:
-            toml.write('[workers]\nfixer = "fix --now"\n')
-        brief = f"# <title>\n{ORDER_REST.replace('<worker>', 'fixer')}"
-        self.assertIn("Worker would read 'fixer', not its command 'fix --now'", self.refused("go", brief=brief))
-        (self.repo / "routines" / "courier.md").write_text(brief.replace("fixer", "fix  --now"))
-        subprocess.run(["git", "commit", "-qam", "its words respaced"], cwd=self.repo, check=True, capture_output=True)
-        self.assertEqual(self.run_member("courier", "again"), 1)
-        self.assertIn("Worker would read 'fix --now'", [row for row in self.book() if "result" in row][-1]["result"])
-        self.assertEqual(self.shown("ls-tree", "--name-only", "main", "orders/"), "")  # its spaces are no other words
 
 
 class Schedule(Run):
@@ -413,45 +372,41 @@ class Schedule(Run):
         self.assertEqual(argv, [sys.executable, str(KERNEL / "ceo.py"), "staff", "run", "fresh",
                                 "on its schedule, every 2h"])
         self.assertEqual((how["cwd"], how["stdin"], how["start_new_session"], len(how["pass_fds"])),
-                         (self.repo, subprocess.DEVNULL, True, 1))
+                         (self.repo, subprocess.DEVNULL, True, 2))  # its lock and its share of the machine
         self.assertEqual(how["stdout"].name, str(self.repo / ".ceo" / "tick.log"))
         self.assertEqual(list(children), [("staff", "fresh")])
         seen = self.record("fresh")["seen"]
         self.tend()
         self.assertEqual(self.record("fresh")["seen"], seen)  # dated once
 
-    def test_the_oldest_due_member_starts_first_and_a_tie_goes_to_the_first_name(self):
+    def test_every_due_member_starts_the_oldest_first_and_a_tie_goes_to_the_first_name(self):
         self.toml(beta="1h", alpha="1h", gamma="1h", later="1h")
-        self.record("beta", start=self.ago(1.5))
-        self.record("alpha", start=self.ago(1.5))
-        self.record("gamma", start=self.ago(1.2))
-        self.record("later", start=self.ago(0.5))
-        self.assertEqual([argv[4] for argv, _ in self.tend()[0]], ["alpha"])
-        self.record("alpha", start=self.ago(0))
-        self.assertEqual([argv[4] for argv, _ in self.tend()[0]], ["beta"])
-        self.record("beta", start=self.ago(0))
-        self.assertEqual([argv[4] for argv, _ in self.tend()[0]], ["gamma"])
-        self.record("gamma", start=self.ago(0))
-        self.assertEqual(self.tend()[0], [])  # later is not yet due
+        for name, hours in (("beta", 1.5), ("alpha", 1.5), ("gamma", 1.7), ("later", 0.5)):
+            self.record(name, start=self.ago(hours))
+        self.assertEqual([argv[4] for argv, _ in self.tend()[0]], ["gamma", "alpha", "beta"])  # later is not yet due
 
-    def test_no_member_starts_while_one_is_at_work_or_starting(self):
+    def test_a_member_at_work_or_with_no_room_stops_no_other(self):
+        self.toml(busy="2h", dry="2h", fresh="2h")
+        self.lock("busy")
+        def admit(_repo, command):
+            if " dry " in command:
+                raise Refused("the quota is spent")
+        with mock.patch("ceo_workspace.admit", admit):
+            self.assertEqual([argv[4] for argv, _ in self.tend()[0]], ["fresh"])
+        self.assertEqual((self.repo / ".ceo" / "tick.log").read_text(), "ceo: dry is not started: the quota is spent.\n")
+
+    def test_a_run_the_tick_starts_is_handed_its_lock_and_gives_it_back(self):
         self.toml(fresh="2h")
-        for name in ("run.lock", "launch"):
-            lock = claim(self.repo / ".ceo" / "staff" / name)
-            try:
-                self.assertEqual(self.tend()[0], [], name)
-            finally:
-                os.close(lock)
-        busy = {("staff", "other"): SimpleNamespace(poll=lambda: None)}
-        self.assertEqual(self.tend(busy)[0], [])
-        done = {("staff", "other"): SimpleNamespace(poll=lambda: 0), ("draft", "x"): SimpleNamespace(poll=lambda: None)}
-        self.assertEqual([argv[4] for argv, _ in self.tend(done)[0]], ["fresh"])
+        children = {}
+        with mock.patch.dict(os.environ, PYTHONDONTWRITEBYTECODE="1"):
+            ceo_staff.tend(self.repo, children)
+        self.assertEqual(children["staff", "fresh"].wait(120), 0, (self.repo / ".ceo" / "tick.log").read_text())
+        self.assertEqual([row["line"] for row in self.book()], ["on its schedule, every 2h"])
+        self.lock("fresh")
 
     def test_a_missed_time_is_one_fact_on_main_once_a_spell(self):
         self.toml(late="1h", daily="09:30", fresh="2h")
         self.record("late", start=self.ago(2.5), failures=0)
-        lock = claim(self.repo / ".ceo" / "staff" / "run.lock")
-        self.addCleanup(os.close, lock)
         self.tend()
         self.tend()
         [fact] = self.facts()
@@ -468,8 +423,6 @@ class Schedule(Run):
     def test_a_member_is_not_missed_within_its_grace(self):
         self.toml(late="1h")
         self.record("late", start=self.ago(1.9))
-        lock = claim(self.repo / ".ceo" / "staff" / "run.lock")
-        self.addCleanup(os.close, lock)
         self.tend()
         self.assertEqual(self.facts(), [])
 
@@ -477,9 +430,9 @@ class Schedule(Run):
         self.toml(late="1h", other="1h")
         self.record("late", start=self.ago(3))
         self.record("other", start=self.ago(3))
-        with mock.patch("ceo_records.record_on_main", side_effect=Refused("origin is away")):
+        with mock.patch("book.record_on_main", side_effect=Refused("origin is away")):
             started, _ = self.tend()
-        self.assertEqual([argv[4] for argv, _ in started], ["late"])
+        self.assertEqual([argv[4] for argv, _ in started], ["late", "other"])
         self.assertNotIn("fact", self.record("late"))  # told again on the next pass
 
     def test_two_failures_in_a_row_are_one_fact_and_a_success_ends_the_spell(self):

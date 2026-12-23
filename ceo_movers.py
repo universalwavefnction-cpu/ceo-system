@@ -1,36 +1,33 @@
-import ceo_cannot, ceo_guard, ceo_plan_alarm, errno
+import ceo_guard, errno, itertools
 
 from ceo_release import *  # Movers for stuck plan lines and stopped drafts: readiness, unfiled stops, retries, aside.
 
 DRAFT_NAME = re.compile(r"[0-9a-z][0-9a-z-]{0,119}")
-SINCE = re.compile(r" since commit [^:]+(?=:)")  # a refusal's commit, set aside to compare episodes
-
+STUCK = ("blocked by cut ", "invalid: ")  # how the state of a plan line begins when only a decision moves it
+# Each kind of piece handed to the decider: the ceo.toml minutes it rests first (None: none), and what is said of it.
+# stop() walks the first three, found by _unfiled(); broken() tells the last, once for each episode of a plan's refusal.
+MOVERS = {
+    "line": ("stall_minutes", "`{plan}` lists `{path}`, which is not in orders/"),
+    "draft": ("draft_minutes", "`{draft}` is unfiled"),
+    "request": (None, "drafting `{name}` ended three times today without a draft"),
+    "plan": (None, "`{plan}` cannot be read: {error}, so no order it lists can start"),
+}
 
 def _ts(value):
     """Unix seconds from an ISO timestamp string, or None."""
-    if not isinstance(value, str) or not value:
-        return None
     with contextlib.suppress(ValueError, TypeError, OverflowError, OSError):
         return datetime.fromisoformat(value).timestamp()
     return None
 
+def _settled(entry):
+    """Whether a decision's receipt is a `file` answer that was applied, not one refused or that could not be."""
+    return entry.get("decision") == "file" and not str(entry.get("reason")).startswith((REFUSED + ":", UNAPPLIED + ":"))
 
-def _is_refused(entry):
-    why = str(entry.get("reason") or "")
-    return why.startswith((REFUSED + ":", UNAPPLIED + ":"))
-
-
-def _counted_try(entry):
+def _counts(one):
     """Whether a draft try counts toward the three-a-day cap: limit, failed, or a refusal outside floors and lock."""
-    if not isinstance(entry, dict):
-        return False
-    ended, why = entry.get("ended"), str(entry.get("why") or "")
-    if ended in ("limit", "failed"):
-        return True
-    if ended == "refused":
-        return not (FLOOR.match(why) or "another drafter is already running" in why)
-    return False
-
+    ended, why = one.get("ended"), str(one.get("why") or "")
+    held_off = FLOOR.match(why) or "another drafter is already running" in why
+    return ended in ("limit", "failed") or ended == "refused" and not held_off
 
 def _file_sha256(path):
     """SHA-256 hex digest of path's bytes when it is a readable file, else None."""
@@ -39,221 +36,139 @@ def _file_sha256(path):
             return hashlib.sha256(path.read_bytes()).hexdigest()
     return None
 
-
 def _applied_index(repo):
-    """(by_key, by_name, by_draft) for every applied decision under .ceo/decisions/."""
+    """(by_key, by_name, by_draft) of the applied decisions in .ceo/decisions/, each (key, entry, stall, Unix time)."""
     by_key, by_name, by_draft = {}, {}, {}
-    folder = repo / ".ceo" / "decisions"
-    if not folder.is_dir():
-        return by_key, by_name, by_draft
-    for path in sorted(folder.glob("*/applied.json")):
-        entry = read_json(path, None)
-        if entry is None:
+    for path in sorted((repo / ".ceo" / "decisions").glob("*/applied.json")):
+        if (entry := read_json(path, None)) is None:
             continue
-        stall = read_json(path.with_name("stall.json"))
-        if not stall and isinstance(entry.get("stop"), dict):
-            stall = entry["stop"]
-        ts = _ts(entry.get("time"))
-        if ts is None:
-            with contextlib.suppress(OSError):
-                ts = path.stat().st_mtime
-        if ts is None:
-            continue
-        iso = entry["time"] if _ts(entry.get("time")) is not None else datetime.fromtimestamp(ts, timezone.utc).isoformat()
-        by_key[path.parent.name] = (entry, stall, iso, ts)
-        name = stall.get("name")
-        if isinstance(name, str) and name:
-            by_name.setdefault(name, []).append((path.parent.name, entry, stall, ts))
-        draft = stall.get("draft")
-        if not (isinstance(draft, str) and draft) and isinstance(name, str) and name:
-            draft = f"drafts/orders/{name}.md"
-        if isinstance(draft, str) and draft and not path.with_name("aside.json").exists():
-            by_draft.setdefault(draft, []).append((path.parent.name, entry, stall, ts))
+        stall = read_json(path.with_name("stall.json")) or entry.get("stop") or {}
+        # a stop superseded before it was decided keeps an empty receipt, as old as its file
+        name, ts = stall.get("name"), _ts(entry.get("time")) or path.stat().st_mtime
+        by_key[path.parent.name] = row = (path.parent.name, entry, stall, ts)
+        if name:
+            by_name.setdefault(name, []).append(row)
+        draft = stall.get("draft") or name and f"drafts/orders/{name}.md"
+        if draft and not path.with_name("aside.json").exists():
+            by_draft.setdefault(draft, []).append(row)
     return by_key, by_name, by_draft
 
-
-def _is_disk_draft_decision(repo, key, stall):
-    """Whether decision key judged an existing disk draft rather than a missing/failed draft request."""
-    if str(stall.get("said") or "").endswith(" is unfiled"):
-        return True
-    folder = repo / ".ceo" / "decisions" / key
-    if (folder / "aside.json").exists():
-        return True
-    quoted = read_json(folder / "draft.json", None)
-    return isinstance(quoted, dict) and isinstance(quoted.get("sha256"), str) and bool(quoted["sha256"])
-
-
-def _resolved_after(repo, records, after_ts):
-    """Whether records holds a non-refused `file` decision for a missing/failed draft applied at or after after_ts."""
-    return any(entry.get("decision") == "file" and not _is_refused(entry) and ts >= after_ts
-               and not _is_disk_draft_decision(repo, key, stall)
-               for key, entry, stall, ts in records if stall.get("state") == "unfiled")
-
+def _requests(repo, by_name):
+    """(name, request, its last try, today's tries that count) for each kept draft request whose last try left no draft
+    and that no `file` answer applied since then settled; an answer about a draft on disk settles no request."""
+    def settles(key, entry, stall, ts, last_ts):
+        folder = repo / ".ceo" / "decisions" / key
+        return (stall.get("state") == "unfiled" and _settled(entry) and last_ts is not None and ts >= last_ts
+                and not str(stall.get("said") or "").endswith(" is unfiled") and not (folder / "aside.json").exists()
+                and not read_json(folder / "draft.json").get("sha256"))
+    for path in sorted((repo / ".ceo" / "drafts").glob("*.json")):
+        request = read_json(path)
+        tries = [one for one in request.get("tries") or () if isinstance(one, dict)]
+        if (DRAFT_NAME.fullmatch(path.stem) and tries and tries[-1].get("ended") in ("refused", "limit", "failed")
+                and not any(settles(*row, _ts(tries[-1].get("at"))) for row in by_name.get(path.stem, ()))):
+            today = [one for one in tries if str(one.get("at"))[:10] == now()[:10] and _counts(one)]
+            yield path.stem, request, tries[-1], today
 
 def stuck(repo, snapshot, decision):
     """{slug: reason} for open, unstarted orders that cannot start, while tracking missing plan lines."""
-    orders = snapshot["orders"]
-    started = plan_states(orders, order_families(orders))[3]  # by its own rounds: a namesake's merge ends none of them
-    found, missing = {}, {}
+    import book  # at call time: the book reads the plans as the tick does, through modules that import this one
+    orders, states = snapshot["orders"], sorted(decision["states"].items())
+    families = order_families(orders)
+    started = plan_states(orders, families)[3]  # by its own rounds: a namesake's merge ends none of them
+    refused = book.cannot_start(snapshot)  # {number: why} of every other start refusal: its clock too
+    open_ = [path for path, family in families.items() if path == family["latest"] and not family["finished"]]
+    reasons = [*((path, refused[n]) for path in open_ if (n := Path(path).name.split("-")[0]) in refused),
+               *((path, f"invalid: {orders[path]['invalid']}") for path in decision["invalid"]),
+               *((decision["targets"][key], state) for key, state in reversed(states) if state.startswith(STUCK))]
+    found = {slugify(Path(path).stem): why for path, why in reasons  # the last said of an order stands: its plan line's
+             if path in orders and not (started[path] or orders[path]["phase"] or orders[path]["cut"])}
+    missing = {Path(path).stem: (path, plan) for (plan, path), state in reversed(states)
+               if state == "not in orders/" or path not in orders and state.startswith("blocked by cut ")}
 
-    def open_unstarted(path):
-        return path in orders and not started[path] and not orders[path]["phase"] and not orders[path]["cut"]
-
-    for key, state in sorted(decision["states"].items()):
-        plan_name, path = key
-        target = decision["targets"][key]
-        if state.startswith(("blocked by cut ", "invalid: ")) and open_unstarted(target):
-            found.setdefault(slugify(Path(target).stem), state)
-        if state == "not in orders/" or (path not in orders and state.startswith("blocked by cut ")):
-            missing.setdefault(Path(path).stem, (path, plan_name))
-    for path in decision["invalid"]:
-        if open_unstarted(path):
-            found.setdefault(slugify(Path(path).stem), f"invalid: {orders[path]['invalid']}")
-
-    found = {**ceo_cannot.held(snapshot, open_unstarted), **found}  # every other start refusal: its clock too
     folder = repo / ".ceo" / "unfiled"
-    if missing:
-        folder.mkdir(parents=True, exist_ok=True)
-        for slug, (path, plan_name) in sorted(missing.items()):
-            record_path = folder / f"{slug}.json"
-            old = read_json(record_path)
-            if not (old.get("since") and old.get("path") == path and old.get("plan") == plan_name):
-                write_json(record_path, {"since": old.get("since") or now(), "path": path, "plan": plan_name})
-    if folder.is_dir():
-        for record_path in folder.glob("*.json"):
-            if record_path.stem not in missing:
-                record_path.unlink(missing_ok=True)
+    for slug, (path, plan) in sorted(missing.items()):
+        old = read_json(folder / f"{slug}.json")
+        if old != (row := {"since": old.get("since") or now(), "path": path, "plan": plan}):
+            folder.mkdir(parents=True, exist_ok=True)
+            write_json(folder / f"{slug}.json", row)
+    for record in folder.glob("*.json"):
+        if record.stem not in missing:
+            record.unlink(missing_ok=True)
     return found
 
-
-def _publish_aside(staged, folder, stem, tag, data=None):
-    """Publish staged into folder as the first free <stem>.<tag>[-<n>].md without overwriting any existing entry."""
-    n = 1
-    while True:
-        dest = folder / (f"{stem}.{tag}.md" if n == 1 else f"{stem}.{tag}-{n}.md")
-        n += 1
-        if os.path.lexists(dest):
-            continue
+def _write_new(path, data):
+    """Write data to a path nothing holds yet, on disk before this returns; a write that fails leaves nothing there."""
+    with open(path, "xb") as out:
         try:
-            os.link(staged, dest)
-            return dest
-        except FileExistsError:
-            continue
-        except OSError as err:
-            if err.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.EMLINK):
-                raise
-        if data is None:
-            data = staged.read_bytes()
-        try:
-            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-        except FileExistsError:
-            continue
-        try:
-            with os.fdopen(fd, "wb") as out:
-                out.write(data)
-                out.flush()
-                os.fsync(out.fileno())
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
         except BaseException:
-            dest.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
             raise
-        return dest
 
+def _publish_aside(staged, folder, stem, tag):
+    """Publish staged into folder as the first free <stem>.<tag>[-<n>].md without overwriting any existing entry."""
+    for n in itertools.count(1):
+        dest = folder / (f"{stem}.{tag}.md" if n == 1 else f"{stem}.{tag}-{n}.md")
+        with contextlib.suppress(FileExistsError):  # the name is taken, be it by a dangling link: the next one
+            try:
+                os.link(staged, dest)
+            except OSError as err:
+                if err.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.EMLINK):
+                    raise
+                _write_new(dest, staged.read_bytes())
+            return dest
 
 def _move_aside(src, folder, stem, tag):
     """Move src into folder as <stem>.<tag>.md (or -2, -3, ...) without overwriting or sharing an inode with src."""
     folder.mkdir(parents=True, exist_ok=True)
     st = os.lstat(src)
-    copy_only = stat.S_ISLNK(st.st_mode) or st.st_nlink > 1
     away = Path(tempfile.mkdtemp(prefix=f".{stem}.{tag}.", dir=folder))
-    staged = away / src.name
-    moved, published, keep_away, data = False, False, False, None
+    staged, dest, data = away / src.name, None, None  # data: the bytes when src was copied; None while it was moved
     try:
-        if not copy_only:
-            try:
+        if not stat.S_ISLNK(st.st_mode) and st.st_nlink == 1:
+            with contextlib.suppress(OSError):  # a draft that cannot be moved, on another filesystem say, is copied
                 os.replace(src, staged)
-                moved = True
-            except OSError as err:
-                if err.errno != errno.EXDEV:
-                    raise
-        if not moved:
+        if not os.path.lexists(staged):
             data = src.read_bytes()
-            with open(staged, "wb") as out:
-                out.write(data)
-                out.flush()
-                os.fsync(out.fileno())
-        dest = _publish_aside(staged, folder, stem, tag, data)
-        published = True
-        if not moved:
+            _write_new(staged, data)
+        dest = _publish_aside(staged, folder, stem, tag)
+        if data is not None and _file_sha256(src) == hashlib.sha256(data).hexdigest():  # else a newer draft stays
             try:
-                cur = os.lstat(src)
-            except FileNotFoundError:
-                cur = None
-            same = (cur is not None and os.path.samestat(cur, st)
-                    and cur.st_mtime_ns == st.st_mtime_ns and cur.st_size == st.st_size)
-            if same and not stat.S_ISLNK(st.st_mode):
-                try:
-                    same = src.read_bytes() == data
-                except OSError:
-                    same = False
-            if same:
-                try:
-                    src.unlink()
-                except FileNotFoundError:
-                    pass
-                except BaseException:
-                    dest.unlink(missing_ok=True)
-                    raise
+                src.unlink(missing_ok=True)
+            except OSError:
+                dest.unlink(missing_ok=True)
+                raise
         return dest
     except BaseException:
-        if moved and not published and os.path.lexists(staged):
-            restored = False
-            try:
+        if data is None and dest is None:
+            with contextlib.suppress(OSError):  # its name taken by a newer draft: staged keeps the bytes
                 os.link(staged, src)
-                restored = True
-            except OSError:
-                if not os.path.lexists(src):
-                    with contextlib.suppress(OSError):
-                        os.replace(staged, src)
-                        restored = True
-            if not restored:
-                keep_away = True
+                staged.unlink()
+            if not os.path.lexists(src):  # no link can be made here
+                with contextlib.suppress(OSError):
+                    os.replace(staged, src)
         raise
     finally:
-        if not keep_away:
-            with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError):
+            if data is not None or dest is not None:  # else staged may hold the only copy: its folder stays
                 staged.unlink(missing_ok=True)
-            with contextlib.suppress(OSError):
-                away.rmdir()
-
-
-def _try_began(entry):
-    """Unix seconds when a draft try began (its `started` timestamp when recorded, else its `at` timestamp)."""
-    started = _ts(entry.get("started"))
-    return started if started is not None else (_ts(entry.get("at")) or 0)
-
-
-def _finished_after(repo, stem, after_ts):
-    """Whether .ceo/drafts/<stem>.json recorded a finished draft that began strictly after after_ts."""
-    tries = read_json(repo / ".ceo" / "drafts" / f"{stem}.json").get("tries")
-    return isinstance(tries, list) and any(
-        isinstance(t, dict) and t.get("ended") == "finished" and _try_began(t) > after_ts
-        for t in tries)
-
+            away.rmdir()
 
 def _aside_matches(repo, key, ts, mtime, raw_sha, stem):
-    """Whether the draft on disk (mtime, raw_sha) is still the version judged by decision key at ts."""
-    if _finished_after(repo, stem, ts):
+    """Whether the draft on disk (mtime, raw_sha) is still the version judged by decision key at ts: no drafter that
+    began strictly after ts finished it, and its bytes are those quoted, or no newer than ts when none were."""
+    tries = read_json(repo / ".ceo" / "drafts" / f"{stem}.json").get("tries")
+    if any(isinstance(one, dict) and one.get("ended") == "finished"
+           and (_ts(one.get("started")) or _ts(one.get("at")) or 0) > ts for one in tries or ()):
         return False
-    quoted = read_json(repo / ".ceo" / "decisions" / key / "draft.json", None)
-    if isinstance(quoted, dict) and "sha256" in quoted:
-        return isinstance(quoted["sha256"], str) and quoted["sha256"] == raw_sha
-    return ts >= mtime
-
+    quoted = read_json(repo / ".ceo" / "decisions" / key / "draft.json")
+    return quoted["sha256"] == raw_sha if "sha256" in quoted else ts >= mtime
 
 def _tag(repo, entry):
     filed = entry.get("filed") or FILED.fullmatch(str(entry.get("order") or "")) and (repo / entry["order"]).is_file()
     return "filed" if filed else "dropped"
-
 
 def _keep_quoted(repo, key, entry, stem):
     """Archive the exact draft bytes decision key quoted, as <stem>.<tag>-quoted.md, once the draft on disk moved on."""
@@ -263,112 +178,84 @@ def _keep_quoted(repo, key, entry, stem):
         dest = _publish_aside(copy, repo / ".ceo" / "drafts", stem, _tag(repo, entry) + "-quoted")
         write_json(folder / "aside.json", {"dest": str(dest.relative_to(repo)), "at": now("microseconds")})
 
-
 def aside_locked(repo, only=None, quiet=True):
     """Archive pending decided untracked drafts while draft.lock is held (all, or one stem when only is given)."""
     drafts_dir = repo / "drafts" / "orders"
-    if not drafts_dir.is_dir():
-        return
-    targets = [drafts_dir / f"{only}.md"] if only else sorted(drafts_dir.glob("*.md"))
-    files = [p for p in targets if p.is_file()]
-    if not files:
-        return
-    _, _, by_draft = _applied_index(repo)
+    files = [p for p in ([drafts_dir / f"{only}.md"] if only else sorted(drafts_dir.glob("*.md"))) if p.is_file()]
+    by_draft = _applied_index(repo)[2] if files else {}
     for draft_path in files:
         rel = f"drafts/orders/{draft_path.name}"
-        applied = by_draft.get(rel)
-        if not applied:
+        filing = [(ts, key, entry) for key, entry, stall, ts in by_draft.get(rel, ())
+                  if stall.get("state") == "unfiled" and _settled(entry)]
+        if not filing or git("ls-files", "--error-unmatch", "--", rel, cwd=repo).returncode == 0:
             continue
         try:
             with open(draft_path, "rb") as src:
                 mtime = os.fstat(src.fileno()).st_mtime
                 raw_sha = hashlib.sha256(src.read()).hexdigest()
-            filing = [(ts, key, entry) for key, entry, stall, ts in applied if stall.get("state") == "unfiled"
-                      and entry.get("decision") == "file" and not _is_refused(entry)]
             valid = [one for one in filing if _aside_matches(repo, one[1], one[0], mtime, raw_sha, draft_path.stem)]
-            if not filing or git("ls-files", "--error-unmatch", "--", rel, cwd=repo).returncode == 0:
-                continue
-            for one in filing:
-                if one not in valid:
-                    _keep_quoted(repo, *one[1:], draft_path.stem)
-            if not valid:
-                continue
-            entry = max(valid, key=lambda item: item[0])[2]
-            dest = _move_aside(draft_path, repo / ".ceo" / "drafts", draft_path.stem, _tag(repo, entry))
-            receipt = {"dest": str(dest.relative_to(repo)), "at": now("microseconds")}
-            for _, vkey, _ in valid:
-                write_json(repo / ".ceo" / "decisions" / vkey / "aside.json", receipt)
+            for _, key, entry in (one for one in filing if one not in valid):
+                _keep_quoted(repo, key, entry, draft_path.stem)
+            if valid:
+                entry = max(valid, key=lambda item: item[0])[2]
+                dest = _move_aside(draft_path, repo / ".ceo" / "drafts", draft_path.stem, _tag(repo, entry))
+                receipt = {"dest": str(dest.relative_to(repo)), "at": now("microseconds")}
+                for _, vkey, _ in valid:
+                    write_json(repo / ".ceo" / "decisions" / vkey / "aside.json", receipt)
         except OSError:
             if not quiet:
                 raise
-
 
 def _draft_busy(repo):
     """Whether a drafter or mover currently holds draft.lock or a redraft child is launching."""
     return held(repo / ".ceo" / "draft.lock") or held(repo / ".ceo" / "drafts" / "launch.lock")
 
-
 def aside(repo):
     """Move each untracked draft whose stop was applied as `file` to a free .ceo/drafts/<name>.filed|dropped[-<n>].md."""
-    drafts_dir = repo / "drafts" / "orders"
-    if not drafts_dir.is_dir() or not (repo / ".ceo" / "decisions").is_dir() or _draft_busy(repo):
-        return
-    if not any(p.is_file() for p in drafts_dir.glob("*.md")):
-        return
-    lock = claim(repo / ".ceo" / "draft.lock")
-    if lock is None:
-        return
-    try:
-        aside_locked(repo)
-    finally:
-        os.close(lock)
+    drafts = any((repo / "drafts" / "orders").glob("*.md"))
+    if drafts and not _draft_busy(repo) and (lock := claim(repo / ".ceo" / "draft.lock")) is not None:
+        try:
+            aside_locked(repo)
+        finally:
+            os.close(lock)
 
-
-def broken(repo, *read):
+def broken(repo, snapshot=None):
     """A wake for each plan that cannot be read, which holds every order it lists: each episode of its refusal is told
     once as an event, and the decider is woken from that event, once, to repair it (bug 235: it sat in STATUS.md alone).
-    A plan that reads again, or is gone, ends its episode with an event, so the same refusal later is a new one.
-    read: the main the tick's pass held orders from (origin's fetched, else None: the folder); unpassed, origin's."""
-    plans = plan_snapshot(repo, source := (*read, rev(repo, "refs/remotes/origin/main") or None)[0])["plans"]
+    A plan that reads again, or is gone, ends its episode with an event, so the same refusal later is a new one. Beside
+    them, a wake for each step or proof line whose proof failed on main (ceo_trial.FAILED), one for each run that failed.
+    snapshot: what the tick's pass read (origin's main as fetched, else the folder); unpassed, origin's is read."""
+    import ceo_trial
+    snapshot = snapshot or plan_snapshot(repo, rev(repo, "refs/remotes/origin/main") or None)
+    plans, source = snapshot["plans"], snapshot["source"]
     head = source or rev(repo, "HEAD")  # the main this pass read: origin's, else the folder's own
-    folder = ceo_plan_alarm.upgrade(repo)  # one record per refused plan: its refusal, its commit, main last read
-    told = {}  # each plan's latest event, in the order written: its open refusal (its commit set aside), or its end
-    for one in events(repo)[0]:
-        if one.get("event") in ("plan", "plan refused") and isinstance(one.get("slug"), str):
-            said = str(one.get("sentence"))
-            told[one["slug"]] = {**one, "said": said, "sentence": SINCE.sub("", said, count=1)}
-    found, refused = [], {}
-    for name, plan in sorted(plans.items()):
-        if plan.get("error"):
-            refused[slugify(Path(name).stem)] = (name, plan["error"], " ".join(
-                f"`{name}` cannot be read: {plan['error']}, so no order it lists can start".split()))
-    for slug, one in told.items():
-        if slug not in refused and str(one.get("sentence")).endswith(", so no order it lists can start"):
-            event(repo, "plan", slug, f"The plan {slug} reads again or is gone: its orders are no longer held by it")
-    for old in folder.glob("*.json") if folder.is_dir() else ():
-        if old.stem not in refused:
-            old.unlink(missing_ok=True)
-    for slug, (name, error, said) in sorted(refused.items()):
-        record = read_json(seen := folder / f"{slug}.json")
-        if (last := told.get(slug, {})).get("sentence") == said and mended(repo, name, record.get("read"), head, source):
+    folder = repo / ".ceo" / "plan-refusals"  # one record per refused plan: the main last read
+    words = MOVERS["plan"][1]
+    told = {one["slug"]: one for one in events(repo)[0]  # each plan's latest event: its open refusal, or its end
+            if one.get("event") in ("plan", "plan refused") and isinstance(one.get("slug"), str)}
+    refused = {slugify(Path(name).stem): (name, " ".join(words.format(plan=name, error=plan["error"]).split()))
+               for name, plan in sorted(plans.items()) if plan.get("error")}
+    found = []
+    for slug in sorted({*told, *refused, *(record.stem for record in folder.glob("*.json"))}):
+        last, record = told.get(slug, {}), folder / f"{slug}.json"
+        if slug not in refused:
+            record.unlink(missing_ok=True)
+            if str(last.get("sentence")).endswith(words.rpartition("}")[2]):
+                event(repo, "plan", slug, f"The plan {slug} reads again or is gone: its orders are no longer held by it")
+            continue
+        (name, said), since = refused[slug], read_json(record).get("read")
+        if last.get("sentence") == said and mended(repo, name, since, head, source):
             event(repo, "plan", slug, f"The plan {slug} read again on main between two passes: its orders were freed")
             last = {}  # repaired and refused again before this pass saw it: a new episode
-        if last.get("sentence") != said or not isinstance(last.get("time"), str):  # bug 236: since which commit
-            sha = head and ceo_plan_alarm.culprit(repo, head, name, plan_at_once(repo), None if source else error)
-            said = said.replace(" cannot be read:", f" cannot be read since commit {sha or '(not committed)'}:", 1)
-            event(repo, "plan refused", slug, said, at=(last := {"time": now("microseconds")})["time"])
-            record = {"plan": name, "error": error, "commit": sha}
-        else:
-            said = last["said"]
-        if record.get("read") != head:
+        if last.get("sentence") != said or _ts(last.get("time")) is None:
+            last = {"time": now("microseconds")}
+            event(repo, "plan refused", slug, said, at=last["time"])
+        if since != head:
             folder.mkdir(parents=True, exist_ok=True)
-            write_json(seen, {**record, "read": head})
-        with contextlib.suppress(ValueError, TypeError, OverflowError):
-            at = datetime.fromisoformat(last["time"]).timestamp()
-            found.append({"slug": f"plan-{slug}", "state": "idle", "since": last["time"],
-                          "last_progress": at, "plan": name, "said": said})
-    return found
-
+            write_json(record, {"plan": name, "read": head})
+        found.append({"slug": f"plan-{slug}", "state": "idle", "since": last["time"],
+                      "last_progress": _ts(last["time"]), "plan": name, "said": said})
+    return found + ceo_trial.FAILED.pop(str(repo), [])
 
 def mended(repo, name, since, head, source):
     """Whether main read the plan `name` (or lost it) at a commit after since, before head: an episode that ended and
@@ -384,172 +271,83 @@ def mended(repo, name, since, head, source):
     for sha in git("rev-list", "--ancestry-path", f"{since}..{head}", cwd=repo).stdout.split():
         if sha == head or sha not in stood or (files := source_orders(repo, sha, None, "plans")).get(name, b"") is None:
             continue  # head is this pass's own reading; a blob unread there tells nothing
-        if name not in files:
-            return True
         texts = {path: io.StringIO(blob.decode("utf-8", "surrogateescape"), newline=None).read()
-                 for path, blob in files.items() if blob is not None and re.fullmatch(r"plans/[^/]+\.md", path)}
-        with contextlib.suppress(Refused):
-            parse_plan(texts[name], plan_afters(texts)[1], plan_at_once(repo))
+                 for path, blob in files.items() if blob is not None}
+        if name not in files or name in _plan_rows(texts):
             return True
     return False
 
+def _unfiled(repo, by_name, busy):
+    """(kind, stem, since, its Unix seconds, what its words name) for each piece stop() may hand over: a plan line with
+    no order, a valid draft on disk unless one is being written, an unanswered request that failed three times today."""
+    drafts_dir = repo / "drafts" / "orders"
+    for record in sorted((repo / ".ceo" / "unfiled").glob("*.json")):
+        line = read_json(record)
+        path, plan, since_ts = line.get("path"), line.get("plan"), _ts(line.get("since"))
+        if (isinstance(path, str) and plan and since_ts is not None
+                and not ((repo / path).is_file() or (repo / path).with_suffix(".cut").is_file())):
+            yield "line", record.stem, line["since"], since_ts, {"path": path, "plan": plan}
+    for draft_path in () if busy else sorted(drafts_dir.glob("*.md")):
+        with contextlib.suppress(OSError, UnicodeError, Refused):
+            if draft_path.is_file():
+                parse_order(draft_path.read_text(encoding="utf-8"))
+                mtime = draft_path.stat().st_mtime
+                since = datetime.fromtimestamp(mtime, timezone.utc).isoformat()
+                yield "draft", draft_path.stem, since, mtime, {"draft": f"drafts/orders/{draft_path.name}"}
+    for name, _, _, counted in _requests(repo, by_name):
+        last_ts = _ts(counted[-1]["at"]) if len(counted) >= 3 else None
+        if last_ts is not None and not (drafts_dir / f"{name}.md").exists():
+            yield "request", name, counted[-1]["at"], last_ts, {"name": name}
 
-def stop(repo):
+def stop(repo, snap=None):
     """The oldest due unfiled stop (missing plan line, valid draft, or thrice-failed draft request), else the guard's
-    oldest stop past its row's deadline, which wakes dispatch (the tick calls it while a stop is pending), else None."""
+    oldest stop past its row's deadline, which wakes dispatch (the tick calls it while a stop is pending), else None.
+    The pieces of one stem are one stop, on the clock of the first due; an answer that moved nothing restarts it."""
     conf = settings(repo)
-    stall_mins, draft_mins = conf.get("stall_minutes", 45), conf.get("draft_minutes", 60)
-    for key, val in (("stall_minutes", stall_mins), ("draft_minutes", draft_mins)):
+    minutes = {None: 0, "stall_minutes": conf.get("stall_minutes", 45), "draft_minutes": conf.get("draft_minutes", 60)}
+    for key, val in minutes.items():
         if isinstance(val, bool) or not isinstance(val, (int, float)) or not 0 <= val < float("inf"):
             raise Refused(f"{key} in ceo.toml must be a nonnegative number")
-    at, today = time.time(), now()[:10]
-    draft_busy = _draft_busy(repo)
-    by_key, by_name, _ = _applied_index(repo)
-
-    lines, disk_drafts, failed_reqs = {}, {}, {}
-    unfiled_dir = repo / ".ceo" / "unfiled"
-    for rec_path in sorted(unfiled_dir.glob("*.json")) if unfiled_dir.is_dir() else ():
-        rec = read_json(rec_path)
-        path, plan_name, since_str = rec.get("path"), rec.get("plan"), rec.get("since")
-        since_ts = _ts(since_str)
-        if not (isinstance(path, str) and path and isinstance(plan_name, str) and since_ts is not None):
-            continue
-        if (repo / path).is_file() or (repo / path).with_suffix(".cut").is_file():
-            continue
-        lines[rec_path.stem] = (since_str, since_ts, path, plan_name)
-
-    drafts_dir = repo / "drafts" / "orders"
-    if not draft_busy and drafts_dir.is_dir():
-        for draft_path in sorted(drafts_dir.glob("*.md")):
-            if not draft_path.is_file():
-                continue
-            with contextlib.suppress(OSError, UnicodeError, Refused):
-                text = draft_path.read_text(encoding="utf-8")
-                parse_order(text)
-                mtime = draft_path.stat().st_mtime
-                iso = datetime.fromtimestamp(mtime, timezone.utc).isoformat()
-                disk_drafts[draft_path.stem] = (iso, mtime, f"drafts/orders/{draft_path.name}")
-
-    req_dir = repo / ".ceo" / "drafts"
-    if req_dir.is_dir():
-        for req_path in sorted(req_dir.glob("*.json")):
-            stem = req_path.stem
-            if not DRAFT_NAME.fullmatch(stem) or (repo / "drafts" / "orders" / f"{stem}.md").exists():
-                continue
-            tries = read_json(req_path).get("tries")
-            if not (isinstance(tries, list) and tries and isinstance(tries[-1], dict)):
-                continue
-            if tries[-1].get("ended") == "finished":
-                continue
-            counted = [t for t in tries if isinstance(t, dict) and str(t.get("at", ""))[:10] == today and _counted_try(t)]
-            if len(counted) < 3:
-                continue
-            last_str = counted[-1].get("at")
-            last_ts = _ts(last_str)
-            if last_ts is None:
-                continue
-            if _resolved_after(repo, by_name.get(stem, ()), last_ts):
-                continue
-            failed_reqs[stem] = (last_str, last_ts)
-
-    due = []
-    for stem in sorted(set(lines) | set(disk_drafts) | set(failed_reqs)):
-        line, disk_draft, failed_req = lines.get(stem), disk_drafts.get(stem), failed_reqs.get(stem)
-        slug = stem if line else f"draft-{stem}"
-        extra = {}
+    busy, (by_key, by_name, _) = _draft_busy(repo), _applied_index(repo)
+    stems, due = {}, []
+    for kind, stem, since, ts, facts in _unfiled(repo, by_name, busy):
+        key, words = MOVERS[kind]
+        stems.setdefault(stem, {})[kind] = (ts + minutes[key] * 60, since, ts, words.format(**facts), facts)
+    for stem, kinds in sorted(stems.items()):
+        line, draft = kinds.get("line"), f"drafts/orders/{stem}.md"
+        one = {"slug": stem if line else f"draft-{stem}", "state": "unfiled",
+               "said": ", and ".join(words for _, _, _, words, _ in kinds.values())}
         if line:
-            extra["path"] = line[2]
-        has_draft_file = not draft_busy and (repo / "drafts" / "orders" / f"{stem}.md").is_file()
-        has_req = (repo / ".ceo" / "drafts" / f"{stem}.json").is_file()
-        if disk_draft or failed_req or (line and (has_draft_file or has_req)):
-            extra["draft"] = f"drafts/orders/{stem}.md"
-            extra["name"] = stem
-
-        if line and disk_draft:
-            said = f"`{line[3]}` lists `{line[2]}`, which is not in orders/, and `{disk_draft[2]}` is unfiled"
-        elif line and failed_req:
-            said = f"`{line[3]}` lists `{line[2]}`, which is not in orders/, and drafting `{stem}` ended three times today without a draft"
-        elif line:
-            said = f"`{line[3]}` lists `{line[2]}`, which is not in orders/"
-        elif disk_draft:
-            said = f"`{disk_draft[2]}` is unfiled"
-        else:
-            said = f"drafting `{stem}` ended three times today without a draft"
-
-        options = []
-        if line:
-            options.append((line[1] + stall_mins * 60, line[0], line[1], stall_mins * 60, False))
-        if disk_draft:
-            options.append((disk_draft[1] + draft_mins * 60, disk_draft[0], disk_draft[1], draft_mins * 60, False))
-        if failed_req:
-            options.append((failed_req[1], failed_req[0], failed_req[1], 0, True))
-        _, cur_since, cur_ts, cur_wait, immediate = min(options, key=lambda item: item[0])
-
-        seen_keys, candidate = set(), None
-        while True:
-            candidate = {"slug": slug, "state": "unfiled", "since": cur_since, "last_progress": cur_ts,
-                         "said": said, **extra}
-            key = identity(candidate)
-            if key in seen_keys or key not in by_key:
+            one["path"] = line[-1]["path"]
+        if (kinds.keys() != {"line"} or not busy and (repo / draft).is_file()
+                or (repo / ".ceo" / "drafts" / f"{stem}.json").is_file()):
+            one.update(draft=draft, name=stem)
+        at, since, ts = min(kinds.values(), key=lambda row: row[0])[:3]
+        again = minutes["draft_minutes" if "draft" in kinds and not line else "stall_minutes"] * 60
+        while done := by_key.pop(identity(one := {**one, "since": since, "last_progress": ts}), None):
+            if kinds.keys() == {"request"} and _settled(done[1]):
+                at = float("inf")  # answered: a failed request is not asked about twice
                 break
-            seen_keys.add(key)
-            entry, _, app_iso, app_ts = by_key[key]
-            if not line and not disk_draft and entry.get("decision") == "file" and not _is_refused(entry):
-                candidate = None
-                break
-            cur_since, cur_ts, immediate = app_iso, app_ts, False
-            cur_wait = stall_mins * 60 if line else draft_mins * 60 if disk_draft else stall_mins * 60
-
-        if candidate is None:
-            continue
-        if (at >= cur_ts) if immediate else (at - cur_ts > cur_wait):
-            due.append((cur_ts, slug, candidate))
-
-    return min(due, key=lambda item: (item[0], item[1]))[2] if due else ceo_guard.wake(repo)
-
+            since, ts = datetime.fromtimestamp(done[3], timezone.utc).isoformat(), done[3]
+            at = ts + again
+        if time.time() > at:
+            due.append((ts, one["slug"], one))
+    return min(due, key=lambda item: item[:2])[2] if due else ceo_guard.wake(repo, snap)
 
 def redraft(repo, children):
     """Retry the first eligible refused/failed/limit draft request once draft.lock is free and under three tries today."""
-    if _draft_busy(repo):
+    if _draft_busy(repo) or any(kind == "draft" and proc.poll() is None for (kind, _), proc in children.items()):
         return
-    if any(kind == "draft" and proc.poll() is None for (kind, _), proc in children.items()):
-        return
-    req_dir = repo / ".ceo" / "drafts"
-    if not req_dir.is_dir():
-        return
-    today = now()[:10]
-    _, by_name, _ = _applied_index(repo)
-    drafts_root = req_dir.resolve()
-    for req_path in sorted(req_dir.glob("*.json")):
-        name = req_path.stem
-        if not DRAFT_NAME.fullmatch(name):
-            continue
-        if (proc := children.get(("draft", name))) and proc.poll() is None:
-            continue
-        req = read_json(req_path)
-        kind, brief_rel, timeout, tries = req.get("kind"), req.get("brief"), req.get("timeout"), req.get("tries")
-        if (kind not in ("foundation", "frontend", "hard", "clear") or not isinstance(brief_rel, str)
-                or type(timeout) is not int or timeout <= 0
-                or not (isinstance(tries, list) and tries and isinstance(tries[-1], dict))):
-            continue
-        if tries[-1].get("ended") not in ("refused", "limit", "failed"):
+    req_dir, by_name = repo / ".ceo" / "drafts", _applied_index(repo)[1]
+    for name, req, last, counted in _requests(repo, by_name):
+        kind, timeout, brief_path = req.get("kind"), req.get("timeout"), (repo / str(req.get("brief"))).resolve()
+        if (len(counted) >= 3 or kind not in ("foundation", "frontend", "hard", "clear") or type(timeout) is not int
+                or timeout <= 0 or not (brief_path.is_file() and brief_path.is_relative_to(req_dir.resolve()))):
             continue
         draft_path = repo / "drafts" / "orders" / f"{name}.md"
-        if os.path.lexists(draft_path):
-            before = tries[-1].get("before")
-            if not (isinstance(before, str) and before and _file_sha256(draft_path) == before):
-                continue
-        last_ts = _ts(tries[-1].get("at"))
-        if last_ts is not None and _resolved_after(repo, by_name.get(name, ()), last_ts):
-            continue
-        counted = sum(1 for t in tries if isinstance(t, dict) and str(t.get("at", ""))[:10] == today and _counted_try(t))
-        if counted >= 3:
-            continue
-        brief_path = (repo / brief_rel).resolve()
-        if not (brief_path.is_file() and brief_path.is_relative_to(drafts_root)):
-            continue
-        fd = claim(req_dir / "launch.lock")
-        if fd is None:
+        if os.path.lexists(draft_path) and not (last.get("before") and _file_sha256(draft_path) == last["before"]):
+            continue  # edited since that try: a retry would write over it
+        if (fd := claim(req_dir / "launch.lock")) is None:
             return
         try:
             cmd = [sys.executable, str(KERNEL), "draft", kind, str(brief_path), name, "--timeout", str(timeout)]
@@ -561,50 +359,29 @@ def redraft(repo, children):
             os.close(fd)
         return
 
-
-def check_after(after):
-    """Validate optional revise `after` list of three-digit order numbers; return deduplicated list or None."""
-    if after is None:
-        return None
-    if not isinstance(after, list) or any(not isinstance(n, str) or not re.fullmatch(r"[0-9]{3}", n) for n in after):
-        raise Refused("`after` must be a list of three-digit order numbers")
-    return list(dict.fromkeys(after))
-
+def _plan_rows(files):
+    """{plan: its order rows} for each plan in files that can be read."""
+    texts = {n: p for n, p in files.items() if re.fullmatch(r"plans/[^/]+\.md", n) and isinstance(p, str)}
+    afters, plans = plan_afters(texts)[1], {}
+    for name, text in texts.items():
+        with contextlib.suppress(Refused):
+            plans[name] = parse_plan(text, afters)["orders"]
+    return plans
 
 def repointed(files, family, after):
-    """Whether `after` differs from at least one plan line's inherited outside afters for family."""
-    checked = check_after(after)
-    if checked is None:
-        return False
-    raw = {n: p for n, p in files.items() if re.fullmatch(r"plans/[^/]+\.md", n)}
-    before = plan_afters(raw)[1]
-    plans = {}
-    for name, plan in raw.items():
-        with contextlib.suppress(Refused):
-            plans[name] = parse_plan(plan, before)["orders"]
-    replaced = {row["number"] for rows in plans.values() for row in rows if row["path"] in family}
-    if replaced:
-        replaced |= {m[1] for p in family if (m := re.match(r"orders/([0-9]{3})-", p))}
-    want = set(checked)
-    for rows in plans.values():
-        if fam := [r for r in rows if r["path"] in family]:
-            ext = {a for r in fam for a in r["after"] if a not in replaced}
-            if want != ext:
-                return True
-    return False
-
+    """Whether `after` differs from what a plan line of family waits on; a malformed one does: revise_plans refuses it."""
+    wanted = set(map(str, after if isinstance(after, list) else [after]))
+    own = {m[1] for p in family if (m := re.match(r"orders/([0-9]{3,})-", p))}
+    lines = [[row for row in rows if row["path"] in family] for rows in _plan_rows(files).values()]
+    return after is not None and any(rows and wanted != {n for row in rows for n in row["after"]} - own for rows in lines)
 
 def stops(spell):
     """Normalize dispatch's optional stop argument (None, one stop dict, or a list/tuple of stops) to a list."""
-    if not spell:
-        return []
-    return list(spell) if isinstance(spell, (list, tuple)) else [spell]
-
+    return list(spell) if isinstance(spell, (list, tuple)) else [spell] if spell else []
 
 def plan_stop(records):
     """Whether records belong to a plan-line readiness stop (`blocked by cut <n>` or `invalid: <why>`)."""
-    return str((records or {}).get("ready.json", {}).get("reason") or "").startswith(("blocked by cut ", "invalid: "))
-
+    return str((records or {}).get("ready.json", {}).get("reason") or "").startswith(STUCK)
 
 def _plan_blocked_or_invalid(files, path):
     """Whether an unstarted order in files is invalid or blocked by a cut prerequisite in a filed plan."""
@@ -614,38 +391,13 @@ def _plan_blocked_or_invalid(files, path):
         parse_order(files[path])
     except Refused:
         return True
-    raw = {n: p for n, p in files.items() if re.fullmatch(r"plans/[^/]+\.md", n) and isinstance(p, str)}
-    if not raw:
-        return False
-    cuts = {f"{n[:-4]}.md" for n in files if re.fullmatch(r"orders/[^/]+\.cut", n)}
-    if not cuts:
-        return False
-    uncut_nums = {n[7:].split("-", 1)[0] for n in files if FILED.fullmatch(n) and f"{n[:-3]}.cut" not in files}
-    cuts = {p for p in cuts if p[7:].split("-", 1)[0] not in uncut_nums}
-    if not cuts:
-        return False
-    before = plan_afters(raw)[1]
-    graph, rows_by_num = {}, {}
-    for plan in raw.values():
-        with contextlib.suppress(Refused):
-            for one in parse_plan(plan, before)["orders"]:
-                graph.setdefault(one["number"], set()).update(one["after"])
-                rows_by_num.setdefault(one["number"], set()).add(one["path"])
-    for plan in raw.values():
-        with contextlib.suppress(Refused):
-            for one in parse_plan(plan, before)["orders"]:
-                if one["path"] != path:
-                    continue
-                seen, stack = set(), list(one["after"])
-                while stack:
-                    if (num := stack.pop()) in seen:
-                        continue
-                    seen.add(num)
-                    if rows_by_num.get(num, set()) & cuts:
-                        return True
-                    stack.extend(graph.get(num, ()))
-    return False
-
+    rows = [row for plan in _plan_rows(files).values() for row in plan]
+    uncut = {n[7:].split("-", 1)[0] for n in files if FILED.fullmatch(n) and f"{n[:-3]}.cut" not in files}
+    cut = {row["number"] for row in rows if f"{row['path'][:-3]}.cut" in files} - uncut
+    before = {n for row in rows if row["path"] == path for n in row["after"]}
+    for _ in rows:  # on through what those wait for
+        before |= {n for row in rows if row["number"] in before for n in row["after"]}
+    return bool(before & cut)
 
 def refuse_ask(records, refused, files=None, path="", stall=None):
     """Refuse an owner ask on a plan-line stop so the decider resolves it itself."""
@@ -653,22 +405,15 @@ def refuse_ask(records, refused, files=None, path="", stall=None):
                               and _plan_blocked_or_invalid(files, path)):
         raise refused("ask refused: a plan-line stop (`blocked by cut` or `invalid`) stays with the decider; decide with `revise`, `cut`, or `wait`")
 
-
 def rearm_plan(repo, slug, stall, entry):
     """If slug is a plan-line readiness stop, advance its readiness clock from entry without writing a waiting row."""
-    folder = repo / ".ceo" / "ready"
-    path = folder / f"{slug}.json"
-    if not path.is_file():
-        return False
-    folder.mkdir(parents=True, exist_ok=True)
-    with open(folder.with_suffix(".lock"), "a") as lock:
+    path = repo / ".ceo" / "ready" / f"{slug}.json"
+    with open(path.parent.with_suffix(".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         old = read_json(path)
-        if not str(old.get("reason") or "").startswith(("blocked by cut ", "invalid: ")):
+        if not plan_stop({"ready.json": old}):
             return False
         at_str = entry.get("time") or now("microseconds")
-        at_ts = _ts(at_str) or time.time()
-        old_ts = _ts(old.get("since")) or 0
-        if at_ts > old_ts:
+        if (_ts(at_str) or time.time()) > (_ts(old.get("since")) or 0):
             write_json(path, {"since": at_str, "reason": old["reason"]})
     return True

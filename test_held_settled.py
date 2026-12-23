@@ -1,5 +1,5 @@
 """STATUS.md's Held shows only what holds now: the stall row of a settled family goes though its record is already gone,
-and a run's hold goes under the heading an older kernel saved; a planned row reads where its family stands; every line
+and a run's hold goes with its family; a planned row reads where its family stands; every line
 outside Held is the owner's. Real files and git; no model is asked."""
 import shutil
 import unittest
@@ -30,27 +30,25 @@ class HeldSettled(test_tick.TickCase):
         ceo.watch_stalls(self.repo)
         self.assertNotIn(row, status.read_text().splitlines())
 
-    def test_stall_row_with_a_record_stays_and_an_older_kernels_wording_is_replaced(self):
+    def test_stall_row_with_a_record_stays_once_whatever_watch_writes_it_again(self):
         status, record = self.repo / "STATUS.md", self.repo / ".ceo/stalls" / f"{ROUND_2}.json"
         self.round(ROUND_2, ready=True)
         self.result(ROUND_2, state="failed")
         self.age()
         self.assertEqual(self.stops(), {ROUND_2})
         row = ceo.stall_line(ceo.read_json(record))
-        status.write_text(status.read_text().replace(row, row.replace(" held since ", " stalled since ")))
         ceo.watch_stalls(self.repo)
         self.assertEqual(status.read_text().splitlines().count(row), 1)
-        self.assertNotIn(" stalled since ", status.read_text())
 
-    def test_run_hold_under_the_older_heading_is_read_as_held(self):
+    def test_a_settled_run_hold_is_read_in_held_alone_and_an_older_kernels_heading_is_the_owners(self):
         done, live = f"orders/{ROUND_3}.md", f"orders/{ROUND_2}.md"
         for heading in ("## Held", "## Needs attention"):
             with self.subTest(heading=heading):
                 (self.repo / "STATUS.md").write_text(
-                    f"# Status\n\n{heading}\n- `{done}` needs attention: fixture\n- `{live}` is held: fixture\n\n"
+                    f"# Status\n\n{heading}\n- `{done}` is held: fixture\n- `{live}` is held: fixture\n\n"
                     f"## Notes\n- `{done}` is held: the owner's own line\n")
                 found = ceo.settled_holds(self.repo, {done: {"finished": True}, live: {}})
-                self.assertEqual(found, [f"- `{done}` needs attention: fixture"])
+                self.assertEqual(found, [f"- `{done}` is held: fixture"] * (heading == "## Held"))
 
     def test_a_planned_round_reads_where_its_family_stands_whatever_it_recorded(self):
         planned = [self.round(slug) for slug in (ROUND_2, "002-first", "003-own")]
@@ -81,16 +79,23 @@ class HeldSettled(test_tick.TickCase):
         stop = "- `orders/001-round-3.md` is held: fixture"
         row = "- `001-first` held since 2026-12-01T10:00:00+00:00; last progress 2026-12-01T09:00:00+00:00 (failed)."
         alarm, refusal = self.ALARM.format("003-x"), "- `006-x` is filed and cannot start: the owner's own reminder"
-        notes = "".join(f"{line}\n" for line in ("Orders: the owner's", "Health: the owner's", stop, row, ceo.older(row), alarm,
+        notes = "".join(f"{line}\n" for line in ("Orders: the owner's", "Health: the owner's", stop, row, alarm,
                                                  refusal, live, fresh, "Owner note."))
-        for heading in ("## Held", "## Needs attention"):  # today's heading, and an older kernel's
+        for heading in ("## Notes", "## Needs attention"):  # an older kernel's heading is the owner's text now, as any other
             with self.subTest(heading=heading):
-                status.write_text(f"# Status\nHealth: old\n\n{heading}\n{stop}\n{ceo.older(row)}\n{alarm}\n{live}\n\n## Notes\n{notes}")
+                status.write_text(f"# Status\nHealth: old\n\n## Held\n{stop}\n{row}\n{alarm}\n{live}\n\n{heading}\n{notes}")
                 ceo.stamp(self.repo, [live, fresh], remove=[stop, row], anew=ceo.WATCHED, health="Health: new", orders="Orders: new")
                 top, held, kept = status.read_text().split("\n## ")
-                self.assertEqual(kept, "Notes\n" + notes, "a line outside Held was taken")
-                self.assertEqual(sorted(held.splitlines()), sorted(["Held", live, fresh]))  # the copies under Notes write it still
+                self.assertEqual(kept, f"{heading[3:]}\n{notes}", "a line outside Held was taken")
+                self.assertEqual(held.splitlines(), ["Held", fresh, live])  # the copies under Notes write it still
                 self.assertEqual(top, "# Status\nHealth: new\nOrders: new\n")  # the top block's kinds replaced there alone
+
+    def test_a_line_said_again_goes_first_in_held_and_a_stalls_row_keeps_its_place(self):
+        status, last, said = self.repo / "STATUS.md", "- `orders/004-live.md` is held: live", "- `006-x` is filed and cannot start: no title: mend it"
+        stall = "- `001-first` held since 2026-12-01T10:00:00+00:00; last progress 2026-12-01T09:00:00+00:00 (failed)."
+        status.write_text(f"# Status\n\n## Held\n{last}\n{stall}\n{said}\n")
+        ceo.stamp(self.repo, [stall, said])
+        self.assertEqual(status.read_text(), f"# Status\n\n## Held\n{said}\n{last}\n{stall}\n")
 
     def test_an_owners_line_keeps_the_end_it_was_written_with(self):
         status, row = self.repo / "STATUS.md", "- `001-first` stalled since 2026-12-01; see the incident notes."
@@ -114,9 +119,9 @@ class HeldSettled(test_tick.TickCase):
 
     def test_a_round_cap_refusal_settles_with_its_family(self):
         done, live = (f"- `orders/{slug}.md` not started: `ROUND: 4` exceeds `round_cap` 3." for slug in (ROUND_3, ROUND_2))
-        (self.repo / "STATUS.md").write_text(f"# Status\n\n## Held\n{done}\n{ceo.older(done)}\n{live}\n")
+        (self.repo / "STATUS.md").write_text(f"# Status\n\n## Held\n{done}\n{live}\n")
         found = ceo.settled_holds(self.repo, {f"orders/{ROUND_3}.md": {"finished": True}, f"orders/{ROUND_2}.md": {}})
-        self.assertEqual(found, [done, ceo.older(done)])
+        self.assertEqual(found, [done])
 
     def test_an_alarm_leaves_held_in_the_pass_its_stall_record_goes(self):
         status, slugs = self.repo / "STATUS.md", (ROUND_2, "002-refused")

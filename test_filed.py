@@ -205,9 +205,6 @@ class Filed(TickCase):
         self.assertFalse(self.run_dir(slug).exists())
         self.assertFalse((self.repo / ".ceo" / "locks" / f"{slug}.run").exists(), "a run child was started")
         self.assertIn(f"- `{slug}` is eligible and not started: {why}.", (self.repo / "STATUS.md").read_text())
-        screen = (self.repo / "RETURN.md").read_text()
-        self.assertTrue(screen.startswith(f"# {self.repo.name}: held\n"), screen)
-        self.assertIn(f"- `{slug}` is eligible and not started since ", screen)
 
     def test_a_run_child_refused_by_a_floor_read_again_leaves_its_reason_each_pass_until_one_starts(self):
         slug, record = "001-child-refused", self.repo / ".ceo" / "ready" / "001-child-refused.json"
@@ -231,7 +228,6 @@ class Filed(TickCase):
         self.assertFalse((self.run_dir(slug) / "result.json").exists())
         line = f"- `{slug}` is eligible and not started: {why}."  # its stall clock passed: the alarm is due
         self.assertEqual((self.repo / "STATUS.md").read_text().split("## Held\n", 1)[1].count(line), 1)
-        self.assertTrue((self.repo / "RETURN.md").read_text().startswith(f"# {self.repo.name}: held\n"))
         (self.repo / "ceo.toml").write_text(conf)  # the quota is back: the next child runs, and its reason clears
         self.commit("no quota command")
         self.tick("--worker", self.model("build"))

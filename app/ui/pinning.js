@@ -2,6 +2,7 @@
 // click on a part with an id asks for his words there instead of doing anything else; Enter sends them to the CEO the
 // part belongs to through invoke("pin", {ceo, part, text}). The drops of every CEO's pins sit on their parts, in one
 // layer over the column; a pin sent shows as "sent" until the book carries it. The DOM and invoke are here, pin.js is pure.
+import {reach} from "./hold.js";
 import {esc} from "./model.js";
 import {drop, merged, next, shown, whose} from "./pin.js";
 
@@ -25,7 +26,7 @@ export function carry(m) {
   return m;
 }
 
-// After each draw: the drops layer, and the words he is typing, both placed on their parts.
+// After each draw: the drops layer, and the words he is typing, both placed on their parts; place() again once these moved.
 export function pinned(m, now) {
   last = {m, now};
   const col = document.querySelector("#main .col");
@@ -34,9 +35,10 @@ export function pinned(m, now) {
     ""}<input type="text" placeholder="One line" autocomplete="off" spellcheck="false">${ask.error ? `<div class="terr">${esc(ask.error)}</div>` : ""}</div>` : ""}`);
   place();  // placed first: a field focused where it is not yet placed would scroll the window to it
   const field = col.querySelector(":scope > .pinask input");
-  if (field) Object.assign(field, {value: ask.typed}).focus({preventScroll: true});
+  if (field) field.value = ask.typed;
+  if (field && !document.activeElement?.closest?.("#side")) field.focus({preventScroll: true});  // never out of the chat beside the dashboard
 }
-function place() {
+export function place() {
   const col = document.querySelector("#main .col"), layer = col?.querySelector(":scope > .drops");
   if (!layer || !last) return;
   const box = col.getBoundingClientRect(), list = col.querySelector(".plist")?.getBoundingClientRect(), count = new Map(), tips = [];
@@ -64,7 +66,7 @@ async function send(mine) {
   Object.assign(mine, {busy: true, error: text.length > 2000 ? "a pin's words are 1 to 2,000 characters" : null});
   try {
     if (mine.error) return;
-    const out = String(await window.__TAURI__.core.invoke("pin", {ceo: mine.ceo, part: mine.where, text}));
+    const out = String(await reach("pin", {ceo: mine.ceo, part: mine.where, text}));
     const id = Number(out.split("\n").map(l => l.trim()).filter(Boolean).pop());
     if (!(Number.isInteger(id) && id > 0)) throw new Error(`no pin number came back: ${out.trim() || "nothing"}`);
     sent.set(mine.ceo, [...(sent.get(mine.ceo) ?? []), {id, where: mine.where, words: text, at: new Date().toISOString(), state: "open"}]);

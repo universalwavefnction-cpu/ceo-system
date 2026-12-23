@@ -5,8 +5,7 @@ from pathlib import Path
 from unittest import mock
 sys.dont_write_bytecode = True
 import book_pin, ceo_tell
-from ceo_base import Refused, read_json
-from ceo_tick import sweep
+from ceo_base import Refused
 
 MAIN = "a" * 40
 
@@ -50,14 +49,6 @@ class Pure(unittest.TestCase):
                                    "did": "order 2", "order": 2, "merge": "b" * 40, "minutes": 3})
         self.assertEqual(list(pins[1]), list(book_pin.SHOWN))
         self.assertEqual(pins[2]["words"], "two")
-
-    def test_a_legacy_rounds_title_carries_on_its_firsts_title_only(self):
-        for first, later in (("Fix the card", "Fix the card, round 2"), ("The desk: one page", "The desk, round 2: findings"),
-                             ("Talk and GO", "Talk and GO: round 3")):
-            self.assertTrue(book_pin.carries_on(first, later), (first, later))
-        for first, later in (("Remove the banner", "Fix the card, round 2"), ("Fix the cards", "Fix the card, round 2"),
-                             ("Fix the card", "Fix the card again"), ("Fix the card", "Fix the card, round 2x")):
-            self.assertFalse(book_pin.carries_on(first, later), (first, later))
 
     def test_minutes_are_whole_and_never_below_zero(self):
         at = "2026-12-19T10:00:30+00:00"
@@ -175,144 +166,6 @@ class Book(unittest.TestCase):
         now = land("007-round-2", "# Beta again\n\nORDER: 7\nROUND: 2\nREPLACES: orders/007-beta.md\n\n## Goal\nFix.\n")
         self.assertEqual((now[2]["state"], now[2]["merge"]), ("fixed", merged["007-round-2"]))
         self.assertEqual(now[1]["merge"], merged["007-alpha"])
-
-    def test_a_legacy_round_and_its_own_later_round_settle_the_first_that_ran_not_its_namesake(self):
-        orders = self.repo / "orders"
-        orders.mkdir()
-        def file(name, header=""):
-            (orders / f"{name}.md").write_text(f"# {name}\n\n{header}## Goal\nFix.\n")
-            self.git("add", "orders")
-            self.git("commit", "-qm", f"file {name}")
-        def ran(slug, **facts):
-            (self.repo / ".ceo" / "runs" / slug).mkdir(parents=True)
-            (self.repo / ".ceo" / "runs" / slug / "result.json").write_text(json.dumps({"order": f"orders/{slug}.md", **facts}))
-        file("006-alpha")
-        ran("006-alpha", state="failed")
-        file("006-round-2", "ORDER: 6\nROUND: 2\n\n")  # legacy: no REPLACES
-        ran("006-round-2", state="failed")
-        file("006-beta")
-        file("006-round-3", "ORDER: 6\nROUND: 3\nREPLACES: orders/006-round-2.md\n\n")
-        self.git("commit", "-q", "--allow-empty", "-m", "Merge 006-round-3")
-        merged = self.git("rev-parse", "HEAD")
-        ran("006-round-3", state="done", merged=merged)
-        self.git("push", "-q", "origin", "main")
-        for where, path in (("page#alpha", "orders/006-alpha.md"), ("page#beta", "orders/006-beta.md")):
-            book_pin.take(self.repo, book_pin.pin(self.repo, where, "fix it"), path)
-        book_pin.settle(self.repo, "refs/remotes/origin/main")
-        now = self.pins()
-        self.assertEqual((now[1]["state"], now[1].get("merge")), ("fixed", merged), now)
-        self.assertEqual(now[2]["state"], "taken", now)
-
-    def legacy(self):
-        """file(name, round, header) and ran(slug, **facts) on a scratch main with an orders folder."""
-        (orders := self.repo / "orders").mkdir()
-        def file(name, number, header="", title=None):
-            (orders / f"{name}.md").write_text(f"# {title or name}\n\nROUND: {number}\n{header}\n## Goal\nFix.\n")
-            self.git("add", "orders")
-            self.git("commit", "-qm", f"file {name}")
-        def ran(slug, **facts):
-            (self.repo / ".ceo" / "runs" / slug).mkdir(parents=True)
-            (self.repo / ".ceo" / "runs" / slug / "result.json").write_text(json.dumps({"order": f"orders/{slug}.md", **facts}))
-        return file, ran
-
-    def test_a_pin_on_a_legacy_round_is_fixed_by_a_later_revision_of_its_line_not_by_its_namesake(self):
-        file, ran = self.legacy()
-        file("008-alpha", 1)
-        ran("008-alpha", state="failed")
-        for name, number in (("008-round-2", 2), ("008-round-3", 3)):  # legacy rounds: no REPLACES, so alone they name no namesake
-            file(name, number)
-            ran(name, state="failed")
-        file("008-beta", 1)
-        self.git("push", "-q", "origin", "main")
-        for where, path in (("page#alpha", "orders/008-round-2.md"), ("page#beta", "orders/008-beta.md")):
-            book_pin.take(self.repo, book_pin.pin(self.repo, where, "fix it"), path)
-        self.git("merge", "-q", "--ff-only", "origin/main")
-        file("009-alpha-revised", 1, "Revises: orders/008-round-3.md\n")
-        self.git("commit", "-q", "--allow-empty", "-m", "Merge 009")
-        merged = self.git("rev-parse", "HEAD")
-        ran("009-alpha-revised", state="done", merged=merged)
-        self.git("push", "-q", "origin", "main")
-        book_pin.settle(self.repo, "refs/remotes/origin/main")
-        now = self.pins()
-        self.assertEqual((now[1]["state"], now[1].get("merge")), ("fixed", merged), now)
-        self.assertEqual(now[2]["state"], "taken", now)
-
-    def test_a_swept_failed_first_round_still_owns_its_legacy_rounds_merge(self):
-        file, ran = self.legacy()
-        file("008-alpha", 1)
-        ran("008-alpha", state="failed")
-        file("008-round-2", 2)
-        ran("008-round-2", state="failed")
-        file("008-round-3", 3)
-        self.git("commit", "-q", "--allow-empty", "-m", "Merge 008-round-3")
-        merged = self.git("rev-parse", "HEAD")
-        ran("008-round-3", state="done", merged=merged, cleared=book_pin.now())
-        file("008-beta", 1)
-        self.git("push", "-q", "origin", "main")
-        old = time.time() - 3 * 86400
-        for path in (self.repo / ".ceo").rglob("*"):
-            os.utime(path, (old, old))
-        with mock.patch("sys.stdout"):
-            sweep(self.repo)  # every run goes, each leaving its tombstone: the failed ones say only that they failed
-        self.assertEqual([read_json(self.repo / ".ceo" / "swept" / f"008-{n}") for n in ("alpha", "round-2", "round-3")],
-                         [{"merged": None, "failed": True}] * 2 + [{"merged": merged}])
-        for where, path in (("page#alpha", "orders/008-round-2.md"), ("page#beta", "orders/008-beta.md")):
-            book_pin.take(self.repo, book_pin.pin(self.repo, where, "fix it"), path)
-        book_pin.settle(self.repo, "refs/remotes/origin/main")
-        now = self.pins()
-        self.assertEqual((now[1]["state"], now[1].get("merge")), ("fixed", merged), now)
-        self.assertEqual(now[2]["state"], "taken", now)
-
-    def test_cut_first_rounds_swept_unmerged_still_own_their_legacy_rounds_merge(self):
-        file, ran = self.legacy()
-        for name, number in (("008-alpha", 1), ("008-round-2", 2)):  # both cut before any merged: no failed mark in either tombstone
-            file(name, number)
-            ran(name, state="failed" if number == 1 else "done", head="b" * 40)
-            (self.repo / "orders" / f"{name}.cut").write_text("The next round takes over.\n")
-        self.git("add", "orders")
-        self.git("commit", "-qm", "cut the first two rounds")
-        file("008-round-3", 3)
-        old = time.time() - 3 * 86400
-        for path in [*(self.repo / ".ceo").rglob("*"), *(self.repo / "orders").glob("*.cut")]:
-            os.utime(path, (old, old))
-        with mock.patch("sys.stdout"):
-            sweep(self.repo)
-        self.assertEqual([read_json(self.repo / ".ceo" / "swept" / f"008-{n}") for n in ("alpha", "round-2")], [{"merged": None}] * 2)
-        self.git("commit", "-q", "--allow-empty", "-m", "Merge 008-round-3")
-        merged = self.git("rev-parse", "HEAD")
-        ran("008-round-3", state="done", merged=merged)
-        file("008-beta", 1)
-        self.git("push", "-q", "origin", "main")
-        for where, path in (("page#alpha", "orders/008-round-2.md"), ("page#beta", "orders/008-beta.md")):
-            book_pin.take(self.repo, book_pin.pin(self.repo, where, "fix it"), path)
-        book_pin.settle(self.repo, "refs/remotes/origin/main")
-        now = self.pins()
-        self.assertEqual((now[1]["state"], now[1].get("merge")), ("fixed", merged), now)
-        self.assertEqual(now[2]["state"], "taken", now)
-
-    def test_a_legacy_round_owns_the_first_whose_title_it_carries_on_when_its_namesake_also_ran_and_was_swept(self):
-        file, ran = self.legacy()
-        for name, title, state in (("008-banner", "The banner goes", "done"), ("008-card", "The card: one tap", "failed")):
-            file(name, 1, title=title)  # both firsts ran and were cut unmerged: each leaves a tombstone
-            ran(name, state=state, head="b" * 40)
-            (self.repo / "orders" / f"{name}.cut").write_text("Not this way.\n")
-        file("008-round-2", 2, title="The card, round 2: the review's findings")
-        old = time.time() - 3 * 86400
-        for path in [*(self.repo / ".ceo").rglob("*"), *(self.repo / "orders").glob("*.cut")]:
-            os.utime(path, (old, old))
-        with mock.patch("sys.stdout"):
-            sweep(self.repo)
-        self.assertTrue(all((self.repo / ".ceo" / "swept" / f"008-{n}").is_file() for n in ("banner", "card")))
-        self.git("commit", "-q", "--allow-empty", "-m", "Merge 008-round-2")
-        merged = self.git("rev-parse", "HEAD")
-        ran("008-round-2", state="done", merged=merged)
-        self.git("push", "-q", "origin", "main")
-        for where, path in (("page#card", "orders/008-card.md"), ("page#banner", "orders/008-banner.md")):
-            book_pin.take(self.repo, book_pin.pin(self.repo, where, "fix it"), path)
-        book_pin.settle(self.repo, "refs/remotes/origin/main")
-        now = self.pins()
-        self.assertEqual((now[1]["state"], now[1].get("merge")), ("fixed", merged), now)
-        self.assertEqual(now[2]["state"], "taken", now)
 
     def test_a_refused_pin_writes_and_hands_nothing(self):
         before = self.head()

@@ -113,18 +113,16 @@ class LegacyJoinRounds(DoorCase):
         self.commit_all("Plan holding legacy join behind active slot")
         reason = "`ROUND: 4` exceeds `round_cap` 3"
         obsolete = f"- `{join_path}` not started: {reason}."
-        older_obsolete = ceo.older(obsolete)
         still_capped = f"- `{real_cap}` not started: {reason}."
         status = self.repo / "STATUS.md"
         notes = f"## Notes\n{obsolete}\n"
-        status.write_text(f"# Status\n\n## Needs attention\n{obsolete}\n{older_obsolete}\n{still_capped}\n\n{notes}")
+        status.write_text(f"# Status\n\n## Held\n{obsolete}\n{still_capped}\n\n{notes}")
         self.tick("--worker", self.model("build"))
-        # 924-join-0000001 waited for its plan slot, yet its obsolete round-cap lines leave Held immediately.
+        # 924-join-0000001 waited for its plan slot, yet its obsolete round-cap line leaves Held immediately.
         self.assertFalse(self.run_dir("924-join-0000001").exists())
         text = status.read_text()
         held_lines = [line for line, inside in zip(text.splitlines(), ceo.in_held(text.splitlines())) if inside]
         self.assertNotIn(obsolete, held_lines)
-        self.assertNotIn(older_obsolete, held_lines)
         self.assertIn(still_capped, held_lines)
         self.assertIn(notes, text)
         self.wait_agents()  # finish 923-first before breaking ceo.toml for the unreadable-cap control

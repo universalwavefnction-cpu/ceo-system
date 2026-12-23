@@ -72,7 +72,7 @@ def waited(repo):
     return found
 
 
-def due(repo, at=None):
+def due(repo, at=None, snap=None):
     """Each stopped piece past its row's deadline whose mover is the decider and that no receipt answers: (its stop, its
     row, its record's own time), oldest first. Its stop names the record's own time, so one record is one decision; a wait
     ruled on that record holds the piece a whole stall interval from the wait, even in a row due at once."""
@@ -113,17 +113,17 @@ def due(repo, at=None):
         if late(where, since, since > placed[1]) and not (ceo / "decisions" / identity(stop) / "applied.json").exists():
             mine.append((stop, where, since))
     if mine:  # live pieces alone, as the stall watch reads them: not cut, merged, superseded, waiting or at work
-        snap = stall_snapshot(repo, ready_times(repo))
+        snap = stall_snapshot(repo, ready_times(repo)) if snap is None else snap
         found += [one for one in mine if (piece := snap.get(one[0]["slug"])) and not any(
             piece.get(key) for key in ("merged", "cut", "inactive", "waiting", "alive"))]
     return sorted(found, key=lambda one: one[2])
 
 
-def wake(repo):
+def wake(repo, snap=None):
     """The oldest stop the guard placed from a piece's records and found past its deadline, for the tick, which calls
     dispatch only while a stop is pending (a stall record or a ruling's folder is one already); what it found is kept
     for this pass's guard(). None for none."""
-    FOUND[str(repo)] = (time.monotonic(), found := due(repo))
+    FOUND[str(repo)] = (time.monotonic(), found := due(repo, snap=snap))
     return next((stop for stop, *_ in found if "row" in stop), None)
 
 

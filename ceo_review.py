@@ -1,5 +1,5 @@
 from ceo_records import *  # The review: its brief, the reviewer's copy, the verdict, the PR.
-import ceo_again, ceo_judged, ceo_reread, ceo_rollout
+import ceo_judged, ceo_scope as _ceo_scope
 from tools import replay_box
 ANSWER = "REVIEW.json"
 SPLIT, SPLIT_IT = 300, " lines: split it"
@@ -56,7 +56,7 @@ def inspect(args, told):
     if not order_active(repo, slug, args.source):
         raise Refused("this order family is finished or has a later order")
     model = getattr(args, role) if getattr(args, role) is not None else default_worker(repo)
-    model = ceo_again.stand_in(repo, read_json(run_dir / RECORD[kind])) or crew(repo, raw.decode("utf-8"), reviewer=model, result=read_json(run_dir / "result.json"))[1]
+    model = crew(repo, raw.decode("utf-8"), reviewer=model, result=read_json(run_dir / "result.json"))[1]
     admit(repo, model)
     starts = clean(repo, model)
     uncounted(repo)
@@ -82,7 +82,7 @@ def inspect(args, told):
     record = {"order": result.get("order"), "commit": commit, "verdict": "blocked", "reason": "",
               "summary": "", "findings": [], "posted": None, role: who, f"{role}_exit": None, "survivors": [],
               "started": now(), "ended": None, "log": str(log_path.relative_to(repo)),
-              "retries": last.get("retries", []), **{k: last[k] for k in ("again", "stand_in") if k in last}, **ceo_rollout.ran(KERNEL.parent)}
+              "retries": last.get("retries", []), **ceo_judged.ran(KERNEL.parent)}
     signal.signal(signal.SIGTERM, on_sigterm)
     try:
         with open(log_path, "a+b", buffering=0) as log:
@@ -108,7 +108,7 @@ def inspect(args, told):
             for path in (copy, copy.with_name(f"{slug}.replay")):
                 discard(path)
             if record is not None:
-                record.update(ended=now("microseconds"), **ceo_rollout.ran(KERNEL.parent, record))
+                record.update(ended=now("microseconds"), **ceo_judged.ran(KERNEL.parent, record))
                 edit_record(run_dir / RECORD[kind], lambda _: record)
                 ceo_judged.ledger(repo, record, slug)
                 if record.get("posted") is not None:
@@ -127,7 +127,7 @@ def review_brief(commit, earlier=None, since=None):
     return BRIEF.format(commit=commit, answer=ANSWER, later=later.replace("<head>", earlier) + "\n" if later else "").encode() + (since and f"Its branch starts at {since}, the approved work of its parent's order: judge only the change since it.\n".encode() or b"")
 def earlier_head(repo, raw, commit):
     """The head the review of the order this one REPLACES or Revises read whole, when commit holds it; else None."""
-    return ceo_reread.reviewed_head(repo, raw, commit)
+    return ceo_judged.reviewed_head(repo, raw, commit)
 def uncounted(repo):
     """Pathspecs for the machine-made data ceo.toml's [review] uncounted names: the tick's folder, never the head's."""
     globs = settings(repo).get("review.uncounted", [])
@@ -214,25 +214,26 @@ def look(record, kind, told, raw, repo, copy, starts, log, lock, share, timeout,
     if asks_owner(waiting_row(repo / ".ceo" / "waiting" / f"{copy.name}.json")):  # read last: it may come during the clone
         raise OwnerWaits("this order waits for the owner's answer: no review of it starts until then")
     mark(log, f"{role} starts: {record[role]['command']}")
-    since, began = log.tell(), time.monotonic()
+    offset, began = log.tell(), time.monotonic()
     try:
         record[f"{role}_exit"] = run_bounded(cmd, copy, log, timeout, record["survivors"],
-                                             stdin=told + brief, keep=(lock,) if share is None else (lock, share), env=env)
+                                             stdin=told + brief, keep=(lock,) if share is None else (lock, share),
+                                             env=_ceo_scope.carried_env(copy, since, env))
     except OSError as err:
         return f"the {role} could not start: {err}"
     if record[f"{role}_exit"] is None:
         return f"the {role} ran past the {timeout}s wall clock: {LIMIT}"
-    why = api_error(log, since, began, record[f"{role}_exit"], (copy / ANSWER).exists())
+    why = api_error(log, offset, began, record[f"{role}_exit"], (copy / ANSWER).exists())
     if not why:
         if (copy / ANSWER).exists():
             keep_answer(repo, record[role]["command"])
-        why = judge(record, repo, copy, log, lock, timeout)
+        why = judge(record, repo, copy, log, lock, timeout, since)
         if why != UNREADABLE_REVIEW:  # an unreadable answer is capped as an api error is
             return why
-    log.seek(since)  # no usable answer: the provider's words, a refusal too, go with the reason
+    log.seek(offset)  # no usable answer: the provider's words, a refusal too, go with the reason
     said = last_words(log.read())
     why = why if said in why else f"{why}: {said}"
-    return ceo_again.gave_none(record, why) or retry(record, "verdict", role, why)
+    return retry(record, "verdict", role, why)
 def last_words(raw):
     """On one line, an agent's last result; of plain text, its newest `ERROR:` line of the last ten, else its end."""
     lines = map(str.strip, raw.decode("utf-8", "replace").splitlines())
@@ -240,7 +241,7 @@ def last_words(raw):
     errors = [line for line in plain[-10:] if line.startswith("ERROR:")]  # a trailer may follow a refusal
     said = " ".join((str(last_result(raw).get("result") or "") or " / ".join(errors[-1:])).split())
     return redacted(said)[:600] if said else redacted(" / ".join(plain))[-600:]  # no line names itself: keep the end
-def judge(review, repo, copy, log, lock, timeout):
+def judge(review, repo, copy, log, lock, timeout, carried=None):
     """Fill in review from the reviewer's answer and the replay of its commands, or say why not."""
     answer = read_answer(copy / ANSWER)
     discard(copy)
@@ -266,7 +267,8 @@ def judge(review, repo, copy, log, lock, timeout):
         since = log.tell()
         try:
             command, env = replay_box.prepare(replay, settings(repo), repo=repo)
-            code = run_bounded([*command, finding["command"]], replay, log, timeout, review["survivors"], env=env)
+            code = run_bounded([*command, finding["command"]], replay, log, timeout, review["survivors"],
+                               env=_ceo_scope.carried_env(replay, carried, env))
         except (OSError, subprocess.TimeoutExpired, Refused) as err:
             return f"{NO_REPLAY}{err}"
         finally:

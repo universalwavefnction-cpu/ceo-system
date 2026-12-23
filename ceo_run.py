@@ -1,4 +1,6 @@
 from ceo_review import *  # A worker's run: started and watched; settled after a cut.
+from ceo_draft import init_model
+import ceo_scope as _ceo_scope
 # The owner's words, told to a worker after the order text when its run starts from kept work.
 RESUMED = "Earlier work on this order was cut off; your branch starts from it. Read git log and git status first."
 def built_by(path, text):
@@ -7,11 +9,7 @@ def built_by(path, text):
         if path and Path(path).is_file() and Path(path).stat().st_size <= 4096:
             line = re.sub(r"\r?\n\Z", "", Path(path).read_bytes().decode("utf-8"))
             if 1 <= len(line) <= 100 and (got := line.strip()) and all(ord(c) >= 32 and not 127 <= ord(c) < 160 and c not in "\u2028\u2029" for c in line): return got
-    for line in (text or "").splitlines():
-        if not line.startswith('{"type":"system"'): continue
-        with contextlib.suppress(ValueError, RecursionError):
-            if isinstance(obj := json.loads(line), dict) and obj.get("type") == "system" and obj.get("subtype") == "init" and isinstance(obj.get("model"), str): return obj["model"]
-    return None
+    return init_model(text)
 def parent_reading(repo, keep=(), base=None, hold=None):
     """The one reading of a dependent's parent, at the decision to start, the run's start and the rebuild pass: origin's main
     fetched now, or base, the main its caller just fetched, its orders and records read under .ceo/shared.lock, which the door
@@ -73,7 +71,7 @@ def run(args, told):
         # What recovery needs if this process dies: the test as it ran, where to look for the living,
         # and where the run began, to tell whether its worker left any work.
         meta = {"order": str(order.relative_to(repo)), "title": title, "started": started, "boot": boot(), "done_when": done_when, "groups": [], "base": base,
-                "resumed_from": resumed, "source": args.source, **({"carries": carried} if carried else {}), **({"routed": routed} if routed else {})}
+                "retries": last.get("retries") or previous.get("retries") or [], "resumed_from": resumed, "source": args.source, **({"carries": carried} if carried else {}), **({"routed": routed} if routed else {})}
         if previous.get("dry_run") and (again or first and previous.get("cleared") and previous.get("base") == base
                                         and previous["dry_run"].get("base") == base and previous.get("done_when") == done_when):
             meta["dry_run"] = previous["dry_run"]
@@ -95,7 +93,7 @@ def run(args, told):
     result = {"order": str(order.relative_to(repo)), "title": title, "state": "blocked", "reason": "",
               "worker": worker, "worker_exit": None, "survivors": [], "done_when_exit": None, "done_when_runs": [],
               "head": None, "worktree": str(wt.relative_to(repo)), "started": started, "ended": None, "log": str(log_path.relative_to(repo)),
-              "retries": last.get("retries", []), "resumed_from": resumed, "source": args.source,
+              "retries": [*meta["retries"]], "resumed_from": resumed, "source": args.source,
               **({"carries": carried} if carried else {}), **({"routed": routed} if routed else {})}
     if "dry_run" in meta:
         result["dry_run"] = meta["dry_run"]
@@ -107,7 +105,7 @@ def run(args, told):
                 # Old records did not distinguish a failed clone from an unfinished check; check again.
                 if "dry_run" not in meta or (meta["dry_run"]["exit_code"] is None
                                             and not meta["dry_run"].get("copy_failed")):
-                    meta["dry_run"] = dry_run(repo, slug, base, done_when, log, args.timeout, result["survivors"], lock, **bounded)
+                    meta["dry_run"] = dry_run(repo, slug, base, done_when, log, args.timeout, result["survivors"], lock, carries=carried, **bounded)
                     write_json(locks / f"{slug}.json", meta)
                 else:
                     mark(log, f"done-when: reusing its recorded dry run on {base}")
@@ -118,8 +116,8 @@ def run(args, told):
                     return result
             else:
                 mark(log, "done-when, before the worker: it must fail")
-                before = run_bounded(["bash", "-c", done_when], wt, log, args.timeout, result["survivors"],
-                                     env=check_environment({**os.environ, **({"PATH": env["PATH"]} if "PATH" in env else {})}), **bounded)
+                before = run_bounded(["bash", "-c", _ceo_scope.scope_block(done_when)], wt, log, args.timeout, result["survivors"],
+                                     env=_ceo_scope.carried_env(wt, carried, check_environment({**os.environ, **({"PATH": env["PATH"]} if "PATH" in env else {})})), **bounded)
             if before == 0 and not again:  # once it failed, work it holds is work done, not nothing
                 result["done_when_exit"] = 0
                 if first:
@@ -143,7 +141,8 @@ def run(args, told):
                 who.unlink(missing_ok=True)
                 since, began, before = log.tell(), time.monotonic(), traces(wt)
                 try:
-                    result["worker_exit"] = run_bounded(cmd, wt, log, args.timeout, result["survivors"], stdin=told + brief, env={**env, "CEO_BUILT_BY": str(who)}, **bounded)
+                    result["worker_exit"] = run_bounded(cmd, wt, log, args.timeout, result["survivors"], stdin=told + brief,
+                                                        env=_ceo_scope.carried_env(wt, carried, {**env, "CEO_BUILT_BY": str(who)}), **bounded)
                     if result["worker_exit"] is None:
                         result["reason"] = f"the worker ran past the {args.timeout}s wall clock: {LIMIT}"
                     log.seek(since)  # its answer: its last stream-json result's text, however spaced, else its plain lines
@@ -160,7 +159,7 @@ def run(args, told):
                         keep_answer(repo, worker)
                 except OSError as err:
                     result["reason"] = f"the worker could not start: {err}"
-            completion_checks(repo, done_when, [(wt, log, result)], args.timeout, result["survivors"], **bounded)
+            completion_checks(repo, done_when, [(wt, log, result)], args.timeout, result["survivors"], carries=carried, **bounded)
         if not result["reason"]:
             result["state"] = ("done" if result["done_when_exit"] == 0 and not result["uncommitted"] else "failed")
             if result["uncommitted"]:
@@ -193,20 +192,22 @@ def run(args, told):
                 event(repo, result["state"], slug, f"{title}: " + {"done": "built, and its test passes.",
                     "failed": result["reason"] or "its test does not pass."}.get(result["state"], f"blocked: {result['reason'].rstrip('.')}."))
 def recover(repo, timeout):
-    """Settle every run that was cut off: no result.json and no process of it alive. Yield
-    (slug, what was done). A run started without a lock, by an older kernel, is never touched."""
+    """Settle every run that was cut off: no result.json, or only the retry its worker started from, and no
+    process of it alive. Yield (slug, what was done). A run started without a lock, by an older kernel, is never touched."""
     ceo = repo / ".ceo"
     git("worktree", "prune", cwd=repo)
     for lock_path in sorted((ceo / "locks").glob("*.run")):
         slug = lock_path.stem
-        if (ceo / "runs" / slug / "result.json").exists():
+        if not to_make(path := ceo / "runs" / slug / "result.json"):
             continue
         lock = claim(lock_path)
         if lock is None:
             continue  # a process of the run holds it
         try:
             meta = read_json(lock_path.with_suffix(".json"))
-            outcome = None if groups_alive(meta) else settle(repo, slug, meta, lock, timeout)
+            # Read again under the lock. A retry whose next worker has not started still waits, its worktree untouched.
+            waits = path.exists() and not (meta.get("worker") and to_make(path) and meta.get("retries") == read_json(path).get("retries"))
+            outcome = None if waits or groups_alive(meta) else settle(repo, slug, meta, lock, timeout)
             if outcome:
                 yield slug, outcome
         except OSError as err:
@@ -238,7 +239,7 @@ def settle(repo, slug, meta, lock, timeout):
             if stopped:
                 checked["uncommitted"] = bool((left := git(*CHANGES, "--", ":(top,exclude).ceo", ":(glob,exclude)**/__pycache__/**", ":(glob,exclude)**/*.pyc", cwd=wt)).returncode or left.stdout.strip())
             else:
-                completion_checks(repo, meta["done_when"], [(wt, log, checked)], timeout, [], keep=(lock,))
+                completion_checks(repo, meta["done_when"], [(wt, log, checked)], timeout, [], carries=meta.get("carries"), keep=(lock,))
                 if checked.get("reason"): return f"left alone: {checked['reason']}"
                 passed = checked["done_when_exit"]
             if passed != 0 and checked["uncommitted"] and (trouble := wip(wt, lock)):
@@ -249,7 +250,7 @@ def settle(repo, slug, meta, lock, timeout):
         result = {"order": meta.get("order"), "title": meta.get("title"), "state": "done", "reason": "",
             "worker": meta.get("worker"), "built_by": built_by(run_dir / "built-by", re.split(r"^== ceo ", parts[-1], maxsplit=1, flags=re.M)[0] if len(parts) > 1 else ""), "worker_exit": None, "survivors": [], "done_when_exit": passed, **checked,
             "head": head, "worktree": str(wt.relative_to(repo)), "started": meta.get("started"),
-            "ended": now(), "log": str((run_dir / "worker.log").relative_to(repo)), "recovered": True,
+            "ended": now(), "log": str((run_dir / "worker.log").relative_to(repo)), "recovered": True, "retries": meta.get("retries", []),
             "resumed_from": meta.get("resumed_from"), "source": meta.get("source"),
             **({"carries": meta["carries"]} if meta.get("carries") else {}),
             **({"routed": meta["routed"]} if meta.get("routed") else {})}

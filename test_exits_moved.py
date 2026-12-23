@@ -9,6 +9,7 @@ from unittest.mock import patch
 import board
 import book
 import ceo_stage
+import ceo_trial
 import test_book_close
 import test_tick
 
@@ -32,7 +33,7 @@ class Moved(test_tick.TickCase):  # Close's helpers borrowed, its module importe
         """#q1 of a closed intent stands `not yet run`; while `ceo.py proof` refuses it, its row names no built exit there."""
         drawn = next(m for m in self.book()["maps"] if m["intent"] == INTENT)
         self.assertEqual(drawn["stages"][0]["proof"][0]["state"], "not yet run", "the scene holds no proof line owed")
-        got = self.ceo("proof", INTENT, "#q1", "passed", "The check passed.")
+        got = self.ceo("proof", INTENT, "#q1", "true")
         if got.returncode:
             self.assertIn("already closed", got.stdout + got.stderr)
             said = row("state", "not yet run")
@@ -49,14 +50,20 @@ class Moved(test_tick.TickCase):  # Close's helpers borrowed, its module importe
                              f"view: stuck: record says yes with `book.put_unbooked` as its mover, which moves nothing on "
                              f"main for {case}: build the mover or mark the row OWED")
 
-    def test_a_proof_owed_on_an_intent_the_tick_closed_has_no_built_exit(self):
+    def test_a_proof_line_of_a_built_intent_is_moved_by_the_exit_its_row_names(self):
         self.sample("- Confirm the work #q1\n")
+        self.assertEqual(self.ceo("proof", INTENT, "#q1", "test -f plans/sample.md").returncode, 0)  # named while its step is open
         self.land("001-work")
-        self.pass_trial(INTENT)  # a built intent closes only once a trial saw it run on that main
-        with patch.dict(os.environ, self.env):
+        self.pass_trial(INTENT)
+        with patch.dict(os.environ, self.env), patch.object(ceo_trial, "detached", return_value=True) as started:
             book.close_built(self.repo)
-        self.assertIn("1 proof line(s) owed", self.show("intents/sample.closed"))
-        self.proof_exit_is_not_claimed()
+        self.assertIsNone(self.show("intents/sample.closed"), "the tick closed an intent over a proof line not yet run")
+        self.assertEqual([call.args[1:4] for call in started.call_args_list], [("proofs", "proof", "--due")])
+        said = row("state", "not yet run")
+        self.assertEqual((said["built"], [name for name in ("book.close_built", "ceo_trial.prove", "ceo_status.idle_spell") if name not in said["act"]]), ("yes", []))
+        with patch.dict(os.environ, self.env):
+            self.assertEqual(ceo_trial.prove(self.repo, 60), 0)
+        self.assertEqual(self.book()["maps"][0]["stages"][0]["proof"][0]["state"], "passed", "the exit the row names did not move the line")
 
     def test_b_proof_owed_on_an_intent_closed_by_hand_has_no_built_exit(self):
         self.sample("- Confirm the work #q1\n")

@@ -31,7 +31,7 @@ class Door(TickCase):
 
     def test_the_door_refuses_an_order_whose_word_cannot_be_true_and_starts_the_rest(self):
         refused = {"orders/001-no-word.md": ("Serves: intents/live.md #b", "it serves `#b` of `intents/live.md` and says neither `finishes` "
-                                             "nor `part`: end its `Serves:` line with the one it is"),
+                                             "nor `part`: give the word with `ceo.py serves --declare orders/001-no-word.md=finishes|part`"),
                    "orders/003-second.md": ("Serves: intents/live.md #a finishes", "it finishes `#a`, which `orders/002-first.md` built already: "
                                             "file it as `part`, or cut it"),
                    "orders/005-dropped.md": ("Serves: intents/live.md #f finishes", "it finishes `#f`, which `intents/live.md`'s Map marks dropped")}
@@ -49,11 +49,36 @@ class Door(TickCase):
         self.assertEqual(sorted(decide_plans(snap)["alone"]), sorted(starts), "an order whose word can be true does not start")
         self.assertEqual(snap["orders"]["orders/004-old.md"]["invalid"], "", "an order landed before the word is refused")
         steps = {s["key"]: s["state"] for s in json.loads(self.ceo("board", "--name", "repo", "--host", "vps").stdout)["book"]["intents"][0]["steps"]}
-        self.assertEqual(steps, {"#a": "built", "#b": "building", "#c": "stuck", "#f": "dropped"})
+        self.assertEqual(steps, {"#a": "building", "#b": "building", "#c": "stuck", "#f": "dropped"})
         served = json.loads(self.ceo("serves").stdout)["orders"]  # the refusals are the door's, never the answers'
         self.assertEqual(served["orders/003-second.md"], {"serves": "line", "intent": "intents/live.md", "line": "#a", "ends": "finishes"})
         self.assertEqual(served["orders/005-dropped.md"]["dropped"], True)
         self.assertNotIn("dropped", served["orders/007-part.md"])
+
+    def test_a_revision_gives_the_word_its_unstarted_root_never_said(self):
+        root, revised, again = "orders/001-root.md", "orders/002-revised.md", "orders/003-again.md"
+        head = "{}Serves: intents/live.md #{}{}".format
+        def invalid(first="b", key="b", last=" part"):
+            self.file({"intents/live.md": LIVE, root: order("Root", head("", first, "")), root[:-3] + ".cut": "Revised.\n",
+                       revised: order("Revised", head(f"Revises: {root}\n", key, " finishes")), revised[:-3] + ".cut": "Revised.\n",
+                       again: order("Again", head(f"Revises: {revised}\n", key, last))}, f"{first} {key} {last}")
+            snap = plan_snapshot(self.repo)
+            return snap["served"]["orders"][again].get("ends"), snap["orders"][again]["invalid"]
+        declare = f"`ceo.py serves --declare {root}=finishes|part`"
+        self.assertEqual(invalid(last=""), ("finishes", ""), "a later order does not inherit the word")
+        ends, why = invalid()
+        self.assertEqual(ends, "finishes", "the first word given does not stand")
+        self.assertIn(f"it says `part` where `{revised}`, an order it continues, says `finishes`", why)
+        ends, why = invalid(key="a", last=" finishes")
+        self.assertIsNone(ends, "a word about another step counted for the root's")
+        self.assertIn(declare, why)
+        self.assertEqual(invalid(last=" finishes"), ("finishes", ""))
+        self.file({"orders/004-second.md": order("Second", head("", "b", " finishes"))}, "second")
+        self.merged("003-again")
+        self.assertIn("built already", plan_snapshot(self.repo)["orders"]["orders/004-second.md"]["invalid"])
+        (self.run_dir("003-again") / "result.json").unlink()
+        self.merged("001-root")
+        self.assertNotIn("ends", plan_snapshot(self.repo)["served"]["orders"][again], "a revision gave its word for a root that ran without one")
 
     def test_a_declaration_the_door_refuses_writes_nothing(self):
         self.file({"intents/live.md": LIVE, "orders/002-first.md": order("First", "Serves: intents/live.md #a finishes"),

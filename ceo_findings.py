@@ -27,10 +27,13 @@ def findings_in(text):
             found.append({"claim": json.loads(claim), "command": json.loads(command)})
     return found
 
+def folded(text):
+    """text with its case and spacing aside, as two findings are compared."""
+    return " ".join(str(text).split()).casefold()
+
 def alike(one, other):
     """True when two findings are one: their claims or their commands match, case and spacing aside."""
-    plain = lambda text: " ".join(str(text).split()).casefold()
-    return any(plain(one[key]) == plain(other[key]) for key in ("claim", "command"))
+    return any(folded(one[key]) == folded(other[key]) for key in ("claim", "command"))
 
 def tests_finding(tests):
     """The finding the project's own tests make, as record["tests"] keeps their run in a fresh clone: they
@@ -52,10 +55,8 @@ def ended(finding):
 def save(at, record, shown=False):
     """Save the night's record to at under the shared lock. Only the tick writes it besides the night, and only
     shown: what the tick saved there stays unless shown says the night sets it itself (a new notice, or filed)."""
-    def edit(old):
-        ours = {key: value for key, value in record.items() if shown or key != "shown"}
-        return ours if shown or "shown" not in old else {**ours, "shown": old["shown"]}
-    edit_record(at, edit)
+    ours = {key: value for key, value in record.items() if shown or key != "shown"}
+    edit_record(at, lambda old: ours if shown or "shown" not in old else {**ours, "shown": old["shown"]})
 
 def night_here(repo, record, at):
     """Commit the night on main here, as the owner would by hand, under the record lock: one commit of its
@@ -65,23 +66,26 @@ def night_here(repo, record, at):
     base, what = rev(repo, "refs/heads/main"), f"the night of {record['date']}"
     if not base:
         raise Refused(f"there is no main to record {what} on")
-    files, message, ideas = night_filing(repo, record)(base)
+    files, message, ideas = night_filing(repo, record, base)
     commit = commit_files(repo, base, files, message, what)
     for index, number in ideas:
         record["ideas"][index]["filed"] = number
     record.update(base=base, recorded=commit)
     save(at, record)
 
+def still_here(repo, record):
+    """Whether main here holds the commit that records the night, or is on the way to it from where it was built."""
+    here, commit, base = rev(repo, "refs/heads/main"), record["recorded"], record.get("base")
+    return bool(commit) and (on(repo, commit, here) or bool(base) and on(repo, base, here) and on(repo, here, commit))
+
 def file_night(repo, record, at):
     """Record the night as one step, under the record lock: main here, and the folder when it is on main, at
     its commit; named atop STATUS.md; only then filed in its result.json, at. The next tick finishes a night cut
-    in it so, or refused in it, which Needs attention says once, before anything is pushed; built anew on main
-    here when main here moved elsewhere since."""
-    here, commit = rev(repo, "refs/heads/main"), record["recorded"]
-    if not (on(repo, commit, here) or on(repo, record["base"], here) and on(repo, here, commit)):
+    in it so, or refused in it, which Needs attention says once, before anything is pushed; built on main here
+    when it is not yet, or when main here moved elsewhere since."""
+    if not still_here(repo, record):
         night_here(repo, record, at)
-    why = follow_night(repo, record, record["recorded"])
-    if why:
+    if why := follow_night(repo, record, record["recorded"]):
         if why != record.get("unfiled"):
             record.update(unfiled=why, shown=False)
             save(at, record, shown=True)
@@ -112,12 +116,7 @@ def night_push(repo, record, at, guard=None):
     would become origin's main. Return why origin lacks it, or ""."""
     commit, why, base, ideas = record["recorded"], "", record["recorded"], ()
     if origin(repo):
-        fetched = git("fetch", "-q", "origin", "main", cwd=repo, timeout=NET)
-        base = rev(repo, "refs/remotes/origin/main")
-        if fetched.returncode and base:
-            live = git("ls-remote", "--heads", "origin", "refs/heads/main", cwd=repo, timeout=NET)
-            if live.returncode == 0 and not live.stdout.strip():
-                base = ""
+        base, _, _ = remote_main(repo)
         # Origin has it when a push landed before its pass was stopped: as recorded, or as last built anew.
         landed = [one for one in (commit, record.get("pending")) if one and base and on(repo, one, base)]
         if landed:
@@ -125,13 +124,13 @@ def night_push(repo, record, at, guard=None):
         else:
             kept = on(repo, record["base"], base)
             if anew := base and not (kept and on(repo, base, commit)):
-                files, _, ideas = night_filing(repo, record)(base)
+                files, message, ideas = night_filing(repo, record, base)
                 commit = commit_files(
-                    repo, base, files, f"Join main into the night of {record['date']}" if kept else
-                    f"Night {record['date']}: {record['said']}", "the night", *([commit] if kept else []))
+                    repo, base, files, f"Join main into the night of {record['date']}" if kept else message,
+                    "the night", *([commit] if kept else []))
             if guard:
                 guard(commit)
-            prior = Path(at).read_bytes() if anew and guard else None
+            before = dict(record)
             if anew:
                 record["pending"] = commit
                 save(at, record)
@@ -142,9 +141,7 @@ def night_push(repo, record, at, guard=None):
                 try:  # main moved under the push: what it holds now may refuse, before the failure is noted
                     guard(moved)
                 except Refused:
-                    if prior is not None:  # the record as it was: the commit it named is on no origin
-                        Path(f"{at}.tmp").write_bytes(prior)
-                        os.replace(f"{at}.tmp", at)
+                    save(at, before)  # as it was: the commit it named since is on no origin
                     raise
     if why:
         record["push"] = why
@@ -188,39 +185,35 @@ def unpushed(repo):
     found = ((path, read_json(path)) for path in sorted((repo / ".ceo" / "night").glob("*/result.json")))
     return [(path, record) for path, record in found if record.get("recorded") and not record.get("pushed")]
 
-def remote_main(repo, what):
-    """(base, why, empty) for origin's main: freshly fetched SHA; ("", "", True) when origin is reachable with
-    no main branch; or ("", why, False) on a fetch error, ("", why, None) when origin answered the probe after it
-    all the same: it is in reach. Refuses when origin is unreachable and never fetched."""
+def remote_main(repo, what=None):
+    """(base, why, empty) for origin's main, or main here with no origin: base freshly fetched; or, when the fetch
+    failed for why, as last fetched; or "" and empty when origin is reachable with no main branch. With what, what
+    is to be recorded, refuses when origin is unreachable and was never fetched."""
+    if not origin(repo):
+        return rev(repo, "refs/heads/main"), "", False
     fetched = git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", cwd=repo, timeout=NET)
+    base = rev(repo, "refs/remotes/origin/main")
     if fetched.returncode == 0:  # never FETCH_HEAD: a fetch of any other branch, at the same time, rewrites it
-        return rev(repo, "refs/remotes/origin/main"), "", False
+        return base, "", False
     live = git("ls-remote", "--heads", "origin", "refs/heads/main", cwd=repo, timeout=NET)
     if live.returncode == 0 and not live.stdout.strip():
         return "", "", True
-    if live.returncode != 0 and not rev(repo, "refs/remotes/origin/main"):
+    if what and live.returncode and not base:
         raise Refused(f"there is no main to record {what} on")
-    return "", " ".join(fetched.stderr.split()) or "origin's main could not be fetched", False if live.returncode else None
-
-def night_preview(repo, nights):
-    """The commit push_nights() will establish on an empty origin, or "" when none can be pushed now."""
-    if not nights or held(repo / ".ceo" / "locks" / "night.lock"):
-        return ""
-    first, here = nights[0][1], rev(repo, "refs/heads/main")
-    commit, base = first.get("recorded"), first.get("base")
-    if not first.get("filed") and not (
-            here and (on(repo, commit, here) or base and on(repo, base, here) and on(repo, here, commit))):
-        return here
-    return commit or ""
+    return base, " ".join(fetched.stderr.split()) or "origin's main could not be fetched", False
 
 def flush_nights(repo, what, change, base, empty):
-    """Before pushing pending nights, check change on the fresh base (or the commit push_nights will establish on
-    an empty origin). Return True if nothing is left to record, else push the pending nights and return False."""
-    check = base or (night_preview(repo, unpushed(repo)) if empty else "")
+    """Before pushing pending nights, check change on the fresh base (or, on an empty origin, on the commit
+    push_nights() will establish there, none while a night is at work). Return True if nothing is left to record,
+    else push the pending nights and return False."""
+    check, here = base, rev(repo, "refs/heads/main")
+    if empty and not held(repo / ".ceo" / "locks" / "night.lock"):
+        first = unpushed(repo)[0][1]
+        check = first["recorded"] if first.get("filed") or still_here(repo, first) else here
     if not check:
         raise Refused(f"there is no main to record {what} on")
     # An empty origin takes its main from here: what main here already holds counts, though no night carries it yet.
-    if change(check) is None or empty and (here := rev(repo, "refs/heads/main")) and change(here) is None:
+    if change(check) is None or empty and here and change(here) is None:
         return True
 
     def guard(commit):  # what origin's main became since the fetch: checked on what the push would make it
@@ -231,36 +224,21 @@ def flush_nights(repo, what, change, base, empty):
     push_nights(repo, guard)  # what a night left goes first: nothing reaches origin's main before it
     return False
 
-def build(repo, what, change, base=None):
-    """(main here, base, the commit change(base) makes on base, its result), base being origin's main as
-    fetched when there is an origin, else main here; None when change says nothing is left to record."""
-    here = rev(repo, "refs/heads/main")
-    if base is None:
-        base, why, empty = remote_main(repo, what) if origin(repo) else (here, "", False)
-        if not base and not empty and why:
-            raise Refused(f"{what} is not saved: {why}")
-    if not base:
-        raise Refused(f"there is no main to record {what} on")
-    made = change(base)
-    return made and (here, base, commit_files(repo, base, made[0], made[1], what), made[2])
-
-def night_filing(repo, record):
-    """The change a night makes of a commit, base: its ideas not already in IDEAS.md added there, and its morning
-    note. Its result: (index, number) of each idea added."""
-    def change(base):
-        files, ideas, text = {}, [], blob(repo, base, "IDEAS.md")
-        for index, one in enumerate(record["ideas"]):
-            if (one["idea"].casefold() in " ".join(text.split()).casefold()
-                    or any(source in text for source in one["sources"])):
-                continue  # filed by a night before, or the owner's own
-            text, number = noted(text, f"From the night of {record['date']}, not the owner's words: "
-                                       f"{one['idea']}\nSources: {' '.join(one['sources'])}")
-            ideas.append((index, number))
-        if ideas:
-            files["IDEAS.md"] = text
-        files[record["note"]] = morning(record, ideas, len(findings_in(blob(repo, base, DECLINED))))
-        return files, f"Night {record['date']}: {record['said']}", ideas
-    return change
+def night_filing(repo, record, base):
+    """What a night makes of a commit, base, as commit_files() takes it: its ideas not already in IDEAS.md added
+    there, and its morning note; its message; and (index, number) of each idea added."""
+    files, ideas, text = {}, [], blob(repo, base, "IDEAS.md")
+    for index, one in enumerate(record["ideas"]):
+        if (one["idea"].casefold() in " ".join(text.split()).casefold()
+                or any(source in text for source in one["sources"])):
+            continue  # filed by a night before, or the owner's own
+        text, number = noted(text, f"From the night of {record['date']}, not the owner's words: "
+                                   f"{one['idea']}\nSources: {' '.join(one['sources'])}")
+        ideas.append((index, number))
+    if ideas:
+        files["IDEAS.md"] = text
+    files[record["note"]] = morning(record, ideas, len(findings_in(blob(repo, base, DECLINED))))
+    return files, f"Night {record['date']}: {record['said']}", ideas
 
 def morning(record, ideas, declined):
     """The morning note of a night, which asks nothing: its findings, the most harmful first, and where each

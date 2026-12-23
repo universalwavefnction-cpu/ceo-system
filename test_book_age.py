@@ -5,6 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 
+from test_ceo import hand
 from test_tick import TickCase
 
 FLEET = Path(__file__).resolve().parent / "tools/fleet.py"
@@ -46,7 +47,7 @@ class Travels(TickCase):
         self.commit("built.md", "built\n", "the order's work")
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--no-ff", "-m", "Merge order/x", "order/x")
-        self.assertEqual(self.ceo("need", "try", "Try the card").returncode, 0)  # a book record alone ages nothing
+        self.assertEqual(self.ceo(*hand(self, "Try the card")).returncode, 0)  # a book record alone ages nothing
         pulled, printed = self.pull(), self.printed()
         self.assertEqual(pulled["book"], printed["book"], "the book did not arrive as the kernel printed it")
         self.assertEqual(list(pulled["book"]).index("age"), list(pulled["book"]).index("says") + 1)

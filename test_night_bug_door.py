@@ -1,10 +1,9 @@
-"""The night's findings go to the bug door and ask nothing: a proven finding becomes one bug, one an older
-night left as a draft goes with its bug's commit, none is sent twice, a night's bug that cannot be reproduced
+"""The night's findings go to the bug door and ask nothing: a proven finding becomes one bug, a draft an
+older night left stays as it lies, none is sent twice, a night's bug that cannot be reproduced
 closes with what was tried and sends no CEO, even while main here lags origin's and when the tick that pushed its
-close is killed before noting it, and an old night row leaves with its bells. Real nights, ticks, bug door and git;
+close is killed before noting it. Real nights, ticks, bug door and git;
 only the models are stand-ins."""
-import json, re, signal, sys, time, unittest
-import board
+import json, re, signal, sys, unittest
 import ceo
 import test_bug_door, test_door, test_night
 from test_filed import stall_clock
@@ -31,9 +30,9 @@ class NightBugDoor(NightCase):
         self.gate("")  # the project's own tests pass: each finding stands or falls by its command
     def new_bugs(self, before):
         return sorted(path for path in set(self.files()) - set(self.files(before)) if BUGS.fullmatch(path))
-    def nothing_asked(self):
+    def nothing_asked(self, *drafts):
         self.assertEqual(list((self.repo / ".ceo" / "waiting").glob("*.json")), [], "the owner was asked")
-        self.assertEqual([path for path in self.files() if path.startswith("drafts/")], [], "a night draft")
+        self.assertEqual([path for path in self.files() if path.startswith("drafts/")], [*drafts], "a night draft")
         told = self.repo / ".ceo" / "events.jsonl"
         lines = told.read_text().splitlines() if told.exists() else []
         self.assertNotIn("waiting", [json.loads(line)["event"] for line in lines], "the owner was told to answer")
@@ -100,7 +99,7 @@ class NightBugDoor(NightCase):
         self.assertNotIn("bugs/3.md", self.files())
         self.assertIn("\n## Opened again\n", self.shown("bugs/2.md"))
         self.assertNotRegex(self.shown("bugs/2.md"), r"(?m)^## Closed$")
-    def test_a_draft_an_older_night_left_goes_to_the_bug_door_in_one_commit_and_no_finding_is_sent_twice(self):
+    def test_a_finding_an_older_nights_draft_holds_is_one_bug_the_draft_stays_and_no_finding_is_sent_twice(self):
         (self.repo / "drafts" / "orders").mkdir(parents=True)
         found = f"Claim: {json.dumps(CRASH['claim'])}\nCommand: {json.dumps(CRASH['command'])}\n"
         (self.repo / DRAFT).write_text(f"# Night finding: parse() crashes\n\n## Goal\n{found}")
@@ -115,9 +114,9 @@ class NightBugDoor(NightCase):
         self.assertEqual(len(bugs), 1, bugs)
         filed = self.origin_git("log", "--format=%H", "--diff-filter=A", "main", "--", bugs[0]).stdout.split()
         moved = self.origin_git("show", "--name-status", "--format=", filed[0]).stdout.splitlines()
-        self.assertIn(f"D\t{DRAFT}", moved)
-        self.assertIn(f"A\t{bugs[0]}", moved)
-        self.nothing_asked()
+        self.assertEqual(sorted(moved)[0], f"A\t{bugs[0]}")
+        self.assertNotIn(DRAFT, "\n".join(moved))
+        self.nothing_asked(DRAFT)
         # The next night proves it again: its bug is open, so nothing is sent twice.
         date, before = self.night_at(14), self.main()
         self.night_now(date, 120)  # no tick: its bug's reproduce order is not started meanwhile
@@ -125,7 +124,7 @@ class NightBugDoor(NightCase):
                          ([], ["bugs/1.md", bugs[0]]))
         self.assertEqual(self.shown(bugs[0]).count("\n### "), 1, "the finding was reported again")
         self.assertIn(bugs[0], self.shown(f"routines/night-{date}.md"))
-        self.nothing_asked()
+        self.nothing_asked(DRAFT)
     def test_a_night_bug_that_cannot_be_reproduced_closes_with_what_was_tried_and_asks_no_one(self):
         self.answering(CRASH)
         before = self.main()
@@ -188,26 +187,5 @@ class NightBugDoor(NightCase):
         self.assertEqual(sent, [], "a CEO was sent")
         self.nothing_asked()
         self.assertRegex(ceo.read_json(result).get("moved", ""), r"^not reproduced by orders/\d+-bug-\d+-reproduce\.md: tried: ")
-    def test_a_night_findings_row_and_its_bell_leave_on_the_next_tick_its_draft_stays_and_no_answer_is_taken(self):
-        slug = re.sub(r"\.md$", "", DRAFT.rsplit("/", 1)[1])
-        (self.repo / "drafts" / "orders").mkdir(parents=True)
-        (self.repo / DRAFT).write_text("# Night finding: parse() crashes\n")
-        self.commit_all("an older night's draft")
-        (self.repo / ".ceo").mkdir(exist_ok=True)
-        ceo.wait_on(self.repo, slug, {"order": DRAFT, "title": "Night finding: parse() crashes", "night": "2026-11-01",
-                                      "question": "Agree, decline or comment?", "claim": CRASH["claim"],
-                                      "command": CRASH["command"], "choices": [{"pick": "agree", "text": "agree"},
-                                                                               {"pick": "decline", "text": "decline"}]})
-        ceo.ring(self.repo, {}, time.time() + 2 * 86400)  # two days unanswered: the board rings it
-        rang = lambda: [one for one in board.rung(self.repo) if slug in one["line"]]
-        self.assertEqual(len(rang()), 1)
-        self.idle_tick()
-        self.assertEqual((list((self.repo / ".ceo" / "waiting").glob("*.json")), rang()), ([], []))
-        self.assertEqual(list((self.repo / ".ceo" / "bells").glob(f"*{slug}*")), [])
-        self.assertTrue((self.repo / DRAFT).is_file())
-        self.assertIn(DRAFT, self.files())
-        said = self.ceo("answer", slug, "agree")
-        self.assertEqual(said.returncode, 2, said.stdout)
-        self.assertIn(f"no row {slug} waits for your word", said.stderr)
 if __name__ == "__main__":
     unittest.main()

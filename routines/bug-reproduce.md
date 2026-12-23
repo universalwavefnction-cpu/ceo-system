@@ -10,6 +10,10 @@ nothing else: it exits non-zero while the fault is there and zero once it is fix
 from the root of the repository, needs nothing the project does not, and leaves nothing behind. Change
 nothing else, and commit it.
 
+Keep the script under 150 lines: show the reported case once, with the one healthy case that proves
+the scene itself works. Name other cases a fix should cover in your last words, in one line each, and
+do not build them.
+
 When no reproduction can be made, write `bugs/<n>/cannot-reproduce.md` with what you tried, commit it,
 and make no `repro.sh`: the order fails, and the owner is asked to drop the bug or add detail.
 

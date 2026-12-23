@@ -31,13 +31,16 @@ summary::-webkit-details-marker{display:none}
 .ln.sub .lk{visibility:hidden}
 .lane:not([open])>.sub,.lane:not([open])>.lx,.olds:not([open])>.po{display:none}
 .lx{display:grid;gap:4px;padding:8px 18px 10px 124px;white-space:normal;overflow-wrap:anywhere;line-height:1.35;font-size:13px}
+.wi{margin:0;color:var(--soft)}.wi b{font-weight:600;color:var(--ink)}
 .lq{font-weight:600;color:var(--ink)}.la{font-weight:650;color:var(--pick)}
 .list{padding:8px 10px;border:1px solid var(--hair);border-radius:18px;background:rgba(8,6,28,.18);
   -webkit-backdrop-filter:blur(24px) saturate(140%);backdrop-filter:blur(24px) saturate(140%)}
 .list:empty{display:none}
 .pr{display:grid;grid-template-columns:12px 150px minmax(0,1fr) 64px 118px;align-items:center;column-gap:14px;min-height:46px;
   padding:0 14px 0 12px;border-radius:12px}
-.pr+.pr{box-shadow:0 -1px 0 var(--hair)}
+.pr+.pr,.np+.pr{box-shadow:0 -1px 0 var(--hair)}
+.np{margin:0;padding:3px 14px 7px 38px;font-size:12.5px;line-height:1.4;color:var(--soft);overflow-wrap:anywhere}
+.np b{font-weight:600;color:var(--ink)}.np q{display:block;font-size:11.5px;quotes:none}
 .pd{width:8px;height:8px;border-radius:50%}
 .pd[data-k]{background:var(--pick)}
 .pd[data-k="other"]{background:none;box-shadow:inset 0 0 0 1.5px var(--soft)}
@@ -60,4 +63,4 @@ summary::-webkit-details-marker{display:none}
 /* An iPhone held upright: the same rows, tighter, so every bar, percent, question and button stays on the screen; the age is its dot. */
 @media (max-width:600px){body{padding:24px 10px 14px}.list{padding:6px 4px}.ln{grid-template-columns:84px minmax(0,1fr);gap:6px 8px;
   padding:9px 6px 9px 12px}.lw{flex-wrap:wrap;row-gap:2px}.lt{flex-basis:100%}.ln .pill{grid-column:2;justify-self:start}.pill{padding:0 12px}.pr{grid-template-columns:8px 84px minmax(0,1fr) 92px 24px;column-gap:8px;padding:0 6px}.pu{font-size:0}
-  .po{grid-template-columns:8px 84px 1fr;column-gap:8px;padding:0 6px}.lx{padding:8px 6px 10px 12px}.pfoot{padding:9px 6px 3px}}
+  .po{grid-template-columns:8px 84px 1fr;column-gap:8px;padding:0 6px}.lx{padding:8px 6px 10px 12px}.np{padding:3px 6px 7px 22px}.pfoot{padding:9px 6px 3px}}

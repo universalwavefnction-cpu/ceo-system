@@ -2,6 +2,7 @@
 check of several is checked again in halves, so a bad piece is found alone and the sound ones land. Built on
 test_door's scene: a bare origin, the fake gh, the stub worker and reviewer, and a stand-in gate.sh that writes, for
 each run of the check, the pieces that check adds to main (its files 9nn-x.txt against origin/main) as one line."""
+import json
 import os
 import shlex
 import subprocess
@@ -430,6 +431,80 @@ class Renamed(unittest.TestCase):
                 git("commit", "-qm", f"rename {old}")
                 ridden[old] = ceo_train.alone(Path(tmp), new, {"head": git("rev-parse", "HEAD")}, lock.fileno())
         self.assertEqual(ridden, {"notes.txt": False, "gate.sh": True})
+
+
+SUITE_OBSERVE = r'''
+import fcntl, json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import ceo
+report, repo, on_wait, *watch = sys.argv[2:]
+suite, flock, waits, turns = Path(os.environ["CEO_HOME"]) / "suite.lock", fcntl.flock, [], []
+seen = lambda: {s: json.loads((Path(repo) / ".ceo/runs" / s / "result.json").read_text()).get("conflicts", []) for s in watch}
+def observe(fd, op):
+    n = fd if isinstance(fd, int) else fd.fileno()
+    if not op & fcntl.LOCK_EX or not os.path.samestat(os.fstat(n), suite.stat()): return flock(fd, op)
+    snap = seen()
+    try: flock(fd, op)
+    except BlockingIOError:
+        waits.append(snap)
+        if on_wait and len(waits) == 1: subprocess.run(["sh", "-ec", on_wait], check=True)
+        flock(busy, fcntl.LOCK_UN); raise
+    turns.append(snap)
+with suite.open("a") as busy:
+    flock(busy, fcntl.LOCK_EX); fcntl.flock = observe
+    code = ceo.main(["door", "--timeout", "60"])
+    Path(report).write_text(json.dumps([waits, turns])); sys.exit(code)
+'''
+
+
+class BeforeTheWait(Train):
+    def clash(self, names, clashing, advance=True):
+        (self.repo / "shared.txt").write_text("base\n")
+        self.commit_all("shared")
+        self.approve(names, workers=dict.fromkeys(clashing, "clash"))
+        if advance:
+            (self.repo / "shared.txt").write_text("base\nmain\n")
+            self.commit_all("conflict on main")
+
+    def observed_door(self, watch, on_wait=""):
+        report = self.tmp / "suite-report.json"
+        ran = subprocess.run([sys.executable, "-B", "-c", SUITE_OBSERVE, str(test_door.KERNEL),
+                              str(report), str(self.repo), on_wait, *watch],
+                             cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertTrue(report.exists(), ran.stdout + ran.stderr)
+        return ran, *json.loads(report.read_text())
+
+    def test_conflicting_leaders_are_recorded_before_the_suite_lock_and_riders_land_in_one_turn(self):
+        self.clash(["981-c1", "982-c2", "983-a", "984-b"], ["981-c1", "982-c2"])
+        ran, waits, turns = self.observed_door(["981-c1", "982-c2"])
+        self.assertEqual((ran.returncode, waits, len(turns)), (1, [{"981-c1": ["shared.txt"], "982-c2": ["shared.txt"]}], 1), ran.stdout + ran.stderr)
+        self.assertEqual(self.checked(), [{"983-a", "984-b"}])
+        self.assertEqual(self.states(), {"981-c1": "OPEN", "982-c2": "OPEN", "983-a": "MERGED", "984-b": "MERGED"})
+
+    def test_when_every_piece_conflicts_the_door_never_waits_for_the_suite_lock(self):
+        self.clash(["981-only"], ["981-only"])
+        ran, waits, turns = self.observed_door(["981-only"])
+        self.assertEqual((ran.returncode, waits, turns, self.checked()), (1, [], [], []), ran.stdout + ran.stderr)
+        self.assertEqual(self.read("981-only")["conflicts"], ["shared.txt"])
+
+    def test_a_conflict_arriving_during_the_suite_wait_still_lands_the_clean_riders_in_one_turn(self):
+        self.clash(["981-lead", "982-a", "983-b"], ["981-lead"], advance=False)
+        pusher = self.tmp / "wait-push"
+        self.git("clone", "-q", str(self.origin), str(pusher))
+        (pusher / "shared.txt").write_text("base\nduring-wait\n")
+        self.git("-C", str(pusher), "commit", "-qam", "advance main during suite wait")
+        ran, waits, turns = self.observed_door(["981-lead"], f"git -C {shlex.quote(str(pusher))} push -q origin HEAD:refs/heads/main")
+        self.assertEqual((ran.returncode, waits, len(turns)), (1, [{"981-lead": []}], 1), ran.stdout + ran.stderr)
+        self.assertEqual((self.read("981-lead")["conflicts"], self.checked()), (["shared.txt"], [{"982-a", "983-b"}]))
+        self.assertEqual(self.states(), {"981-lead": "OPEN", "982-a": "MERGED", "983-b": "MERGED"})
+        self.assertEqual(self.git("--git-dir", str(self.origin), "show", "main:shared.txt"), "base\nduring-wait")
+
+    def test_a_rider_cut_during_the_suite_wait_is_dropped_before_the_gate_in_one_turn(self):
+        self.approve(["981-a", "982-cut"])
+        ran, waits, turns = self.observed_door(["981-a", "982-cut"], f"touch {shlex.quote(str(self.repo / 'orders/982-cut.cut'))}")
+        self.assertEqual((ran.returncode, len(waits), len(turns)), (0, 1, 1), ran.stdout + ran.stderr)
+        self.assertEqual((self.checked(), self.states()), ([{"981-a"}], {"981-a": "MERGED", "982-cut": "OPEN"}))
 
 
 if __name__ == "__main__":

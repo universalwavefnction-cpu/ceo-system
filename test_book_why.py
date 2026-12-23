@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 import book
-from test_ceo import order_text
+from test_ceo import hand, order_text
 from test_tick import TickCase
 
 KERNEL = Path(book.__file__).resolve().parent
@@ -93,7 +93,7 @@ class Why(TickCase):
         for args in (
             ("taste", "Pick a bank for `intents/live.md` #e, or `intents/asks.md`"),
             ("taste", "Pick a bank", "--intent", "intents/asks.md"),
-            ("try", "Try the shop", "--intent", "intents/looks.md"),
+            hand(self, "Try the shop", "--intent", "intents/looks.md")[1:],
             ("blocker", "Sign the shop in", "--intent", "intents/looks.md"),
         ):
             done = self.ceo("need", *args)
@@ -132,12 +132,13 @@ class Why(TickCase):
             for s in one["steps"]:
                 self.assertEqual(
                     list(s),
-                    STEP[:3] + ["why", "mover"] + STEP[3:] if s["state"] == "stuck" else STEP,
+                    STEP[:3] + {"stuck": ["why", "mover"], "built": ["proven"]}.get(s["state"], []) + STEP[3:],
                     f"a step's keys are not as settled: {s}",
                 )
-                self.assertTrue(all(list(o) in (ORDER, ORDER + ["why"]) for o in s["orders"]), f"an order row's keys changed: {s['orders']}")
+                self.assertTrue(all(list(o) == ORDER + ["why"] * (o["state"] == "cannot start") + ["behind"] * (o["state"] not in ("landed", "cut")) for o in s["orders"]), f"an order row's keys changed: {s['orders']}")
         live = by["intents/live.md"]
-        self.assertEqual((live["state"], live["percent"], live["built"], live["total"]), ("stuck", 11, 1, 9), "the counting moved: what counts as built changed")
+        self.assertIs(next(s for s in live["steps"] if s["key"] == "#g")["proven"], False, "a step no command proved reads proven")
+        self.assertEqual((live["state"], live["percent"], live["built"], live["total"]), ("building", 11, 1, 9), "the counting moved: what counts as built changed")
         self.assertEqual((got["percent"], got["built"], got["total"]), (9, 1, 11), "the project's figures moved")
 
     def test_a_merge_main_does_not_hold_reads_record_and_a_row_no_reason_names_reads_unnamed(self):
@@ -232,7 +233,7 @@ class Why(TickCase):
                    "orders/011-asks.md": order("Asks part", "intents/asks.md #a part")})
         self.result("011-asks", state="done", merged=self.git("rev-parse", "HEAD"))
         self.assertEqual(self.ceo("need", "taste", "Pick one", "--intent", "intents/asks.md").returncode, 0)
-        self.assertEqual(self.ceo("need", "try", "Try too", "--intent", "intents/asks.md").returncode, 0)
+        self.assertEqual(self.ceo(*hand(self, "Try too", "--intent", "intents/asks.md")).returncode, 0)
         step = lambda: json.loads(self.ceo("board", "--name", "repo", "--host", "vps").stdout)["book"]["intents"][0]["steps"][0]
         self.assertEqual((step()["why"], step()["mover"]), ("answer", "owner"))
         self.assertEqual(self.ceo("need", "done", "1").returncode, 0)

@@ -1,12 +1,11 @@
 // The CEO app's model. Pure: no DOM and no Tauri, so Node imports this module as the page does. model(feed, now) reads
 // what feed.rs gives (the board folder's status files, as `ceo.py board --name` writes them) and hands calm.js each
-// CEO's book, its reading's age and its waiting asks, each with its kind, its link and its act when the kernel wrote one.
+// CEO's book, its reading's age, what moves in it and its waiting asks, each with its kind, its link and its act when the
+// kernel wrote one.
 
 export const QUIET = 15 * 60 * 1000;  // a pull older than this is lost; a tick older runs a long pass
 // A tick older than this, with no pass holding the Mac awake, is a stop: a server pass may last 90 minutes (merge check 5,400 s).
 export const STOPPED = 2 * 60 * 60 * 1000;
-// The minutes past which a reading ages. Pulls of one status file are 325 to 435 s apart (median 381, 300 pulls), so 10 is one pull missed.
-export const RULES = {freshMinutes: 10};
 const MINUTE = 60 * 1000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 // A CEO stopped longer than this with no intent in its book rests: no field marks one closed, so a long stop with none is one.
 export const RESTING = 24 * 60 * 60 * 1000;
@@ -63,6 +62,8 @@ export function freshness(at, now) {
 
 export const day = at => new Date(at).toLocaleDateString("en-GB", {day: "numeric", month: "short"});
 export const clock = at => new Date(at).toLocaleTimeString("en-GB", {hour: "2-digit", minute: "2-digit"});
+export const upper = word => word.charAt(0).toUpperCase() + word.slice(1);
+export const called = name => upper(name.replaceAll("-", " "));  // an agent as he reads it: "client-finder" is "Client finder"
 export const esc = value => String(value).replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch]));
 
 // A status file's text as the kernel writes it (`ceo.py board --name`): a status file, or why it is none.
@@ -81,12 +82,11 @@ function parsed(file) {
   return {...named, one: found};
 }
 
-// How old a reading stamped then is at now, and whether that is past the owner's line. Reached: the file's own time, stamped
+// How old a reading stamped then is at now. Reached: the file's own time, stamped
 // on the CEO's host when a pull got there (a kept file keeps its old one), is within QUIET of now either way.
-function reading(stamped, now, rules) {
+function reading(stamped, now) {
   const reached = stamped !== null && Math.abs(now - stamped) <= QUIET;
-  const age = stamped === null ? null : Math.max(0, now - stamped);
-  return {reached, answered: stamped, age, fresh: !reached ? "lost" : age > rules.freshMinutes * MINUTE ? "ageing" : "fresh"};
+  return {reached, answered: stamped, age: stamped === null ? null : Math.max(0, now - stamped)};
 }
 
 // Open work, read as tools/reach.py reads it before a project's Delete: an open intent's map (one the book has no key
@@ -97,9 +97,26 @@ const busy = one => list(one.maps).some(m => object(m) && m.open === true) || li
   || list(object(one.wave) ? one.wave.orders : []).some(o => object(o) && typeof o.stage === "string" && o.stage !== "")
   || [...list(one.on_top), ...(object(one.bugs) ? [...list(one.bugs.building), ...list(one.bugs.stuck)] : [])].some(object);
 
+// What moves now: each order a live agent builds or reviews, the longest at it first, as its row says it, else by its name.
+const live = one => list(one.status.agents).filter(a => object(a) && (a.role === "worker" || a.role === "reviewer")).map(a => ({role: a.role, at: utc(a.started),
+  what: text(list(one.status.rows).find(row => object(row) && row.slug === a.slug)?.sentence) || text(a.slug)}));
+
+// The pieces of its goals that ever landed, a closed goal's too, the newest first: when, and for which goal.
+const landed = one => list(one.maps).filter(object).flatMap(goal => list(goal.stages).flatMap(stage => list(stage?.orders)).filter(object)
+  .map(({number, title, merged_at}) => ({goal: text(goal.intent), number: text(number), title: text(title), at: utc(merged_at)})))
+  .filter(({at}) => at !== null).sort((a, b) => b.at - a.at);
+
+// A project's staff as `ceo.py staff --json` lists it and the board carries it: the members, each an object with a name, the
+// watch first; [] when it has none, null when what is there is no list: nobody said (a board of an older kernel).
+export function members(told) {
+  if (!Array.isArray(told)) return null;
+  const all = told.filter(one => object(one) && typeof one.name === "string" && one.name);
+  return [...all.filter(one => one.name === "watch"), ...all.filter(one => one.name !== "watch")];
+}
+
 // One CEO from its status file alone, at now.
-function ceo(one, file, now, rules) {
-  const tick = utc(one.last_tick), read = reading(utc(one.time), now, rules), {reached} = read;
+function ceo(one, file, now) {
+  const tick = utc(one.last_tick), read = reading(utc(one.time), now), {reached} = read;
   // A long pass leaves last_tick old, but a Mac tick that holds the machine awake says so (ceo_tick.awake: true, never
   // merely truthy), and only a reached file is believed.
   const awake = one.status.awake === true && reached;
@@ -114,22 +131,22 @@ function ceo(one, file, now, rules) {
     .map(({id, where, words, at, state, order, minutes}) => ({id, where, words, at, state, order, minutes}))} : null;  // its pins' rows
   const resting = reached && !online && tick !== null && now - tick > RESTING && !(book && list(book.intents).length);
   return {name: one.ceo, file, host: text(one.host), tick, ...read, online, resting, bad: list(one.unreadable).length,
-    book, busy: busy(one), desk: {asked}, staff: list(one.staff).filter(s => object(s) && typeof s.name === "string").map(s => s.name)};
+    book, busy: busy(one), desk: {asked}, live: live(one), landed: landed(one), staff: members(one.staff)};
 }
 
 // Everything the page shows, from feed (feed.rs's feed(), parsed) at now, in milliseconds.
-export function model(feed, now, rules = RULES) {
+export function model(feed, now) {
   const files = object(feed) ? list(feed.files).filter(object) : [];
   const ceos = [], unreadable = [], taken = new Set();
   for (const [at, file] of files.map(parsed).entries()) {
-    const found = {...file, ...reading(file.one ? utc(file.one.time) : null, now, rules)};
+    const found = {...file, ...reading(file.one ? utc(file.one.time) : null, now)};
     const name = found.one && found.one.ceo;
     if (!found.one) unreadable.push(found);
     else if (name.trim().toLowerCase() === "all") unreadable.push({...found, why: "no CEO can be named all"});
     else if (taken.has(name)) unreadable.push({...found, why: `a second file of ${name}, and a CEO has one file`});
     else {
       taken.add(name);
-      ceos.push(ceo(found.one, files[at].name, now, rules));
+      ceos.push(ceo(found.one, files[at].name, now));
     }
   }
   ceos.sort((a, b) => Number(b.online) - Number(a.online));  // offline sinks to the bottom, else by file name

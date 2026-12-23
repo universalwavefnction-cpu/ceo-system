@@ -1,21 +1,28 @@
-"""A project's headless staff. `ceo.py staff [--json]` and `ceo.py staff run <name> [<words>...]`: the members each
-`[staff.<name>]` of ceo.toml declares, listed with what each did last, and one run at a time on a word or, when it is
-due, from the tick (`tend`), each run one row of book.jsonl on main; a courier member (`order = true`) files an order
-from its brief instead, for the tick to build and the door to merge. The visible agent is `ceo_visible.py`."""
-import contextlib, json, os, re, shlex, shutil, signal, stat, subprocess, sys, time, unicodedata
+"""A project's headless staff. `ceo.py staff [--json]`, `assign`, `dismiss`, and `run <name> [<words>...]`: the members
+each `[staff.<name>]` of ceo.toml declares and each `.ceo/assigned/<name>.json` record assigns, listed with what each
+did last, several at work at once and each one run at a time, on a word or, when it is due, from the tick (`tend`), each
+run one row of book.jsonl on main. Letting one go, and bringing it back: `ceo_assign.py`."""
+import contextlib, fcntl, json, os, re, shlex, signal, stat, subprocess, sys, time, unicodedata
+import book, ceo_press
 from datetime import datetime, timedelta
 from pathlib import Path
-from ceo_base import (KERNEL, Refused, Stopped, blob, claim, git, held, now, on_sigterm, parse_settings, read_json, rev,
-                      run_bounded, settings, sign, slugify, write_whole)
+from ceo_base import (KERNEL, Refused, Stopped, blob, claim, git, last_result, now, on_sigterm,
+                      read_answer, read_json, rev, run_bounded, settings, sign, write_whole)
 
-# The headless staff: each member a table `[staff.<name>]` of ceo.toml, run by hand one at a time.
-FIELDS = ("trade", "command", "every", "brief", "order")
+FIELDS = ("trade", "command", "every", "brief", "act")
+ASSIGNED_FIELDS = ("trade", "every", "brief", "model", "since", "act")
 MEMBER = re.compile(r"[a-z][a-z0-9-]{0,39}")
+WORKER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 EVERY = re.compile(r"[1-9][0-9]{0,3}[mhd]|([01][0-9]|2[0-3]):[0-5][0-9]")
+HOURLY = re.compile(rf"(?:on its schedule, every (?:{EVERY.pattern}))?")  # the line of a run nobody gave a line
 ARTIFACT = re.compile(r"artifact: (\S.*)")
 ROW = ("staff", "line", "start", "end", "exit", "result", "artifact", "at", "main")
 SHOWN = ROW[1:7]  # what the list shows of a member's last run
 LINE_CAP = RESULT_CAP = 300
+
+class Assigned(dict):
+    """An assigned agent's fields, as members gives them, and since, when its assignment was made (None: unknown)."""
+    since = None
 
 def members(conf):
     """{name: {field: value}} of each member conf declares: its name from a key or table header `staff.<name>[.<field>]`,
@@ -29,17 +36,16 @@ def members(conf):
                 fields[field] = conf[key]
     return found
 
-def refusal(name, fields, worker=True):
-    """Why a member cannot run, one line naming the first row of the order's table that holds, or None; without worker,
-    a courier's command is not checked as its order's Worker, which its filing checks, refusing with exit 1."""
+def refusal(name, fields):
+    """Why a member cannot run, one line naming the first row of the order's table that holds, or None."""
     if not MEMBER.fullmatch(name):
-        return f"its name {name!r} is not 1 to 40 lowercase letters, digits and hyphens, a letter first"
+        return f"its name {name!r} is not 1 to 40 lowercase letters a to z, digits and hyphens, a letter first"
     if odd := sorted(field for field in fields if field not in FIELDS):
         return (f"it names the field {odd[0]!r}, and a member has only {', '.join(FIELDS)}" if odd[0] else
                 f"staff.{name} is a key, where a member is a table [staff.{name}]")
-    trade, command, every, brief, order = (fields.get(field) for field in FIELDS)
-    if not (isinstance(trade, str) and 1 <= len(trade) <= 120 and trade.splitlines() == [trade] and trade.strip()):
-        return "its trade is not one line of 1 to 120 characters"
+    trade, command, every, brief, act = (fields.get(field) for field in FIELDS)
+    if not (isinstance(trade, str) and 1 <= len(trade) <= LINE_CAP and trade.splitlines() == [trade] and trade.strip()):
+        return f"its trade, what it is for, is not one line of 1 to {LINE_CAP} characters"
     try:
         if not (isinstance(command, str) and shlex.split(command)):
             return "it has no command"
@@ -47,40 +53,42 @@ def refusal(name, fields, worker=True):
         return f"its command cannot be split into words: {err}"
     if "every" in fields and not (isinstance(every, str) and EVERY.fullmatch(every)):
         return "its every is neither an interval like 30m, 2h or 1d nor a daily time like 09:30"
-    if "brief" in fields and not (isinstance(brief, str) and brief and not brief.startswith("/")
+    if "brief" in fields and not (isinstance(brief, str) and brief and brief.splitlines() == [brief]
+                                  and "\x00" not in brief and not brief.startswith("/")
                                   and ".." not in brief.split("/")):
         return "its brief is not a path inside the project"
-    if "order" in fields and type(order) is not bool:
-        return "its order is neither true nor false"
-    if order is True and "brief" not in fields:
-        return "it files orders and has no brief to file them from"
-    if worker and order is True and (why := misfiled(SAMPLE.format(command), command)):
-        return f"it files orders, and {why}"
+    if "act" in fields and (name in ("scribe", "architect") or not ceo_press.words(act)):
+        return "its act is no command, or it is a member that prepares no file"
     return None
 
-SAMPLE = "# A change\n\n## Goal\nA change.\n\n## Worker\n{}\n\n## Done when\n```bash\ntrue\n```\n\n## Not asked\nMore.\n"
+def assigned_fields(data, conf):
+    """Member fields built from an assigned agent's record and ceo.toml's [workers]; never honours command or order."""
+    if not isinstance(data, dict):
+        return {}
+    fields = Assigned((k, data[k]) for k in ("trade", "every", "brief", "act") if k in data)
+    fields.since = seconds(data.get("since"))
+    if odd := sorted(k for k in data if k not in ASSIGNED_FIELDS):
+        return {**fields, **{k: data[k] for k in odd if k not in FIELDS}}
+    model = data.get("model")
+    if "brief" in data and isinstance(model, str) and WORKER.fullmatch(model) and f"workers.{model}" in conf:
+        fields["command"] = conf[f"workers.{model}"]
+    return fields
 
-def misfiled(text, command):
-    """Why the order text is no order the kernel reads with command, character for character, its one Worker entry, in
-    one line; else None. An entry that names a builder under [workers], or the command rewritten, may run another
-    program on the host that builds it, so neither is the courier's command."""
-    from ceo_orders import parse_order
-    try:
-        worker = parse_order(text)[2]
-    except (Refused, ValueError) as err:
-        return f"its order would not parse: {' '.join(str(err).split())}"
-    return None if worker == command else f"its order's Worker would read {worker!r}, not its command {command!r}"
+def assigned_folder(repo):
+    """.ceo/assigned when it is a folder, not a link to one, else None."""
+    folder = repo / ".ceo" / "assigned"
+    return folder if os.path.isdir(folder) and not os.path.islink(folder) else None
 
-def builders(repo, base):
-    """(where, settings) of each ceo.toml a build of an order filed on base reads its builders from: this checkout's,
-    which the tick reads now, and base's when main holds one, which this checkout reads once it takes main."""
-    tracked = git("cat-file", "-e", f"{base}:ceo.toml", cwd=repo).returncode == 0
-    return ((" in this checkout's ceo.toml", settings(repo)),
-            *(((" in main's ceo.toml", parse_settings(blob(repo, base, "ceo.toml"))),) if tracked else ()))
-
-def runnable(repo):
-    """The members that can run, by name and trade, as the status file lists them for the app's chooser."""
-    return [{"name": n, "trade": f["trade"]} for n, f in sorted(members(settings(repo)).items()) if refusal(n, f) is None]
+def project_members(repo):
+    """{name: fields} of repo's staff: ceo.toml's [staff.<name>] tables plus .ceo/assigned/<name>.json (ceo.toml wins)."""
+    conf = settings(repo)
+    declared = members(conf)
+    for path in sorted(folder.glob("*.json")) if (folder := assigned_folder(repo)) else ():
+        with contextlib.suppress(OSError):
+            if not stat.S_ISDIR(os.lstat(path).st_mode) and (name := path.stem) not in declared:
+                declared[name] = assigned_fields(read_answer(path), conf)
+    for fields in filter(ceo_press.trade, declared.values()): fields.setdefault("act", ceo_press.APPROVE)
+    return declared
 
 def main_ref(repo):
     """Main as the kernel's readers take it: origin's, as last fetched, else this folder's."""
@@ -88,28 +96,21 @@ def main_ref(repo):
 
 def runs(repo, ref):
     """The staff's run rows of book.jsonl in ref, in order, each with its nine keys alone."""
-    rows = []
-    for line in blob(repo, ref, "book.jsonl").split("\n"):
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(row, dict) and all(key in row for key in ROW) and isinstance(row["staff"], str):
-            rows.append({key: row[key] for key in ROW})
-    return rows
+    return [{key: row[key] for key in ROW} for row in book.json_rows(blob(repo, ref, "book.jsonl")) if {*ROW} <= {*row} and isinstance(row["staff"], str)]
 
 def roster(repo):
-    """`ceo.py staff --json`'s list: each member by name, with its trade, every, last run on main, refusal, next time
-    and the fact its record holds."""
-    rows, listed, at = runs(repo, main_ref(repo)), [], time.time()
-    for name, fields in sorted(members(settings(repo)).items()):
+    """`ceo.py staff --json`'s list, and the status file's `staff` (board.py): each member by name, with its trade,
+    every, last run on main, refusal, next time, the fact its record holds, since when it is at work and assigned, its pieces."""
+    rows, listed, at, found = runs(repo, ref := main_ref(repo)), [], time.time(), ceo_press.pieces(repo, ref)
+    for name, fields in sorted(project_members(repo).items()):
         last = next((row for row in reversed(rows) if row["staff"] == name), None)
-        record, refused = read_json(repo / ".ceo" / "staff" / f"{name}.json"), refusal(name, fields)
+        record, refused = read_json(slot(repo, name)), refusal(name, fields)
         due = due_of(repo, name, fields, refused, record, at)
         listed.append({"name": name, **{field: fields[field] if isinstance(fields.get(field), str) else None
                                         for field in ("trade", "every")},
                        "last": last and {key: last[key] for key in SHOWN}, "refused": refused,
-                       "next": due and iso(due[0]), "fact": record["fact"] if isinstance(record.get("fact"), str) else None})
+                       "next": due and iso(due[0]), "fact": record["fact"] if isinstance(record.get("fact"), str) else None,
+                       "working": working(repo, name), "since": (since := getattr(fields, "since", None)) and iso(since), "pieces": ceo_press.shown(found, name)})
     return listed
 
 def said(one):
@@ -127,6 +128,10 @@ def dumps(data, **how):
     such as \\udcff, so the string reads back whole."""
     return said_safe(json.dumps(data, ensure_ascii=False, **how))
 
+def save(path, data):
+    """data as the JSON file at path, all of it or none."""
+    write_whole(path, dumps(data, indent=2) + "\n")
+
 def said_safe(text):
     """text with each lone surrogate written as its escape, so it can be printed or written as UTF-8."""
     return text.encode("utf-8", "backslashreplace").decode("utf-8")
@@ -135,55 +140,49 @@ def artifact_at(path, repo):
     """path when it names a regular file inside the project once resolved, else None: a link that loops, a name too
     long or holding a NUL, or any other path that fails to resolve, is no artifact and never stops the run's record.
     The system resolves it (a `..` after a missing folder or a file fails there, though realpath alone would fold it
-    away), and the strict realpath of what resolved must lie inside the project."""
+    away), and the realpath of what resolved must lie inside the project."""
     try:
         if not path or path.startswith("/"):
             return None
-        top = os.path.realpath(repo, strict=True)
+        top = os.path.realpath(repo)  # no strict: a Mac's own Python 3.9 has none, and stat refuses what is missing or loops
         named = os.path.join(top, path)
         if not stat.S_ISREG(os.stat(named).st_mode):
             return None
-        return path if Path(os.path.realpath(named, strict=True)).is_relative_to(top) else None
+        return path if Path(os.path.realpath(named)).is_relative_to(top) else None
     except (OSError, ValueError, RuntimeError):
         return None
 
-def result_of(raw, repo):
+def one_line(text, cap=RESULT_CAP): return "".join(" " if unicodedata.category(c) == "Cc" else c for c in text).strip()[:cap]
+
+def result_of(raw, repo, spoken=ARTIFACT, cap=RESULT_CAP):  # spoken: the lines not plain
     """(result, artifact) of a run's log: its last plain line, made one clean line, and its last artifact line's path
     when that names a regular file inside the project, else None."""
-    from ceo_draft import stream_result
-    end = stream_result(raw)
+    end = last_result(raw)
     text = end["result"] if isinstance(end.get("result"), str) else raw.decode("utf-8", "replace")
     lines = [line.strip() for line in text.splitlines()]
-    plain = [line for line in lines if line and not ARTIFACT.fullmatch(line)]
-    result = "".join(" " if unicodedata.category(c) == "Cc" else c for c in (plain or [""])[-1]).strip()[:RESULT_CAP]
+    plain = [line for line in lines if line and not spoken.fullmatch(line)]
     named = [found[1] for line in lines if (found := ARTIFACT.fullmatch(line))]
-    return result, artifact_at(named[-1] if named else None, repo)
+    return one_line((plain or [""])[-1], cap), artifact_at(named[-1] if named else None, repo)
 
-def told_text(name, fields, brief, last, line):
-    """What a member is told after the owner's file: the rule, its brief, its last run and the line."""
-    import book
-    asks = ", ".join(f"`ceo.py need {kind} <words>`" for kind in book.NEEDS)
+def told_text(name, fields, brief, before, line):
+    """What a member is told after the owner's file: the rule, its brief, what it did before and the line."""
+    asks = ", ".join(f"`ceo.py need {kind} <words>{book.USE * (kind == 'try')}`" for kind in book.NEEDS)
     rule = (f"You are {name}, a headless member of this project's staff; your trade: {fields['trade']}. You work alone in "
             f"this project's folder and nobody reads a question in your answer: a question for the owner goes only "
             f"through one of {asks}, and only for what he alone can do. End your answer with one line saying what you "
             "did: that line is your result. For each file you made in the project, print a line "
-            "`artifact: <its path, relative to the project folder>`.")
+            "`artifact: <its path, relative to the project folder>`." + ceo_press.RULE.format(fields.get("act")) * ("act" in fields))
     return "".join((f"# You are {name}, of this project's staff\n\n{rule}\n\n",
                     f"# Your brief, {fields['brief']} on main\n\n{brief}\n\n" if "brief" in fields else "",
-                    f"# Your last run, as main holds it\n\n{dumps(last) if last else 'none'}\n\n",
+                    f"# What you did before, as main holds it\n\n{dumps(before)}\n\n",
                     f"# The line\n\n{line or '(none: work at your trade)'}\n")).encode("utf-8", "surrogateescape")
 
-def append(repo, row, message, keep=(), caught=(Exception,)):
+def append(repo, row, message, keep=(), caught=(Exception,), more=()):  # more: rows beside it
     """Append row, with its time and the base it is written on, to book.jsonl on main while keep, a caller's locks, is
     held; whether it is saved: a failure (one of caught) is said once on stderr."""
-    from book import book_text
-    from ceo_records import record_on_main
-    def change(base):
-        whole, old = dumps({**row, "at": now(), "main": base}), book_text(repo, base)
-        return {"book.jsonl": old + "\n" * (old[-1:] not in ("", "\n")) + whole + "\n"}, message, whole
     try:
-        record_on_main(repo, f"the row of {row['staff']}", change, keep=keep)
-        return True
+        return book.add_rows(repo, f"the row of {row['staff']}", lambda base, _: (
+            [{**one, "at": now(), "main": base} for one in (row, *more)], message, True), keep)
     except caught as err:
         why = " ".join(str(err).split()).rstrip(".") or type(err).__name__
         with contextlib.suppress(OSError, UnicodeError):
@@ -202,131 +201,201 @@ def brief_of(repo, ref, name, given):
             return path, routine_text(repo, ref, path, {})
     raise Refused(f"the brief {given} of {name} is no file on main nor among the kernel's own files")
 
-def file_order(repo, name, fields, path, line, lock):
-    """(exit, result, artifact) of a courier's run: one order filed on main from its brief, numbered past every order,
-    draft and plan there, the member's command its worker, for the tick to build and the door to merge."""
-    import ceo_decisions
-    from ceo_findings import routine_text
-    from ceo_records import record_on_main
-    from ceo_train import next_number
-    def change(base):
-        number, slug = f"{next_number(ceo_decisions.snapshot(repo, base)):03d}", slugify(line)[:40].rstrip("-")
-        order = f"orders/{number}-{name}{'-' * bool(slug)}{slug}.md"
-        try:
-            text = routine_text(repo, base, path, {"title": line, "line": line, "number": number,
-                                                    "worker": fields["command"]})
-        except OSError as err:
-            raise Refused(f"the brief {path} cannot be read: {err}") from None
-        if why := misfiled(text, fields["command"]) or next((
-                f"its order's Worker would read {fields['command']!r}, a builder under [workers]{where}"
-                for where, conf in builders(repo, base) if f"workers.{fields['command']}" in conf), None):
-            raise Refused(f"the brief {path} files no order of {name}: {why}")
-        return {order: text}, f"Courier {number}: {line}", order
+def run_logged(cmd, repo, path, timeout, stdin, env, keep, deaf=()):
+    """Run cmd once on stdin, its output kept at path: (exit, None past its clock; the log's bytes; the signal that stopped
+    it, or ""; why it could not start, or None). A stop leaves the signals in deaf ignored, so the caller can settle."""
     try:
-        filed = record_on_main(repo, f"the order of {name}", change, keep=(lock,))
-    except Refused as why:
-        return 1, " ".join(str(why).split())[:RESULT_CAP], None
-    return 0, f"filed {filed}", filed
+        with open(path, "w+b", buffering=0) as log:
+            code = run_bounded(cmd, repo, log, timeout, [], stdin=stdin, env=env, keep=keep)
+            log.seek(0)
+            return code, log.read(), "", None
+    except (Stopped, KeyboardInterrupt) as why:
+        for sig in deaf:
+            signal.signal(sig, signal.SIG_IGN)
+        raw = b""
+        with contextlib.suppress(OSError):
+            raw = path.read_bytes()
+        return None, raw, str(why) or "SIGINT", None
+    except OSError as err:
+        return None, b"", "", err
 
-def work(repo, told, name, fields, stdin, timeout, keep):
-    """(exit, result, artifact) of a member's command, run once on stdin and its log kept; exit None past its clock."""
+def slot(repo, name, ext="json"):
+    return repo / ".ceo" / "staff" / f"{name}.{ext}"
+
+def working(repo, name):
+    """Since when name is at work, or None: its lock's date, while a run holds it whole; shared so readers never block each
+    other and `reserved` waits them out."""
+    with contextlib.suppress(OSError, ValueError), open(slot(repo, name, "lock"), "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return iso(os.fstat(lock.fileno()).st_mtime)
+
+@contextlib.contextmanager
+def reserved(repo, name, fields):
+    """(lock, share) of one run of name, held until the block ends and by each process given them. Refused while name is
+    starting or at work, or the machine has no room: room is asked before `lock`, so waiting never looks at work."""
+    from ceo_workspace import admit, draw
+    lock, share = int(os.environ.pop("CEO_STAFF_LOCK", 0)) or None, None
+    busy = Refused(f"{name} is already at work: a member has one run at a time")
+    def won(take):  # a reader lets go in a moment; a run does not
+        for _ in range(250):
+            if (got := take()) is not None: return got
+            if lock is None and working(repo, name): raise busy
+            time.sleep(0.02)
+        raise busy
+    start = None
+    try:
+        if lock is None:
+            if (start := claim(slot(repo, name, "start"))) is None or working(repo, name): raise busy
+            admit(repo, fields["command"])
+        share = won(lambda: draw(repo, "staff", name))
+        lock = won(lambda: claim(slot(repo, name, "lock"))) if lock is None else lock
+        sign(lock)
+        if start is not None:
+            fd, start = start, None
+            os.close(fd)
+        yield lock, share
+    finally:
+        for fd in (share, lock, start):
+            if fd is not None: os.close(fd)
+
+def work(repo, told, name, fields, stdin, timeout, keep, act=None, cwd=None):  # act: run in its place; cwd: another folder
+    """(exit, result, artifact, its log's bytes) of a member's command, run once on stdin; exit None past its clock."""
     from ceo_workspace import clean
-    folder = repo / ".ceo" / "staff"
-    cmd, env = clean(repo, fields["command"])
+    cmd, env = clean(repo, None if act else fields["command"])
     old = signal.signal(signal.SIGTERM, on_sigterm)
     try:
-        with open(folder / f"{name}.log", "w+b", buffering=0) as log:
-            try:
-                code = run_bounded(cmd, repo, log, timeout, [], stdin=told + stdin, env=env, keep=keep)
-                stopped = ""
-            except (Stopped, KeyboardInterrupt) as why:
-                code, stopped = None, str(why) or "SIGINT"
-            except OSError as err:
-                raise Refused(f"the member {name} could not start: {err}") from None
-            log.seek(0)
-            raw = log.read()
+        code, raw, stopped, failed = run_logged(act or cmd, cwd or repo, slot(repo, name, "log"), timeout,
+                                                told + stdin, env, keep)
     finally:
         signal.signal(signal.SIGTERM, old)
-    result, artifact = result_of(raw, repo)
-    if stopped or code is None:
+    if failed:
+        raise Refused(f"{'the act' if act else f'the member {name}'} could not start: {failed}")
+    result, artifact = result_of(raw, repo, ceo_press.SPOKEN if "act" in fields else ARTIFACT)
+    if code is None:
         result = f"stopped by {stopped}" if stopped else f"ran past its {timeout} s"
-    return code, result, artifact
+    return code, result, artifact, raw
 
-def run(repo, told, name, words, timeout):
-    """`ceo.py staff run <name> [<words>...]`: refuse, or run the member once (a courier files its order) and record it;
-    the exit."""
-    from ceo_workspace import admit, draw
-    declared, line = members(settings(repo)), " ".join(words)
+def ask(repo, told, name, fields, base, brief, evidence, timeout, keep, cwd=None):
+    """Run name once on its routine, optional brief, and JSON evidence (in cwd when given): (exit, answer or None, error)."""
+    from ceo_findings import routine_text
+    text = routine_text(repo, base, f"routines/{name}.md", {})
+    if brief and brief != text: text += "\n" * (not text.endswith("\n")) + "\n" + brief
+    prompt = text + "\n" * (not text.endswith("\n")) + "\n## Evidence\n\n" + dumps(evidence, indent=1)
+    code, result, _, raw = work(repo, told, name, fields, prompt.encode("utf-8", "surrogateescape"), timeout, keep, cwd=cwd)
+    if code != 0:
+        return code, None, (result if code is None else f"its command exited {code}" + (f": {result}" if result else ""))[:RESULT_CAP]
+    end = last_result(raw)
+    return code, end["result"] if isinstance(end.get("result"), str) else raw.decode("utf-8", "replace"), ""
+
+def run(repo, told, name, words, timeout, back=None):  # back: the piece sent back with them
+    """`ceo.py staff run <name> [<words>...]`: refuse, or run the member once and record it; the exit."""
+    declared, line = project_members(repo), " ".join(words)
     if name not in declared:
         raise Refused(f"{name!r} is no member of this project's staff: `ceo.py staff` lists them")
-    fields, folder = declared[name], repo / ".ceo" / "staff"
-    if why := refusal(name, fields, worker=False):
+    fields, record = declared[name], slot(repo, name)
+    if why := refusal(name, fields):
         raise Refused(f"the member {name} is refused: {why}")
     if line.splitlines() not in ([], [line]) or len(line) > LINE_CAP:
         raise Refused(f"the line must be one line of at most {LINE_CAP} characters")
-    if courier := fields.get("order") is True:
-        line = line.strip()  # its order's title, which the order's reading strips
-    if courier and not line:
-        raise Refused(f"{name} files an order: give it the line of the change, ceo.py staff run {name} <words>")
-    if (lock := claim(folder / "run.lock")) is None:
-        raise Refused("another member is at work: one member of the staff runs at a time")
-    share = None
-    try:
-        if not courier:
-            admit(repo, fields["command"])
-            if (share := draw(repo, "staff", name)) is None:
-                raise Refused(f"another process already holds {name}'s share of the machine")
-        ref = main_ref(repo)
+    with reserved(repo, name, fields) as (lock, share):
+        ref = rev(repo, main_ref(repo)) or "main"  # one commit: what the run does to main is not read
         path, brief = brief_of(repo, ref, name, fields["brief"]) if "brief" in fields else ("", "")
-        last = next((row for row in reversed(runs(repo, ref)) if row["staff"] == name), None)
-        sign(lock)
-        record = folder / f"{name}.json"
-        start = now()
-        write_whole(record, dumps({**read_json(record), "start": start}, indent=2) + "\n")
-        if name == "scribe" and not courier:  # its own steps c to e (ceo_scribe.py): failed also on a bad answer
-            import ceo_scribe
-            code, result, artifact, failed = ceo_scribe.run(repo, told, fields, brief if "brief" in fields else None,
-                                                            line, timeout, (lock, share))
+        mine, pieces, own = [row for row in runs(repo, ref) if row["staff"] == name], ceo_press.pieces(repo, ref), ceo_press.trade(fields)
+        did = {"runs": [{key: row[key] for key in SHOWN} for row in [one for one in mine[:-1] if not HOURLY.fullmatch(str(one["line"]))] + mine[-1:]],
+               "prepared": [{key: one.get(key) for key in ("staff", "file", "what", "state", "at")} for one in pieces]}
+        held = [one for one in pieces if one["staff"] == name and one["state"] == "waiting"] if own else [back] if back else []
+        start, act, was = now(), ceo_press.taken(repo, fields), ceo_press.before(repo, held)  # before the run, which may rewrite them
+        save(record, {**read_json(record), "start": start})
+        if name in ("scribe", "architect"):  # their own steps: failed also on a bad answer
+            import ceo_architect, ceo_scribe
+            code, result, artifact, failed = (ceo_scribe if name == "scribe" else ceo_architect).run(
+                repo, told, fields, brief if "brief" in fields else None, line, timeout, (lock, share))
         else:
-            code, result, artifact = (file_order(repo, name, fields, path, line, lock) if courier else
-                                      work(repo, told, name, fields, told_text(name, fields, brief, last, line), timeout,
-                                           (lock, share)))
+            code, result, artifact = work(repo, told, name, fields, told_text(name, fields, brief, did, line),
+                                          timeout, (lock, share))[:3]
             failed = code != 0
         row = {"staff": name, "line": line, "start": start, "end": now(), "exit": code, "result": result,
                "artifact": artifact}
-        append(repo, row, f"The book: staff {name}", (lock,), (Exception, KeyboardInterrupt))
+        made = ceo_press.checked(repo, row, act, back, ref, fields) if own else ceo_press.prepared(repo, row, act, back)
+        code = row["exit"]  # 1 now when what it prepared may not wait
+        if failed := failed or code != 0: ceo_press.put_back(repo, was)
+        append(repo, row, f"The book: staff {name}", (lock,), (Exception, KeyboardInterrupt), made)
         prior = read_json(record)
         failures = prior.get("failures") if type(prior.get("failures")) is int and prior["failures"] > 0 else 0
         failures = failures + 1 if failed else 0
         kept = {key: value for key, value in prior.items() if failed or key != "fact"}  # only a run that worked ends a spell
-        write_whole(record, dumps({**kept, **{key: row[key] for key in ("start", "end", "exit", "result", "artifact")},
-                                   "failures": failures}, indent=2) + "\n")
+        save(record, {**kept, **{key: row[key] for key in SHOWN[1:]}, "failures": failures})
+        ended, shown = f"exit {code}" if code is not None else "no exit", row["result"] or "(no result)"
         if failures == 2:
-            ended = f"exit {code}" if code is not None else "no exit"
             tell(repo, name, f"The staff member {name} failed twice in a row, its last run ending with {ended}: "
-                             f"{result or '(no result)'}", (lock,))
-        print(said_safe(f"ceo: {name}: {'exit ' + str(code) if code is not None else 'no exit'}: {result or '(no result)'}"))
+                             f"{shown}", (lock,))
+        print(said_safe(f"ceo: {name}: {ended}: {shown}"))
         return 1 if failed else 0
-    finally:
-        for fd in (lock, share):
-            if fd is not None:
-                with contextlib.suppress(OSError):
-                    os.close(fd)
 
-def staff(repo, told, args):
-    """`ceo.py staff`: the list, plain or as JSON, or with `run` one member run; the exit."""
-    if getattr(args, "staff_command", None) == "run":
-        return run(repo, told, args.name, args.words, args.timeout)
-    listed = roster(repo)
-    if args.json:
-        print(dumps(listed))
-    else:
-        print(said_safe("\n".join(map(said, listed))) if listed else "ceo: this project has no staff: declare one as "
-              "[staff.<name>] in ceo.toml, with its trade and command")
+def resolve_model(conf, model):
+    """(worker word, command) from [workers] in ceo.toml, never accepting a free shell command."""
+    workers = {k[8:]: v for k, v in conf.items() if k.startswith("workers.") and WORKER.fullmatch(k[8:])}
+    if model is None:
+        if "neon" in workers:
+            model = "neon"
+        elif len(workers) == 1:
+            model = next(iter(workers))
+        else:
+            raise Refused("ceo.toml has no worker under [workers]: add one there first" if not workers else
+                          f"pass --model <worker>: ceo.toml has no 'neon' worker and configures {', '.join(sorted(workers))}")
+    if model not in workers:
+        raise Refused(f"unknown worker {model!r}: name one under [workers] in ceo.toml, never a shell command")
+    return model, workers[model]
+
+@contextlib.contextmanager
+def assignment(repo, name, there):
+    """The path of name's record in .ceo/assigned, there already or not, its folder's lock held to change it."""
+    if name in members(settings(repo)):
+        raise Refused(f"{name!r} is declared as [staff.{name}] in ceo.toml, which stays hand-edited")
+    if not MEMBER.fullmatch(name):
+        raise Refused(refusal(name, {}))
+    try:
+        if not there:
+            (repo / ".ceo" / "assigned").mkdir(parents=True, exist_ok=True)
+        if not (folder := assigned_folder(repo)):
+            raise Refused(f"{name!r} is not assigned: .ceo/assigned is no folder here")
+        with open(folder / "assign.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if os.path.lexists(target := folder / f"{name}.json") != there:
+                raise Refused(f"{name!r} is " + ("no assigned member of this project's staff" if there else "already assigned"))
+            yield target
+    except OSError as err:
+        raise Refused(f"the assignment of {name} could not be changed: {err}") from None
+
+def assign(repo, name, trade, every, brief, model, as_json=False, act=None):
+    """`ceo.py staff assign`: validate and save one per-agent record under .ceo/assigned/, never editing ceo.toml."""
+    chosen, command = resolve_model(settings(repo), model)
+    timed = {key: value for key, value in (("every", every), ("act", act)) if value is not None}
+    if why := refusal(name, {"trade": trade, "command": command, "brief": brief, **timed}):
+        raise Refused(why)
+    brief_path, _ = brief_of(repo, main_ref(repo), name, brief)
+    with assignment(repo, name, there=False) as target:
+        save(target, {"trade": trade, "brief": brief_path, "model": chosen, **timed, "since": now()})
+    print(dumps({"name": name, "trade": trade, "every": every, "brief": brief_path, "model": chosen}) if as_json else said_safe(
+        f"ceo: assigned {name} ({trade}; {'every ' + every if every else 'runs on a word alone'}; model {chosen})."))
     return 0
 
-# The schedule: a member with an `every` is due by its record, started from the tick one at a time, and told of once a
-# spell, as a fact row of the book for the CEO, when it misses its time or fails twice in a row.
+def staff(repo, told, args):
+    """`ceo.py staff`: the list, plain or as JSON, or with `run`, `assign` or `dismiss`; the exit."""
+    command = getattr(args, "staff_command", None)
+    if command == "run":
+        return run(repo, told, args.name, args.words, args.timeout)
+    if command:
+        import ceo_assign
+        return ceo_assign.main(repo, command, args)
+    listed = roster(repo)
+    plain = "\n".join(map(said, listed)) or (
+        'ceo: this project has no staff: assign one with `ceo.py staff assign <name> --trade "<what it is for>" --brief <path>`')
+    print(dumps(listed) if args.json else said_safe(plain))
+    return 0
+
 UNIT = {"m": 60, "h": 3600, "d": 86400}
 
 def seconds(text):
@@ -340,13 +409,19 @@ def iso(moment):
     with contextlib.suppress(OverflowError, ValueError, OSError):
         return datetime.fromtimestamp(int(moment)).astimezone().isoformat()
 
+def counted(fields, record):
+    """(start, seen) of a member's record in seconds since the epoch, each None when the record holds none or it is from
+    before the member's current assignment: the record outlives a dismissal, and the schedule does not."""
+    times, since = [seconds(record.get(key)) for key in ("start", "seen")], getattr(fields, "since", None)
+    return tuple(None if one is None or since is not None and one < since else one for one in times)
+
 def cadence(fields, refused, record, at):
     """(due time, grace) in seconds since the epoch, or None: an interval counts from the record's start, else its
-    `seen`, else at; a daily time is the first local one strictly after the start, else the seen, else at."""
+    `seen`, else at; a daily time is the first local one strictly after the start, else the seen, else at (`counted`)."""
     every = fields.get("every")
     if refused or not isinstance(every, str):
         return None
-    start, seen = seconds(record.get("start")), seconds(record.get("seen"))
+    start, seen = counted(fields, record)
     if every[-1] in UNIT:
         step = int(every[:-1]) * UNIT[every[-1]]
         return (start + step if start is not None else seen if seen is not None else at), step
@@ -364,37 +439,44 @@ def due_of(repo, name, fields, refused, record, at):
 
 def tell(repo, name, sentence, keep=()):
     """The fact: a row on main, then the record's `fact`; only while the record holds none, so once a spell."""
-    record, row = repo / ".ceo" / "staff" / f"{name}.json", {"staff": name, "fact": sentence}
+    record, row = slot(repo, name), {"staff": name, "fact": sentence}
     if "fact" not in read_json(record) and append(repo, row, f"The book: staff {name} fact", keep):
-        write_whole(record, dumps({**read_json(record), "fact": sentence}, indent=2) + "\n")
+        save(record, {**read_json(record), "fact": sentence})
 
 def tend(repo, children):
-    """Once a tick pass: date each scheduled member's first sighting, tell of each that missed its time, then start the
-    due member with the oldest due time (a tie to the first name), unless a member is at work or starting."""
-    declared, folder, at, seen, due = members(settings(repo)), repo / ".ceo" / "staff", time.time(), now(), []
+    """Once a tick pass: date each scheduled member's first sighting (an assigned one's, once an assignment), tell of each
+    that missed its time, then start each due member not at work whose brief is on main, the oldest due time first (a tie
+    to the first name). One the machine has no room for waits for a later pass and stops no other."""
+    declared, at, seen, due = project_members(repo), time.time(), now(), []
     for name, fields in sorted(declared.items()):
         if refusal(name, fields) or "every" not in fields:
             continue
-        if "start" not in (record := read_json(path := folder / f"{name}.json")) and "seen" not in record:
-            folder.mkdir(parents=True, exist_ok=True)
-            write_whole(path, dumps(record := {**record, "seen": seen}, indent=2) + "\n")
+        record = read_json(path := slot(repo, name))
+        if "start" not in record and "seen" not in record or (
+                getattr(fields, "since", None) is not None and counted(fields, record) == (None, None)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            save(path, record := {**record, "seen": seen})
         if not (times := due_of(repo, name, fields, None, record, at)):
             continue
         if at > sum(times):  # past its due time and its grace
             tell(repo, name, f"The staff member {name} missed its time: due {iso(times[0])} on its schedule, every "
                              f"{fields['every']}, it has not started since.")
-        if times[0] <= at:
+        if times[0] <= at and not working(repo, name):
             due.append((times[0], name))
-    if (not due or held(folder / "launch") or held(folder / "run.lock") or any(
-            isinstance(key, tuple) and key[:1] == ("staff",) and proc.poll() is None for key, proc in children.items())):
-        return
-    name = min(due)[1]
-    if (launch := claim(folder / "launch")) is None:
-        return
-    try:
+    for _, name in sorted(due):
+        try:
+            if "brief" in declared[name]:
+                brief_of(repo, main_ref(repo), name, declared[name]["brief"])
+        except Refused as err:
+            tell(repo, name, f"The staff member {name} cannot start on its schedule: {err}.")
+            continue
         with open(repo / ".ceo" / "tick.log", "ab") as log:
-            children["staff", name] = subprocess.Popen(
-                [sys.executable, str(KERNEL), "staff", "run", name, f"on its schedule, every {declared[name]['every']}"],
-                cwd=repo, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, pass_fds=(launch,))
-    finally:
-        os.close(launch)
+            try:
+                with reserved(repo, name, declared[name]) as (lock, share):
+                    children["staff", name] = subprocess.Popen(
+                        [sys.executable, str(KERNEL), "staff", "run", name,
+                         f"on its schedule, every {declared[name]['every']}"],
+                        cwd=repo, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                        env={**os.environ, "CEO_STAFF_LOCK": str(lock)}, pass_fds={lock, share} - {None})
+            except Refused as err:
+                log.write(said_safe(f"ceo: {name} is not started: {err}.\n").encode())

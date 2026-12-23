@@ -215,6 +215,43 @@ class Glance(unittest.TestCase):
         self.assertEqual((parts.said("pn"), parts.said("pc"), parts.said("pq")), (["p"], ["–"], []))
         self.assertNotIn("title", parts.of("pr")[0]["attrs"], "a row with no live intent gained a title")
 
+    def test_a_built_intent_keeps_its_row_and_says_each_proof_line_it_waits_for_and_for_whom(self):
+        lines = [dict(key="#q1", line="Bills <add> up", state="failed", mover="ceo", said="3 of 4 & no more"),
+                 dict(key="#q2", line="It is fast", state="not yet run", mover="kernel", said=""),
+                 dict(key="", line="It reads calmly", state="not yet run", mover="owner", said="")]
+        said = ["till built, not proven: Bills <add> up · waits for the CEO3 of 4 & no more",
+                "till built, not proven: It is fast · waits for the kernel", "till built, not proven: It reads calmly · waits for the owner"]
+        built, moving = intent("till", 5, 5, at(1), state="built", unproven=lines), intent("later", 1, 4, at(90))
+        text, parts = drawn(status("p", book(intents=[built])))
+        self.assertEqual((parts.said("pn"), parts.said("pc"), parts.said("np"), parts.said("pq")), (["p"], ["100%"], said, []))
+        self.assertNotIn("<add>", text)
+        parts = drawn(status("p", book(intents=[moving, built])), status("q", book(intents=[intent("done", 2, 2, at(1), state="built")])))[1]
+        self.assertEqual((parts.said("pc"), parts.said("np"), parts.said("pq")), (["25%"], said, ["nothing open"]), "the bar left the work under way, or the lines left it")
+        for odd in (None, "x", {}, [], [None, 3, {}, {"line": 4}]):  # a book of another kernel is still read whole
+            parts = drawn(status("p", book(intents=[{**built, "unproven": odd}])))[1]
+            self.assertEqual((parts.said("np"), parts.said("pq")), ([], ["nothing open"]), odd)
+        parts = drawn(status("p", book(intents=[{**built, "unproven": [dict(line="It holds", mover=["new"], said=7)]}])))[1]
+        self.assertEqual(parts.said("np"), ["till built, not proven: It holds · waits for the CEO"])
+
+    def test_a_try_with_wishes_folds_under_try_whole_escaped_and_scoped_to_its_intent(self):
+        wishes = [dict(said='Show <b>"Total"</b> & cents', answered=True, answer="built: Receipt <sum> (its proof passed)"),
+                  dict(said="Add hats", answered=True, answer='left out: calm look, "no hats"')]
+        other = [dict(said="Other wish", answered=True, answer="built: Other step (no proof of it ran)")]
+        b = book(needs=[need("try", "Till — ready for you to try: open ./till", at(5), intent="intents/till.md")],
+                 intents=[intent("till", 1, 1, at(5), state="built", wishes=wishes),
+                          intent("other", 1, 1, at(5), state="built", wishes=other)])
+        text, parts = drawn(status("p", b))
+        self.assertEqual((parts.of("lane")[0]["tag"], parts.of("ln")[0]["tag"], parts.said("lk")[0]), ("details", "summary", "Try ▾"))
+        self.assertEqual(parts.said("wi"), ['Show <b>"Total"</b> & cents — built: Receipt <sum> (its proof passed)',
+                                            'Add hats — left out: calm look, "no hats"'])
+        self.assertNotIn("<b>\"Total", text)
+        self.assertNotIn("<sum>", text)
+        self.assertNotIn("Other wish", text)
+        for odd in (None, "bad", {}, [None, {"said": 1, "answer": "x"}]):
+            _, p = drawn(status("p", book(needs=[need("try", "Till", at(5), intent="intents/till.md")],
+                                          intents=[intent("till", 1, 1, at(5), state="built", wishes=odd)])))
+            self.assertEqual(p.said("wi"), [], odd)
+
 
 SHEET = Path(__file__).with_name("tools").joinpath("phone.css").read_text()
 

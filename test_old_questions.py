@@ -58,7 +58,6 @@ class Old(TickCase):
         self.assertIn("Last tick: ", status)
         self.assertIn("Which way now?", status)
         self.assertIn("  - answer\n  - cut\n", status)
-        self.assertIn("Which way now?", (self.repo / "RETURN.md").read_text())
         self.assertEqual([one.stem for one in ceo.waiting_rows(self.repo)], ["001-valid"])
         refused = self.ceo("answer", "002-malformed", "cut")
         self.assertNotEqual(refused.returncode, 0)
@@ -97,10 +96,9 @@ class Old(TickCase):
         self.assertEqual([one.read_bytes() for one in (self.repo / ".ceo" / "waiting" / "expired").glob("002-old-*.json")], [bug])
         for slug, before in rows.items():
             self.assertEqual((self.repo / ".ceo" / "waiting" / f"{slug}.json").read_bytes(), before, slug)
-        status, screen = ((self.repo / name).read_text() for name in ("STATUS.md", "RETURN.md"))
+        status = (self.repo / "STATUS.md").read_text()
         for slug in ["001-oldest", *rows]:
             self.assertIn(f"python3 ceo.py answer {slug} ", status)
-        self.assertIn("python3 ceo.py answer 006-fresh ", screen, "a new question is not on the return screen")
     def test_a_fresh_question_rings_nothing(self):
         self.ask("001-fresh", 600, BUG)
         for _ in range(2):
@@ -176,21 +174,18 @@ class Short(TickCase):
             self.assertLessEqual(len(short), 4000, f"{len(short)} characters with a {len(where)}-character path")
             self.assertTrue(short.endswith(f"[99999 more lines left out; the whole text: `{where}`]"), short[-300:])
     def passes(self, slug, count=3):
-        """count real passes; STATUS.md's line count after each, and the last STATUS.md and RETURN.md."""
+        """count real passes; STATUS.md's line count after each, and its row in the last one."""
         counts = []
         for _ in range(count):
             self.idle_tick()
             counts.append(len((self.repo / "STATUS.md").read_text().splitlines()))
-        status, screen = (self.repo / "STATUS.md").read_bytes(), (self.repo / "RETURN.md").read_text().splitlines()
+        status = (self.repo / "STATUS.md").read_bytes()
         self.assertLess(len(status), 200000, "STATUS.md does not open")
         self.assertLessEqual(len(set(counts[1:])), 1, f"STATUS.md grows each pass: {counts}")
-        self.assertLess(len(screen), 40, "RETURN.md is longer than its screen")
-        self.assertLess(len("\n".join(screen)), 20000, "RETURN.md carries the whole paste")
         text = status.decode()
         row = next(line for line in text.splitlines() if line.startswith(f"- `orders/{slug}.md` "))
         self.assertIn(f"`python3 ceo.py answer {slug} <choice> [--comment \"<text>\"]`", row)
         self.assertIn(f"{row}\n  - answer\n  - cut\n", text, "the choices did not stay under the answer line")
-        self.assertTrue(any(f"python3 ceo.py answer {slug} " in line for line in screen), screen)
         return row
     def decided(self, whole):
         """A real decider whose CEO asks the owner whole; the decision's folder and key."""

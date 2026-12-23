@@ -11,7 +11,7 @@ from test_tick import TickCase
 
 LIVE = ("# Live\n\n## Map\n### Now\n- plans/live.md — the work\n  - Its only order says no word #a\n  - Its only order is past the round cap #b\n"
         "  - Its only order waits on a cut one #c\n  - A refused order beside one that can start #d\n  - Filed and free to start #e\n")
-NO_WORD = "it serves `#{}` of `intents/live.md` and says neither `finishes` nor `part`: end its `Serves:` line with the one it is"
+NO_WORD = "it serves `#{}` of `intents/live.md` and says neither `finishes` nor `part`: give the word with `ceo.py serves --declare {}=finishes|part`"
 
 
 def order(title, head):
@@ -45,12 +45,13 @@ class CannotStart(TickCase):
                          {"#a": "stuck", "#b": "stuck", "#c": "stuck", "#d": "building", "#e": "building"},
                          "a step whose only work cannot start does not read stuck, or one with free work does not read building")
         said = {o["number"]: (o["state"], o.get("why")) for s in steps.values() for o in s["orders"]}
-        self.assertEqual(said, {"001": ("cannot start", NO_WORD.format("a")), "002": ("cannot start", "`ROUND: 4` exceeds `round_cap` 3"),
-                                "004": ("cannot start", "it waits on cut order 003"), "005": ("cannot start", NO_WORD.format("d")),
+        self.assertEqual(said, {"001": ("cannot start", NO_WORD.format("a", "orders/001-a.md")), "002": ("cannot start", "`ROUND: 4` exceeds `round_cap` 3"),
+                                "004": ("cannot start", "it waits on cut order 003"), "005": ("cannot start", NO_WORD.format("d", "orders/005-d-refused.md")),
                                 "006": ("queued", None), "007": ("queued", None)}, "an order that cannot start does not say so and why, or one that can does")
-        self.assertEqual(set(steps["#e"]["orders"][0]), {"number", "title", "state", "ends", "commit", "merged_at"}, "an order that can start gained a key")
+        self.assertEqual(set(steps["#e"]["orders"][0]), {"number", "title", "state", "ends", "commit", "merged_at", "behind"}, "an order that can start gained a key")
+        self.assertEqual({o["number"]: o["behind"] for s in steps.values() for o in s["orders"]}, {"001": 0, "002": 0, "004": 1, "005": 0, "006": 0, "007": 0})
         self.assertNotIn("stopped", status["wave"], "the book's reading leaked into the wave")
-        self.assertEqual((status["book"]["intents"][0]["state"], status["book"]["percent"]), ("stuck", 0))
+        self.assertEqual((status["book"]["intents"][0]["state"], status["book"]["percent"]), ("building", 0))
 
     def test_a_refused_plan_marks_only_its_queued_families_cannot_start_until_repaired(self):
         intent = ("# Bad\n\n## Map\n### Now\n- plans/bad.md — refused\n  - Queued in bad plan #a\n  - Round 2 of bad plan #b\n"
@@ -90,7 +91,7 @@ class CannotStart(TickCase):
         why = "`plans/bad.md`: at once must be one whole number above 0"
         book_intent = status["book"]["intents"][0]
         steps = {s["key"]: s for s in book_intent["steps"]}
-        self.assertEqual(book_intent["state"], "stuck")
+        self.assertEqual(book_intent["state"], "building")
         self.assertEqual({k: s["state"] for k, s in steps.items()},
                          {"#a": "stuck", "#b": "stuck", "#c": "stuck", "#d": "building", "#e": "built", "#f": "building", "#g": "building"})
         said = {o["number"]: (o["state"], o.get("why")) for s in steps.values() for o in s["orders"]}

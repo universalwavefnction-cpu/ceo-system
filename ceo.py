@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The CEO kernel: run, review and merge (door) orders; keep them moving (tick)."""
-import hashlib, os, subprocess, sys
+import contextlib, sys
 from pathlib import Path
 sys.dont_write_bytecode = True  # never cached, as ceo.py never was
 if __name__ == "__main__" and sys.argv[1:2] == ["heartbeat"]:
@@ -9,56 +9,21 @@ if __name__ == "__main__" and sys.argv[1:2] == ["heartbeat"]:
 if __name__ == "__main__" and sys.argv[1:2] == ["pen"]:  # a chat's beat, from its hooks: quick, silent, OWNER.md unread
     import ceo_pen
     sys.exit(ceo_pen.main(sys.argv[2:]))
-def _startup_hashes():
-    if __name__ != "__main__" or sys.argv[1:2] != ["tick"]:
-        return None
-    if not any(arg == "--every" or arg.startswith("--every=") for arg in sys.argv[2:]):
-        return None
-    entry = Path(__file__).resolve()
-    root, entry_name = entry.parent, entry.name
-    loaded = sys._getframe(1).f_code
-    try:
-        paths, glob_all = None, False
-        if (root / ".git").exists():
-            ls = subprocess.run(["git", "ls-files", "-z", "--full-name"], cwd=root, capture_output=True)
-            tracked = [os.fsdecode(part) for part in ls.stdout.split(b"\0") if part]
-            glob_all = ls.returncode != 0  # every candidate is hashed now; started_code() keeps the tracked ones
-            if not glob_all and entry_name in tracked:
-                paths = [root / rel for rel in dict.fromkeys(tracked)
-                         if (parts := rel.split("/")) and parts[-1].endswith(".py")
-                         and not parts[-1].startswith("test_") and (len(parts) == 1 or parts[0] == "tools")]
-        if paths is None:
-            paths = [p for p in root.glob("*.py") if not p.name.startswith("test_")]
-            if (root / "tools").is_dir():
-                paths += [p for p in (root / "tools").rglob("*.py") if not p.name.startswith("test_")]
-        hashes = {}
-        for path in paths:
-            if path.is_dir():
-                continue
-            rel = path.relative_to(root).as_posix()
-            try:
-                data = path.read_bytes()
-            except OSError:
-                if rel == entry_name:
-                    hashes[rel] = b""
-                    continue
-                return root, None, entry_name, loaded
-            if rel == entry_name:
-                try:
-                    same = compile(data, loaded.co_filename, "exec", dont_inherit=True,
-                                   optimize=sys.flags.optimize) == loaded
-                except (SyntaxError, ValueError):
-                    same = False
-                hashes[rel] = hashlib.sha256(data).digest() if same else b""
-            else:
-                hashes[rel] = hashlib.sha256(data).digest()
-        return root, hashes, entry_name, loaded, glob_all
-    except OSError:
-        return root, None, entry_name, loaded
-_STARTED = _startup_hashes()
+def _code_on_disk():
+    """{name: bytes} of every Python file the kernel may run, tests aside. Without Git, whose listing waits until after
+    the imports; one that cannot be read is left out, and so counts as changed once it can."""
+    root, found = Path(__file__).resolve().parent, {}
+    for path in (*root.glob("*.py"), *(root / "tools").rglob("*.py")):
+        if not path.name.startswith("test_"):
+            with contextlib.suppress(OSError):
+                found[path.relative_to(root).as_posix()] = path.read_bytes()
+    return found
+_STARTED = None  # what a tick that lasts runs, read before the imports: a copy moved while they run is seen as changed
+if __name__ == "__main__" and sys.argv[1:2] == ["tick"] and any(arg.split("=")[0] == "--every" for arg in sys.argv[2:]):
+    _STARTED = _code_on_disk()
 from ceo_tick import *  # every module of the kernel, each on the one below it
 if _STARTED is not None:
-    set_started_code(*_STARTED)
+    set_started_code(_STARTED, sys._getframe().f_code)
 EXIT = {"done": 0, "survives": 0, "failed": 1, "fails": 1, "blocked": 2, "retry": 2}
 
 def main(argv=None):
@@ -96,15 +61,26 @@ def main(argv=None):
     cmd.add_argument("--timeout", type=int, default=7200)
     cmd.add_argument("--detach", action="store_true", help="record the line, print its id, run it in the background")
     cmd.add_argument("--show", metavar="ID", help="print the thread of line ID as JSON")
-    cmd.add_argument("words", nargs="*")
-    cmd = sub.add_parser("agent", help="open a visible agent beside the CEO, with its trade and your line")
-    cmd.add_argument("--trade", required=True)
+    cmd.add_argument("--chat", action="store_true", help="only record the line: a chat elsewhere is handed it")
+    cmd.add_argument("--requeue", metavar="ID", help="run line ID here: its chat ended before it was handed it")
     cmd.add_argument("words", nargs="*")
     cmd = sub.add_parser("staff", help="the project's headless staff, or one member run on your line")
     cmd.add_argument("--json", action="store_true", help="the list as JSON")
-    cmd = cmd.add_subparsers(dest="staff_command", metavar="run").add_parser("run", parents=[clock])
-    cmd.add_argument("name")
-    cmd.add_argument("words", nargs="*")
+    staff_sub = cmd.add_subparsers(dest="staff_command", metavar="run|assign|dismiss")
+    run_cmd = staff_sub.add_parser("run", parents=[clock])
+    run_cmd.add_argument("name")
+    run_cmd.add_argument("words", nargs="*")
+    assign_cmd = staff_sub.add_parser("assign")
+    assign_cmd.add_argument("name", nargs="?")
+    for flag in ("--trade", "--every", "--brief", "--model", "--act"):
+        assign_cmd.add_argument(flag)
+    assign_cmd.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    dismiss_cmd = staff_sub.add_parser("dismiss")
+    dismiss_cmd.add_argument("name", nargs="?")
+    dismiss_cmd.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    cmd = sub.add_parser("press", parents=[clock])  # the owner's signed answer to a prepared piece, the signature on stdin
+    cmd.add_argument("--show", metavar="KEY")  # print one piece of main's book as JSON
+    for arg, how in (("key", {"nargs": "?"}), ("answer", {"nargs": "?", "choices": ("yes", "no", "back")}), ("words", {"nargs": "*"})): cmd.add_argument(arg, **how)
     cmd = sub.add_parser("bug", help="report a bug, in your own words")
     cmd.add_argument("words", nargs="+")
     cmd.add_argument("--from", dest="source", choices=("owner", "server"), default="owner")
@@ -142,9 +118,10 @@ def main(argv=None):
     cmd.add_argument("--model")
     cmd = sub.add_parser("serves")
     cmd.add_argument("--declare", action="append", default=[], help="<order>=finishes or <order>=part, given once")
-    cmd = sub.add_parser("proof", add_help=False, prefix_chars="\0")
-    for arg in ("intent", "key", "result"): cmd.add_argument(arg)
-    cmd.add_argument("words", nargs="*")
+    cmd = sub.add_parser("proof", parents=[clock])  # the one command that proves a step, run on a clean copy of main
+    for arg in ("intent", "key"): cmd.add_argument(arg, nargs="?", default="")
+    cmd.add_argument("shell", nargs="*", metavar="command")
+    cmd.add_argument("--due", action="store_true", help="run each proof main owes: the tick's own start")
     sub.add_parser("check-book").add_argument("--due", action="store_true", help="only while one is due: the tick's own start")  # the checker's one try
     cmd = sub.add_parser("draft")
     cmd.add_argument("kind", choices=("foundation", "frontend", "hard", "clear"))
@@ -169,7 +146,7 @@ def main(argv=None):
         parser.error("drop takes an intent or --project <name>, one of them")
     if args.command == "night" and args.max_findings < 1:
         parser.error("--max-findings must be 1 or more")
-    for flag in ("worker", "reviewer", "model"):
+    for flag in ("worker", "reviewer", *(() if args.command == "staff" else ("model",))):
         # Checked here, split only when started: the log names the command as it was given.
         given = getattr(args, flag, None)
         try:
@@ -181,7 +158,7 @@ def main(argv=None):
     try:
         # Every command makes the owner's file, and run and review tell their model; but the owner's own word, an idea, a bug or
         # an answer, is kept with nothing else read, and a dream, which tells its model none, may step aside before any write.
-        told = b"" if args.command in ("idea", "bug", "answer", "decide", "trial", "score", "dream", "week", "serves", "proof", "say", "need", "pin", "check-book", "drop", "agent") else owner()
+        told = b"" if args.command in ("idea", "bug", "answer", "decide", "trial", "score", "dream", "week", "serves", "proof", "say", "need", "pin", "check-book", "drop") else owner()
         if args.command in ("status", "answer"):
             import desk  # the owner's surfaces, apart from the machinery that moves the work
             return desk.main(args)
@@ -198,16 +175,24 @@ def main(argv=None):
             import ceo_tell
             if args.show is not None:
                 return ceo_tell.show(toplevel(), args.show)
-            return ceo_tell.tell(toplevel(), told, args.words, args.thread, args.timeout, args.detach)
+            if args.requeue is not None:
+                if not (args.requeue.isascii() and args.requeue.isdecimal() and len(args.requeue) < 20):
+                    raise Refused(f"{args.requeue!r} is no line's id")
+                return ceo_tell.elsewhere(toplevel(), told, int(args.requeue))
+            return ceo_tell.tell(toplevel(), told, args.words, args.thread, args.timeout, args.detach, args.chat)
         if args.command == "pin":
             import book_pin
             return book_pin.main(toplevel(), owner, said[1:])  # as given: argparse drops a standalone `--`
-        if args.command == "agent":
-            import ceo_visible
-            return ceo_visible.agent(toplevel(), args.trade, args.words)
         if args.command == "staff":
             import ceo_staff
             return ceo_staff.staff(toplevel(), told, args)
+        if args.command == "press":
+            import ceo_press
+            if args.show is not None:
+                if args.key is not None or args.answer is not None or args.words: raise Refused("press --show takes only one key")
+                return ceo_press.show(toplevel(), args.show)
+            if not (args.key and args.answer): raise Refused("press needs a key and yes, no or back")
+            return ceo_press.press(toplevel(), told, args.key, args.answer, " ".join(args.words), sys.stdin.buffer.read(65536), args.timeout)
         if args.command == "night":
             print(f"ceo: {night(args, told)}.")
             return 0
@@ -243,7 +228,9 @@ def main(argv=None):
             return print(f"ceo: recorded {book.write(toplevel(), getattr(args, 'kind', None), args.words)}.") or 0
         if args.command == "serves":
             return print(json.dumps(serves_cli(), indent=2, ensure_ascii=False)) or 0
-        if args.command == "proof": return print(f"ceo: recorded {proof_cli(toplevel(), args.intent, args.key, args.result, args.words)}.") or 0
+        if args.command == "proof":
+            import ceo_trial
+            return ceo_trial.prove(toplevel(), args.timeout) if args.due else proof_cli(toplevel(), args.intent, args.key, args.shell, args.timeout)
         if args.command in ("score", "week"):
             return {"score": score, "week": week}[args.command].main(args)
         if args.command == "draft":

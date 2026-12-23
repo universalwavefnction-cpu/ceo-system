@@ -1,7 +1,7 @@
-"""What a member made, and a real agent, in the app (order 938): app/ui/staff.js's button, control and chooser entry in
-Node; tools/reach.py's `made` and `agent` against a scratch fleet, with a stand-in python for ceo.py here and a stand-in
-ssh on PATH; and app/src-tauri/src/open.rs's `open_file` built by rustc alone. The page itself, and the real `ceo.py
-staff` and `ceo.py agent` behind reach.py, are proven by the order's own check."""
+"""What a member made, in the app (order 938), and one added or let go (order 1186): app/ui/staff.js's buttons in Node;
+tools/reach.py's `made`, `assign` and `dismiss` against a scratch fleet, with a stand-in python for ceo.py here and a
+stand-in ssh on PATH; and app/src-tauri/src/open.rs's `open_file` built by rustc alone. The page itself, over the real
+`ceo.py staff`, is test_assign_sheet.py's."""
 import json
 import os
 import shlex
@@ -21,7 +21,7 @@ STAND_IN = """#!{python}
 import json, os, sys
 with open({record!r}, "a") as f:
     f.write(json.dumps([sys.argv[1:], os.getcwd()]) + "\\n")
-listing = any(a == "--json" or a.endswith("staff --json") for a in sys.argv[1:])
+listing = sys.argv[-1].endswith("staff --json") or sys.argv[-2:] == ["staff", "--json"]
 sys.stdout.write(os.environ.get("LISTED", "") if listing else os.environ.get("SAY", "x" * int(os.environ.get("SIZE", "0"))))
 sys.stderr.write("" if listing else os.environ.get("SAY_ERR", "")); sys.exit(0 if listing else int(os.environ.get("CODE", "0")))
 """
@@ -40,24 +40,31 @@ class Page(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
-    def test_the_chat_offers_what_it_made_only_after_a_clean_run_naming_a_file_and_a_real_agent_only_to_a_member_that_may_run(self):
+    def test_the_chat_offers_what_it_made_only_after_a_clean_run_naming_a_file_and_letting_go_only_one_he_assigned(self):
         got = self.node("""const last = (exit, artifact, end = "2026-12-19T10:01:00Z") => ({line: "l", start: "x", end, exit, result: "r", artifact});
-const one = (last, refused = null, trade = "finds things") => ({name: "researcher", trade, refused, last}), run = {pending: null, failed: null};
-const has = html => [html.includes(">Open what it made</button>"), html.includes('<button type="button" class="real">open a real agent…</button>')];
+const one = (last, since = "2026-12-18T10:00:00Z") => ({name: "researcher", trade: "finds things", refused: null, last, since}), run = {pending: null, failed: null};
+const has = html => [html.includes(">Open what it made</button>"), html.includes('class="bye"')];
 return [has(s.chat(one(last(0, "reports/apps.md")), run)), has(s.chat(one(last(1, "reports/apps.md")), run)), has(s.chat(one(last(0, "")), run)),
   has(s.chat(one(last(0, null)), run)), has(s.chat(one(last(0, "a.md", null)), run)), has(s.chat(one(last("0", "a.md")), run)),
-  has(s.chat(one(null), run)), has(s.chat(one(null, "has no command"), run)), has(s.chat({name: "researcher", trade: "finds things", last: null}, run)), has(s.chat(one(null, null, ""), run)),
-  s.chat(one(last(0, "a.md")), {...run, note: 'Not opened: <"x">'})];""")
+  has(s.chat(one(null), run)), has(s.chat(one(null, null), run)), has(s.chat(one(null, undefined), run)), has(s.chat({name: "researcher", trade: "finds things"}, run)),
+  s.chat(one(last(0, "a.md")), {...run, note: 'Not opened: <"x">'}), s.chat(one(last(0, "a.md")), {...run, leaves: true})];""")
         self.assertEqual(got[:10], [[True, True], [False, True], [False, True], [False, True], [False, True], [False, True],
-                                    [False, True], [False, False], [False, False], [False, False]])
+                                    [False, True], [False, False], [False, True], [False, False]])
         self.assertIn('<div class="rr"><span>r</span><button type="button" class="pill ink" title="Not opened: &lt;&quot;x&quot;&gt;">Open what it made</button></div>'
-                      '<button type="button" class="real">open a real agent…</button>', got[10])
+                      '<button type="button" class="bye" tabindex="0">Let go</button></div>', got[10])
+        self.assertIn('class="bye" tabindex="0">Letting it go…</button>', got[11])
 
-    def test_the_aim_at_a_real_agent_names_it_and_the_chooser_entry_says_what_it_opens(self):
-        got = self.node("""return [s.aimed({name: "researcher"}), s.aimed({name: null}), s.PLACE, s.entry(true), s.entry(false)];""")
-        self.assertEqual(got[:3], ["to a real researcher", "to a real agent", "The job, e.g. cut Tuesday's video; it opens in a pane beside the CEO"])
-        self.assertIn('aria-checked="true" data-agent title="A visible agent in a pane beside the CEO"', got[3])
-        self.assertIn('<span class="cl">＋ open a real agent…</span>', got[4])
+    def test_a_run_that_failed_is_told_as_one_and_says_why(self):
+        got = self.node("""const last = (exit, result) => ({line: "l", start: "x", end: "y", exit, result, artifact: null}), run = {pending: null, failed: null};
+return [[1, "the list is empty"], [null, "ran past its 1800 s"], [3, ""], [0, "found three"]].map(([exit, result]) => /<span>(.*?)<.span>/.exec(s.chat({name: "a", last: last(exit, result)}, run))[1]);""")
+        self.assertEqual(got, ["It could not: the list is empty", "It could not: ran past its 1800 s", "It could not: it did not say why", "found three"])
+
+    def test_a_board_from_before_he_added_or_let_go_one_is_not_newer_than_what_was_read_after(self):
+        got = self.node("""const at = n => Date.parse(`2026-12-18T10:00:${n}Z`), who = (name, since) => ({name, last: null, since}), names = (board, read) => s.newest(board, read).map(one => one.name);
+const watch = who("watch", null), added = who("finder", "2026-12-18T10:00:20Z");
+return [names({answered: at(20), staff: [watch]}, {staff: [watch, added], at: at(10)}), names({answered: at(21), staff: [watch]}, {staff: [watch, added], at: at(10)}),
+  names({answered: at(30), staff: [watch, added]}, {staff: [watch], at: at(30)}), names({answered: at(31), staff: [watch, added]}, {staff: [watch], at: at(30)})];""")
+        self.assertEqual(got, [["watch", "finder"], ["watch"], ["watch"], ["watch", "finder"]])
 
 
 class Reach(unittest.TestCase):
@@ -106,7 +113,7 @@ class Reach(unittest.TestCase):
         self.assertEqual([one[0] for one in ran], [["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "far-host", "cd ~/far && python3 ~/k/ceo.py staff --json"],
                                                    ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "far-host", "cd ~/far && head -c 20000001 -- reports/apps.md"]])
         done, ran = self.reach("made", "far", "researcher", LISTED=listed("it's $(x).md"))
-        self.assertEqual(ran[1][0][-1], f"cd ~/far && head -c 20000001 -- {shlex.quote("it's $(x).md")}")
+        self.assertEqual(ran[1][0][-1], "cd ~/far && head -c 20000001 -- " + shlex.quote("it's $(x).md"))
         done, _ = self.reach("made", "far", "researcher", CODE="1", SAY_ERR="head: reports/apps.md: No such file\n")
         self.assertEqual((done.returncode, done.stderr), (2, "reach: refused: researcher made nothing to open\n"))
         done, _ = self.reach("made", "far", "researcher", SIZE="20000000")
@@ -114,136 +121,72 @@ class Reach(unittest.TestCase):
         done, _ = self.reach("made", "far", "researcher", SIZE="20000001")
         self.assertEqual((done.returncode, done.stderr), (2, "reach: refused: researcher made nothing to open\n"))
 
-    def test_an_agent_opens_here_and_over_ssh_with_its_line_whole_and_quoted_and_its_refusal_is_passed_on_in_one_line(self):
-        line = "it's; $(touch pwned) `x` -and"
-        done, ran = self.reach("agent", "harbor", "--trade", "finds things", "--", line, SAY="ceo: agent harbor-finds-things opened.\n")
-        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "ceo: agent harbor-finds-things opened.\n", ""))
-        self.assertEqual(ran, [[[str(ROOT / "ceo.py"), "agent", "--trade", "finds things", "--", line], str(self.harbor)]])
-        done, ran = self.reach("agent", "far", "--trade", "video editor", "--", line)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(ran[0][0][-1], f"cd ~/far && python3 ~/k/ceo.py agent --trade 'video editor' -- {shlex.quote(line)}")
+    def test_one_is_added_let_go_and_brought_back_here_and_over_ssh_with_his_sentence_whole_and_quoted(self):
+        trade, brief = "it's; $(touch pwned) `x` -and", "--brief=routines/agent.md"
+        for args, asked in ((("assign", "NAME", "1d", trade), ["assign", f"--trade={trade}", brief, "--every=1d", "--json", "--", "NAME"]),
+                            (("assign", "NAME", "", trade), ["assign", f"--trade={trade}", brief, "--json", "--", "NAME"]),
+                            (("assign", "NAME"), ["assign", "--json", "--", "NAME"]), (("dismiss", "NAME"), ["dismiss", "--json", "--", "NAME"]),
+                            (("dismiss",), ["dismiss", "--json"])):
+            for name in ("finder", "-x; y"):
+                (verb, *rest), words = [[name if one == "NAME" else one for one in said] for said in (args, asked)]
+                with self.subTest(verb=verb, rest=rest):
+                    done, ran = self.reach(verb, "harbor", *rest, SAY='{"name": "finder"}\n')
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (0, '{"name": "finder"}\n', ""))
+                    self.assertEqual(ran, [[[str(ROOT / "ceo.py"), "staff", *words], str(self.harbor)]])
+                    done, ran = self.reach(verb, "far", *rest, SAY="[]\n")
+                    self.assertEqual((done.returncode, done.stdout), (0, "[]\n"), done.stderr)
+                    self.assertEqual(ran[0][0][-1], "cd ~/far && python3 ~/k/ceo.py staff " + shlex.join(words))
         self.assertEqual(list(self.work.rglob("pwned")), [])
-        done, _ = self.reach("agent", "harbor", "--trade", "agent", "--", "edit", CODE="2",
-                             SAY_ERR="ceo: refused: herdr is not on PATH, so no visible pane can open; a headless run can take the work instead:\nceo.py tell edit\n")
-        self.assertEqual((done.returncode, done.stdout), (2, ""))
-        self.assertEqual(done.stderr, "ceo: refused: herdr is not on PATH, so no visible pane can open; a headless run can take the work instead: ceo.py tell edit\n")
+
+    def test_why_one_was_not_added_is_the_kernels_last_line_and_a_host_not_reached_is_no_refusal(self):
+        for code, said, why in (("2", "ceo: refused: 'finder' is already assigned\n", "ceo: refused: 'finder' is already assigned\n"),
+                                ("255", "warning\nssh: connect to host far port 22: Connection refused\n", "ssh: connect to host far port 22: Connection refused\n")):
+            for ceo in ("harbor", "far"):
+                with self.subTest(code=code, ceo=ceo):
+                    done, _ = self.reach("assign", ceo, "finder", "", "finds things", CODE=code, SAY_ERR=said)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), (1, "", why))
+
+    def test_a_run_that_died_is_a_failure_with_its_last_line_and_a_failed_run_is_still_a_run(self):
+        trace = "Traceback (most recent call last):\n  File \"ceo.py\", line 1\nTypeError: it died here\n\n"
+        for ceo in ("harbor", "far"):
+            for said, err, want in (("", trace, (1, "", "TypeError: it died here\n")), (" \n", trace, (1, "", "TypeError: it died here\n")),
+                                    ("", "", (1, "", "reach: the run died and did not say why\n")),
+                                    ("ceo: finder: exit 3: no list\n", "a warning\n", (0, "ceo: finder: exit 3: no list\n", ""))):
+                with self.subTest(ceo=ceo, said=said, err=err):
+                    done, _ = self.reach("staff-run", ceo, "finder", "--", "Go", CODE="1", SAY=said, SAY_ERR=err)
+                    self.assertEqual((done.returncode, done.stdout, done.stderr), want)
 
     def test_each_refusal_exits_2_with_one_line_and_runs_nothing(self):
         for args in (("made", "nowhere", "researcher"), ("made", "harbor", "../x"), ("made", "harbor", "-x"), ("made", "harbor"),
-                     ("made", "harbor", "researcher", "more"), ("agent", "nowhere", "--trade", "agent", "--", "hi"),
-                     ("agent", "harbor", "--trade", "", "--", "hi"), ("agent", "harbor", "--trade", " \t", "--", "hi"),
-                     ("agent", "harbor", "--trade", "a\nb", "--", "hi"), ("agent", "harbor", "--trade", "a\u2028b", "--", "hi"),
-                     ("agent", "harbor", "--trade", "x" * 121, "--", "hi"), ("agent", "harbor", "--trade", "agent", "--", "a\nb"),
-                     ("agent", "harbor", "--trade", "agent", "--", "x" * 301), ("agent", "harbor", "--trade", "agent", "--", " "),
-                     ("agent", "harbor", "--trade", "agent", "hi"), ("agent", "harbor", "agent", "--", "hi")):
+                     ("made", "harbor", "researcher", "more"), ("assign", "nowhere", "finder"), ("assign", "harbor"), ("assign", "harbor", "finder", "1d"),
+                     ("assign", "harbor", "finder", "1d", "x", "more"), ("dismiss",), ("dismiss", "nowhere"), ("dismiss", "harbor", "finder", "more")):
             with self.subTest(args=args):
                 done, ran = self.reach(*args)
                 self.assertEqual((done.returncode, done.stdout, len(done.stderr.splitlines()), ran), (2, "", 1, []), done.stderr)
-        done, ran = self.reach("agent", "harbor", "--trade", "x" * 120, "--", "x" * 300)
-        self.assertEqual((done.returncode, len(ran)), (0, 1), done.stderr)
 
-
-VIEW = """import {readFileSync} from "node:fs";
-const ui = new URL(%s), code = readFileSync(new URL("view.js", ui), "utf8")
-  .replace(/from "(\\.\\/[^"\\n]+)"/g, (_, file) => `from ${JSON.stringify(new URL(file, ui).href)}`);
-const handlers = {}, calls = [], replies = [];
-globalThis.document = {addEventListener(type, handler) { (handlers[type] ??= []).push(handler); }};
-globalThis.setInterval = () => {};
-globalThis.window = {addEventListener() {}, __TAURI__: {core: {invoke(name, args) {
-  if (name === "feed") return new Promise(() => {});
-  calls.push([name, args]);
-  return new Promise((yes, no) => replies.push({yes, no}));
-}}}};
-const {say, project} = await import(`data:text/javascript,${encodeURIComponent(`${code}\\nexport {say}; export const project = name => { crewOf = name; drawn = {ceos: [{name}, {name: "harbor"}]}; };`)}`);
-const fire = (type, event) => handlers[type].forEach(handler => handler(event)), tick = () => new Promise(setImmediate);
-const field = {matches: selector => selector === ".give input", value: ""};
-const type = value => { field.value = value; fire("input", {target: field}); }, send = () => fire("keydown", {key: "Enter", target: field});
-project("kernel");
-fire("click", {target: {closest: selector => selector.includes(".chooser .ch") ? {matches: s => s === ".real, [data-agent]", dataset: {agent: ""}} : null}});
-"""
-
-
-@unittest.skipUnless(NODE, "node is not installed, and the app's page runs in it")
-class Refused(unittest.TestCase):
-    def view(self, script):
-        done = subprocess.run([NODE, "--input-type=module", "-"], input=VIEW % json.dumps((ROOT / "app/ui/").as_uri() + "/") + script,
-                              capture_output=True, text=True, timeout=120, cwd=ROOT)
+    def test_an_agent_whose_program_stands_only_in_the_owners_own_folder_answers_an_app_opened_from_the_dock(self):
+        program = self.work / "home" / ".local" / "bin" / "bell-agent"
+        program.parent.mkdir(parents=True)
+        program.write_text("#!/bin/sh\ncat >/dev/null\necho \"rung on Tuesday, $PATH\"\n")
+        program.chmod(0o755)
+        (self.work / "OWNER.md").write_text("")
+        (self.work / "machine.toml").write_text("memory_budget_gb = 4\n")
+        (self.work / "fleet.json").write_text(json.dumps({"ceos": [dict(name="harbor", host="mac", folder=str(self.harbor), python=sys.executable)]}))
+        (self.harbor / "ceo.toml").write_text('name = "harbor"\nload_cap = 0\n\n[workers]\nopus = "bell-agent -p"\n')
+        (self.harbor / ".gitignore").write_text(".ceo/\n")
+        own, system = str(program.parent), "/usr/bin:/bin:/usr/sbin:/sbin"
+        self.env = dict(HOME=str(self.work / "home"), CEO_HOME=str(self.work), TMPDIR=str(self.work), PATH=system, PYTHONDONTWRITEBYTECODE="1",
+                        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                        **{f"GIT_{who}_{what}": "o@localhost" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")})
+        for args in (("init", "-q", "-b", "main"), ("add", "."), ("commit", "-qm", "start")):
+            subprocess.run(["git", *args], cwd=self.harbor, env=self.env, check=True, capture_output=True, timeout=60)
+        done, _ = self.reach("assign", "harbor", "bell-keeper", "", "Keep a list of the days the bell was rung.")
         self.assertEqual(done.returncode, 0, done.stderr)
-        return json.loads(done.stdout)
-
-    def test_a_refused_agent_line_waits_whole_beside_his_draft_and_comes_back_once_the_field_is_free(self):
-        got = self.view("""const seen = [], other = {matches: s => s === ".ch", dataset: {ceo: "harbor"}};
-type("  edit this video "); send(); await tick();
-type("try a shorter cut"); replies[0].no("ceo: refused: herdr is not on PATH"); await tick();
-seen.push([say.typed, say.agent?.failed]);
-send(); await tick(); seen.push(say.typed);
-type("and keep the music"); replies[1].no(new Error("refused again")); await tick(); seen.push(say.typed);
-type(""); fire("click", {target: {closest: selector => selector.includes(".chooser .ch") ? other : null}}); seen.push([say.typed, say.agent]);
-fire("click", {target: {closest: selector => selector.includes(".chooser .ch") ? {matches: s => s === ".real, [data-agent]", dataset: {agent: ""}} : null}});
-seen.push(say.typed);
-process.stdout.write(JSON.stringify([seen, calls.map(c => c[1].line)]));""")
-        self.assertEqual(got[0], [["try a shorter cut", "ceo: refused: herdr is not on PATH"], "edit this video", "and keep the music",
-                                  ["", None], "try a shorter cut"])
-        self.assertEqual(got[1], ["edit this video", "try a shorter cut"])
-
-    def test_a_refusal_into_an_empty_field_gives_the_line_back_alone(self):
-        got = self.view("""type("edit this video"); send(); await tick();
-replies[0].no("ceo: refused: herdr is not on PATH"); await tick();
-process.stdout.write(JSON.stringify([say.typed, say.agent?.failed]));""")
-        self.assertEqual(got, ["edit this video", "ceo: refused: herdr is not on PATH"])
-
-    def test_three_lines_refused_while_he_drafts_come_back_one_by_one_each_whole_and_in_order(self):
-        got = self.view("""const seen = [];
-for (const line of ["trim the interview", "export the audio", "cut a trailer"]) { type(line); send(); await tick(); }
-type("a fourth job"); for (const i of [0, 1, 2]) replies[i].no("ceo: refused: herdr is not on PATH"); await tick();
-seen.push(say.typed); for (const i of [0, 1, 2, 3]) { send(); await tick(); seen.push(say.typed); }
-process.stdout.write(JSON.stringify([seen, calls.map(c => c[1].line)]));""")
-        self.assertEqual(got[0], ["a fourth job", "trim the interview", "export the audio", "cut a trailer", ""])
-        self.assertEqual(got[1], ["trim the interview", "export the audio", "cut a trailer", "a fourth job", "trim the interview",
-                                  "export the audio", "cut a trailer"])
-
-    def test_a_refusal_after_he_aimed_at_another_ceo_waits_for_its_own_agent_and_never_enters_that_ceos_field(self):
-        got = self.view("""const seen = [], other = {matches: s => s === ".ch", dataset: {ceo: "harbor"}};
-type("edit the kernel demo"); send(); await tick();
-fire("click", {target: {closest: selector => selector.includes(".chooser .ch") ? other : null}});
-replies[0].no("ceo: refused: herdr is not on PATH"); await tick(); seen.push([say.typed, say.agent]);
-type("which orders landed?"); send(); await tick(); seen.push(say.typed);
-fire("click", {target: {closest: selector => selector.includes(".chooser .ch") ? {matches: s => s === ".real, [data-agent]", dataset: {agent: ""}} : null}});
-seen.push([say.typed, say.agent?.ceo]);
-process.stdout.write(JSON.stringify([seen, calls]));""")
-        self.assertEqual(got[0], [["", None], "", ["edit the kernel demo", "kernel"]])
-        self.assertEqual(got[1], [["staff_agent", {"ceo": "kernel", "trade": "agent", "line": "edit the kernel demo"}],
-                                  ["tell", {"ceo": "harbor", "thread": None, "line": "which orders landed?"}]])
-
-    def test_a_refused_agent_line_stays_its_agents_while_he_opens_and_closes_a_member_and_aims_at_a_ceo(self):
-        got = self.view("""const seen = [], member = {matches: s => s.split(/,\\s*/).includes(".ci"), dataset: {member: "researcher"}};
-const escape = () => fire("keydown", {key: "Escape", target: field, stopImmediatePropagation() {}});
-type("edit the launch video"); send(); await tick();
-fire("click", {target: {closest: selector => selector.includes(".crew .ci") ? member : null}});
-replies[0].no("ceo: refused: herdr is not on PATH"); await tick(); seen.push([say.typed, say.member?.name]);
-escape(); seen.push([say.typed, say.member]); send(); await tick();
-fire("click", {target: {closest: selector => selector.includes(".crew .ci") ? member : null}}); escape(); seen.push(say.typed);
-fire("click", {target: {closest: selector => selector.includes(".chooser .ch") ? {matches: s => s === ".ch", dataset: {ceo: "harbor"}} : null}});
-seen.push(say.typed); send(); await tick();
-fire("click", {target: {closest: selector => selector.includes(".chooser .ch") ? {matches: s => s === ".real, [data-agent]", dataset: {agent: ""}} : null}});
-seen.push([say.typed, say.agent?.ceo]);
-process.stdout.write(JSON.stringify([seen, calls]));""")
-        self.assertEqual(got[0], [["", "researcher"], ["", None], "", "", ["edit the launch video", "kernel"]])
-        self.assertEqual(got[1], [["staff_agent", {"ceo": "kernel", "trade": "agent", "line": "edit the launch video"}]])
-
-    def test_an_agent_opening_for_another_line_keeps_the_aim_of_his_refused_line_given_back_until_he_empties_the_field(self):
-        got = self.view("""const seen = [];
-for (const line of ["trim the interview", "export the audio", "cut a trailer"]) { type(line); send(); await tick(); }
-replies[1].no("ceo: refused: herdr is not on PATH"); await tick(); type("export the audio, louder");
-replies[0].yes("ceo: agent kernel-agent opened in herdr pane pane-3"); await tick();
-seen.push([say.typed, say.agent?.ceo, say.opened?.title]); send(); await tick(); seen.push([say.typed, say.agent?.ceo]);
-replies[3].no("ceo: refused again"); await tick(); type(""); replies[2].yes("ceo: opened"); await tick();
-seen.push([say.typed, say.agent]); send(); await tick();
-process.stdout.write(JSON.stringify([seen, calls.map(([name, args]) => [name, args.line])]));""")
-        self.assertEqual(got[0], [["export the audio, louder", "kernel", "opened beside the CEO: ceo: agent kernel-agent opened in herdr pane pane-3"],
-                                  ["", "kernel"], ["", None]])
-        self.assertEqual(got[1], [["staff_agent", line] for line in ["trim the interview", "export the audio", "cut a trailer",
-                                                                     "export the audio, louder"]])
+        for given, after in ((system, f"{system}:{own}:/opt/homebrew/bin:/usr/local/bin"),
+                             (f"/usr/local/bin:{system}", f"/usr/local/bin:{system}:{own}:/opt/homebrew/bin")):
+            with self.subTest(given=given):
+                done, _ = self.reach("staff-run", "harbor", "bell-keeper", "--", "Which days?", PATH=given)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, f"ceo: bell-keeper: exit 0: rung on Tuesday, {after}\n", ""))
 
 
 @unittest.skipUnless(RUSTC, "rustc is not installed, and open.rs is built by it alone")

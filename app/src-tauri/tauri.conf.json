@@ -1,6 +1,6 @@
 {
   "productName": "CEO",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "identifier": "app.ceo.board",
   "build": {
     "frontendDist": "../ui"
@@ -15,7 +15,8 @@
         "minWidth": 960,
         "minHeight": 560,
         "titleBarStyle": "Overlay",
-        "hiddenTitle": true
+        "hiddenTitle": true,
+        "acceptFirstMouse": true
       }
     ],
     "security": {
@@ -27,10 +28,11 @@
     "targets": ["app"],
     "category": "DeveloperTool",
     "shortDescription": "Which CEOs are online, which are working, and each order's build",
-    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns", "icons/icon.ico"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.icns"],
     "macOS": {
       "minimumSystemVersion": "11.0",
-      "hardenedRuntime": true
+      "hardenedRuntime": true,
+      "files": {"MacOS/listen": "listen/listen"}
     }
   }
 }

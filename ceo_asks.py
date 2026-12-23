@@ -1,6 +1,6 @@
 """A CEO's question to the owner: the order held on it, the CEO's pick, why the signed intent does not settle it."""
 from ceo_base import Path, Refused, re, read_json, rev, slugify
-from ceo_orders import order_families, order_snapshot, round_reason, source_orders
+from ceo_orders import order_reading, round_reason, source_orders
 KINDS, DETAIL = ("taste", "blocker", "try"), {"taste": "shows", "try": "shows", "blocker": "act"}  # each kind's one detail
 FIELDS, OLD = ("pick", "why_yours", "kind", "shows", "act"), "asked in the old form: no pick and no reason the signed intent does not settle it"
 RULE = ('An ask reaches the owner only as one of three kinds on an order held on it, this stopped one: '
@@ -43,16 +43,16 @@ def holds(ceo, slug):  # whether slug's waiting row holds stalls: kernel cap not
     return (p := ceo / "waiting" / f"{slug}.json").exists() and read_json(p).get("decision") not in (f"join-cap-{slug}", f"round-cap-{slug}")
 def join_capped(orders, families):  # {slug: ""} for open families whose latest valid order hit join_cap, so its readiness clock ticks
     return {slugify(Path(p).stem): "" for f in families.values() if not f["finished"] for p in [f["latest"]] if orders[p]["valid"] and "join_cap" in orders[p]["capped"]}
-def stale_cap(repo, line, orders, families, older):  # whether a Held `not started:` refusal no longer holds under round_reason()
+def stale_cap(repo, line, orders, families):  # whether a Held `not started:` refusal no longer holds under round_reason()
     if not (orders and (m := re.match(r"- `(orders/[^`]+\.md)` not started: ", line)) and (p := m[1]) in orders) or any(orders[k].get("unread") for k in families.get(p, {}).get("members", (p,)) if k in orders): return False
     try: why = round_reason(repo, orders[p]["text"], p, orders, families) if families.get(p, {}).get("latest") == p else ""
     except Refused: return False
-    return not why or line not in (now_ := f"- `{p}` not started: {why}.", older(now_))
+    return not why or line != f"- `{p}` not started: {why}."
 def views(repo, orders, families, source, cache):  # (orders cut, orders, families) of each tree a run is read from: source's, the folder's, origin's main as last fetched
     for ref in dict.fromkeys((source, None, rev(repo, "refs/remotes/origin/main") or None)):
-        got = orders if ref == source else order_snapshot(repo, ref, cache)
+        got, kin = (orders, families) if ref == source else order_reading(repo, ref, cache)
         files = source_orders(repo, ref, cache) if ref else [str(p.relative_to(repo)) for p in (repo / "orders").glob("*.cut")]
-        yield {f"{p[:-4]}.md" for p in files if p.endswith(".cut")}, got, families if ref == source else order_families(got)
+        yield {f"{p[:-4]}.md" for p in files if p.endswith(".cut")}, got, kin
 def ended_row(repo, slug, row, seen):  # whether row's stop has ended or its cap notice no longer matches under seen views
     path, decision = str(row.get("order") or f"orders/{slug}.md"), row.get("decision")  # a namesake's cut is not this order's
     if not decision: return False

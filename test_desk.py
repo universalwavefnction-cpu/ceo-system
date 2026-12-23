@@ -16,9 +16,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import board
 import ceo_base
-from ceo import held, read_json
+from ceo import held, order_active, read_json
 from test_bug_door import gone
 from test_ceo import order_text
 from test_door import DoorCase
@@ -163,6 +162,55 @@ class Desk(DeskCase):
         self.assertRegex(done.stderr, r"^ceo: refused: [^\n]+\.\n$")
         self.assertFalse((self.repo / ".ceo" / "answers").exists())
 
+    def test_a_reviewed_round_whose_work_went_on_is_not_merged_next(self):
+        for slug, headers in (("090-first", "ORDER: 090\nROUND: 1\n"),
+                              ("090-round-2", "ORDER: 090\nROUND: 2\nREPLACES: orders/090-first.md\n"),
+                              ("091-alone", "ORDER: 091\nROUND: 1\n")):
+            (self.repo / "orders" / f"{slug}.md").write_text(f"# {slug}\n\n{headers}" + order_text("test -f built", title="")[1:])
+            self.run_dir(slug).mkdir(parents=True)
+            (self.run_dir(slug) / "result.json").write_text(json.dumps({"order": f"orders/{slug}.md", "title": slug, "state": "done"}))
+            (self.run_dir(slug) / "review.json").write_text(json.dumps({"verdict": "survives"}))
+        self.commit_all("three reviewed orders")
+        rows = {row["slug"]: (row["state"], row["detail"])
+                for row in json.loads(self.ceo_in(self.repo, "status", "--json"))["rows"]}
+        self.assertEqual(rows, {"090-first": ("finished", "its work went on as orders/090-round-2.md"),
+                                "090-round-2": ("queued", "reviewed; it is merged next"),
+                                "091-alone": ("queued", "reviewed; it is merged next")})
+        self.assertEqual(self.ceo_in(self.repo, "status").strip(), "repo · 2 queued")
+
+    def test_a_round_the_door_still_merges_is_queued_though_a_later_round_is_cut(self):
+        def order(slug, number, turn, after="", cut=False, verdict=None, **ran):
+            (self.repo / "orders" / f"{slug}.md").write_text(
+                f"# {slug}\n\nORDER: {number}\nROUND: {turn}\n" + (f"REPLACES: orders/{after}.md\n" if after else "")
+                + order_text("test -f built", title="")[1:])
+            if cut:
+                (self.repo / "orders" / f"{slug}.cut").write_text("cut\n")
+            if ran:
+                (run := self.run_dir(slug)).mkdir(parents=True)
+                (run / "result.json").write_text(json.dumps({"order": f"orders/{slug}.md", "head": "a" * 40, **ran}))
+            if verdict:
+                (run / "review.json").write_text(json.dumps({"verdict": verdict, "commit": "a" * 40}))
+        # Its third round cut, the door goes back to the first.
+        order("092-first", "092", 1, state="done", verdict="survives")
+        order("092-round-2", "092", 2, "092-first", state="failed")
+        order("092-round-3", "092", 3, "092-round-2", cut=True)
+        # A round after the cut one carries the work on.
+        order("093-first", "093", 1, state="done", verdict="survives")
+        order("093-round-2", "093", 2, "093-first", cut=True)
+        order("093-round-3", "093", 3, "093-round-2")
+        # Never reviewed, so the cut ended it.
+        order("094-first", "094", 1, state="done")
+        order("094-round-2", "094", 2, "094-first", cut=True)
+        self.commit_all("rounds")
+        said = {"092-first": ("queued", "reviewed; it is merged next"),
+                "092-round-2": ("finished", "its work went on as orders/092-round-3.md"),
+                "093-first": ("finished", "its work went on as orders/093-round-3.md"),
+                "094-first": ("finished", "its work went on as orders/094-round-2.md")}
+        status, board = (json.loads(self.ceo_in(self.repo, *args)) for args in (("status", "--json"), ("board", "--name", "repo")))
+        self.assertEqual({row["slug"]: (row["state"], row["detail"]) for row in status["rows"]}, said)
+        self.assertEqual(board["status"]["rows"], status["rows"])
+        self.assertEqual({slug for slug in said if order_active(self.repo, slug, for_merge=True)}, {"092-first"}, "the door")
+
     def test_written_wrong_order_says_when_the_kernel_will_file_its_next_round(self):
         wrong = "its order is written wrong: its worker says its done-when cannot pass: the proof contradicts the goal"
         base, head = "a" * 40, "b" * 40
@@ -211,10 +259,11 @@ class Desk(DeskCase):
         (self.repo / "orders" / "080-round-2.md").write_text(
             "# 080 round 2\n\nORDER: 080\nROUND: 2\nREPLACES: orders/080-built.md\n" + order_text("test -f built", title="")[1:])
         st, bd = read_both()
-        self.assertEqual((st["080-built"], bd["080-built"]), (("needs attention", wrong), owned))
+        replaced = ("finished", "its work went on as orders/080-round-2.md")
+        self.assertEqual((st["080-built"], bd["080-built"]), (replaced, owned))
         self.commit_all("round 2 filed")
         st, bd = read_both()
-        self.assertEqual((st["080-built"], bd["080-built"]), (("needs attention", wrong), ("needs attention", wrong)))
+        self.assertEqual((st["080-built"], bd["080-built"]), (replaced, replaced))
 
         # With ceo = "", the kernel decides nothing, so 081-unbuilt-cap is no longer owned by the kernel.
         (self.repo / "ceo.toml").write_text((self.repo / "ceo.toml").read_text() + 'ceo = ""\n')
@@ -269,7 +318,7 @@ class Edges(DeskCase):
             [sys.executable, "-I", "-B", "-c", child, str(CEO.parent), str(self.repo), str(limit), stamp],
             capture_output=True, text=True, timeout=30)
 
-        # Partial write on an empty log rolls back to 0 bytes; the next merge counts on the board.
+        # Partial write on an empty log rolls back to 0 bytes; the next merge stays readable.
         done = run_limited(80)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("ceo: the event was not written:", done.stderr)
@@ -278,11 +327,10 @@ class Edges(DeskCase):
         first = path.read_bytes()
         rows, bad = ceo_base.events(self.repo)
         self.assertEqual(([(r["event"], r["slug"]) for r in rows], bad), ([("merged", "902-merged")], 0))
-        self.assertEqual(board.pace(self.repo, ceo_base.HOST, stamp)["merged_7d"], 1)
 
         # Partial write past an existing line, below its size, and missing only its trailing newline all preserve it.
         sample = json.dumps({"time": stamp, "event": "started", "slug": "901-cut",
-                             "sentence": "A worker started.", "host": ceo_base.HOST}, ensure_ascii=False).encode()
+                             "sentence": "A worker started."}, ensure_ascii=False).encode()
         for limit in (len(first) + 40, 40, len(first) + len(sample)):
             done = run_limited(limit)
             self.assertEqual(done.returncode, 0, done.stderr)
@@ -299,7 +347,6 @@ class Edges(DeskCase):
             ceo_base.event(self.repo, "merged", "903-after-tail", "Merged after tail.", at=stamp)
             rows, bad = ceo_base.events(self.repo)
             self.assertEqual(([(r["event"], r["slug"]) for r in rows], bad), ([("merged", "903-after-tail")], 1))
-            self.assertEqual(board.pace(self.repo, ceo_base.HOST, stamp)["merged_7d"], 1)
         path.write_bytes(b'{"event": "started", "slug": "900-no-nl"}')
         ceo_base.event(self.repo, "merged", "903-after-json", "Merged after json.", at=stamp)
         rows, bad = ceo_base.events(self.repo)
@@ -325,7 +372,6 @@ class Edges(DeskCase):
         ceo_base.event(self.repo, "merged", "905-recovered", "Recovered.", at=stamp)
         rows, bad = ceo_base.events(self.repo)
         self.assertEqual(([(r["event"], r["slug"]) for r in rows], bad), ([("merged", "905-recovered")], 1))
-        self.assertEqual(board.pace(self.repo, ceo_base.HOST, stamp)["merged_7d"], 1)
 
         # A two-step short write completes intact; a zero-byte write or Stopped mid-write rolls back cleanly.
         path.write_bytes(b"")
@@ -372,7 +418,6 @@ class Edges(DeskCase):
         ceo_base.event(self.repo, "merged", "909-after-sigxfsz", "After signal.", at=stamp)
         rows, bad = ceo_base.events(self.repo)
         self.assertEqual(([(r["event"], r["slug"]) for r in rows], bad), ([("merged", "909-after-sigxfsz")], 1))
-        self.assertEqual(board.pace(self.repo, ceo_base.HOST, stamp)["merged_7d"], 1)
 
 
 class Memory(DeskCase):

@@ -347,7 +347,7 @@ class Door(DoorCase):
         *after, status, files = self.folder()
         self.assertEqual(after, list(before[:4]))
         self.assertEqual(status.replace("?? STATUS.md\n", ""), before[4])
-        self.assertEqual({p: t for p, t in files.items() if p not in ("STATUS.md", "RETURN.md")}, before[5])
+        self.assertEqual({p: t for p, t in files.items() if p != "STATUS.md"}, before[5])
         self.assertIn("main is 2 behind origin\n", (self.repo / "STATUS.md").read_text())
 
     def test_a_clean_folder_is_pulled_only_on_main_and_the_line_goes_once_it_caught_up(self):
@@ -397,7 +397,7 @@ class Door(DoorCase):
         self.assertEqual(after, list(before[:4]), "the refused pull moved HEAD, main or the index")
         self.assertEqual([line for line in status.splitlines() if line != "?? STATUS.md"],
                          before[4].splitlines())
-        self.assertEqual({p: t for p, t in files.items() if p not in ("STATUS.md", "RETURN.md")}, before[5])
+        self.assertEqual({p: t for p, t in files.items() if p != "STATUS.md"}, before[5])
         self.assertEqual(clash.read_text(), "the owner's own file\n")
         self.assertIn("main is 2 behind origin\n", (self.repo / "STATUS.md").read_text())
 

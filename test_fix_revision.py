@@ -16,24 +16,24 @@ class AtTheCap(test_fix.FixCase):
     def test_at_the_cap_a_failed_review_cuts_the_last_round_files_its_revision_and_updates_plans(self):
         _, slug = self.family()
         self.plan("other.md", "# Other\n\n- orders/009-nine.md after 003 — after 003 stays prose\n"); self.plan("odd.md", "- orders/008-odd.md after 003\n")
-        self.order("005-draft", "Draft", folder="drafts/orders"); self.order("1000-legacy", "Legacy"); head = self.commit()
+        self.order("005-draft", "Draft", folder="drafts/orders"); self.order("1000-latest", "Latest"); head = self.commit()
         self.records(slug, head, review={"findings": [
             {"claim": "No file named a.", "command": "test -f a", "rule": "Every output file must exist.", "exit": 1, "counts": True},
             {"claim": "Fine.", "command": "ls >/dev/null", "exit": 0, "counts": False},
             {"claim": "No file\n  named b.", "command": "test -f b", "exit": 1, "counts": True}]})
-        new = "orders/006-three-revised.md"
+        new = "orders/1001-three-revised.md"  # above every number, four digits too (bug 260)
         self.assertEqual(self.filed(head), [f"orders/{slug}.cut", new, "plans/other.md", "plans/p.md"])
         self.assertEqual(self.git("show", f"main:orders/{slug}.cut"), f"cut after round 3 failed its review, and the kernel filed its one revision `{new}`.")
         text = self.git("show", f"main:{new}") + "\n"; title, block, worker = ceo.parse_order(text); top = text.split("\n## ", 1)[0]
         self.assertEqual((title, worker), ("Three, revised: its last review's findings fixed", "neon-high"))
-        for line in ("ORDER: 006", "ROUND: 1", f"Revises: orders/{slug}.md"): self.assertIn(f"\n{line}\n", top + "\n")
+        for line in ("ORDER: 1001", "ROUND: 1", f"Revises: orders/{slug}.md"): self.assertIn(f"\n{line}\n", top + "\n")
         self.assertNotIn("REPLACES:", top); self.assertIn("`orders/003-three.md`", text)
         self.assertIn("- No file named a.: `test -f a`\n  The rule it breaks:\n  Every output file must exist.\n- No file named b.: `test -f b`\n", text)
         self.assertIn(f"1. Run `git merge --no-edit {head}`.", text); self.assertNotIn("Fine.", text); self.assertNotRegex(text, r"<[a-z]+>")
         self.assertTrue(block.startswith(f"git merge-base --is-ancestor {head} HEAD") and block.rstrip().endswith("test -f built"), block)
         for i, n in ((1, "a"), (2, "b")): self.assertIn(f"bash -c 'test -f {n}' || {{ echo \"finding {i} of the review still holds\"; exit 1; }}", block)
-        self.assertEqual(self.git("show", "main:plans/p.md"), f"# P\n\n- {new} — three\n- orders/004-four.md after 006 — four")
-        self.assertEqual(self.git("show", "main:plans/other.md"), "# Other\n\n- orders/009-nine.md after 006 — after 003 stays prose")
+        self.assertEqual(self.git("show", "main:plans/p.md"), f"# P\n\n- {new} — three\n- orders/004-four.md after 1001 — four")
+        self.assertEqual(self.git("show", "main:plans/other.md"), "# Other\n\n- orders/009-nine.md after 1001 — after 003 stays prose")
         self.assertEqual(self.git("rev-list", "--count", f"{head}..main"), "1")
         self.assertNotIn("ROUND: 4", "".join(self.git("show", f"main:{p}") for p in self.git("ls-tree", "-r", "--name-only", "main", "orders").split()))
         ceo.fix_moves(self.repo); self.assertEqual(self.git("rev-list", "--count", f"{head}..main"), "1")

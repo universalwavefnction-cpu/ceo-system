@@ -8,10 +8,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import ceo_records
 from ceo import bug_order, claim, held, read_json
 from test_ceo import order_text
 from test_door import KERNEL, DoorCase
@@ -264,6 +267,8 @@ class HostSuiteLock(unittest.TestCase):
         before = len(case.calls())
         door = case.ceo_bg("door")
         self.wait_door_waiting(case, door, before)
+        line = self.home / "suite.lock.line"
+        case.wait_for(lambda: door.poll() is not None or any(one.name[0] != "." for one in line.glob("*")), "door in line", 60)
         time.sleep(0.3)
         self.assertIsNone(door.poll())
         self.assertFalse(case.marks.exists())
@@ -273,7 +278,149 @@ class HostSuiteLock(unittest.TestCase):
         self.assertIn("interrupted by SIGTERM", err)
         self.assertFalse(case.marks.exists())
         self.assertEqual(case.read("063-sigterm").get("door_failures", []), [])
+        self.assertEqual(list((self.home / "suite.lock.line").iterdir()), [])
         unlock()
         again = case.door()
         self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
         self.assertTrue(case.settled("063-sigterm"))
+
+    def test_the_longest_waiting_door_goes_next_the_night_last_and_a_killed_door_holds_up_nobody(self):
+        import test_night
+
+        plain = claim(self.home / "suite.lock")  # as a kernel without tickets holds it
+        self.assertIsNotNone(plain)
+        gone = []
+        self.addCleanup(lambda: gone or os.close(plain))
+        line = self.home / "suite.lock.line"
+        tickets = lambda prefix: [p.name for p in line.iterdir() if p.name.startswith(prefix)] if line.is_dir() else []
+        night = self.project(test_night.NightCase)
+        night.gate(self.gate_logging("night"))
+        night.answering()
+        date = night.night_at(-12)
+        doors = {}
+        for name in ("one", "two", "three", "four"):
+            case = doors[name] = self.project()
+            case.gate(self.gate_logging(name))
+            case.reviewed(f"070-{name}")
+        asked = night.ceo_bg("night", "--model", night.model_for(night.tmp / "brief"))
+        night.wait_for(lambda: asked.poll() is not None or bool(tickets("1-")), "the night queued", 60)
+        self.assertIsNone(asked.poll(), "the night did not wait")
+        procs = {}
+        for count, (name, case) in enumerate(doors.items(), 1):
+            log = case.run_dir(f"070-{name}") / "door.log"
+            procs[name] = case.ceo_bg("door")
+            case.wait_for(lambda: procs[name].poll() is not None or (
+                log.exists() and "a clean clone" in log.read_text() and len(tickets("0-")) >= count),
+                f"door {name} queued", 60)
+            self.assertIsNone(procs[name].poll(), f"door {name} did not wait")
+        self.assertFalse(self.spans.exists(), "a suite ran while a kernel without tickets held the lock")
+        procs["two"].send_signal(signal.SIGKILL)
+        procs["two"].wait(30)
+        gone.append(1)
+        os.close(plain)
+        for name in ("one", "three", "four"):
+            out, err = procs[name].communicate(timeout=120)
+            self.assertEqual(procs[name].returncode, 0, out + err)
+        out, err = asked.communicate(timeout=120)
+        self.assertEqual(asked.returncode, 0, out + err)
+        want = [f"{name} {what}" for name in ("one", "three", "four", "night") for what in ("start", "end")]
+        self.assertEqual(self.spans.read_text().splitlines(), want)
+        self.assertEqual(read_json(night.repo / ".ceo" / "night" / date / "result.json").get("tests"),
+                         {"command": "./gate.sh", "exit": 0})
+        self.assertEqual(list(line.iterdir()), [], "a killed door left its ticket behind")
+
+
+class RecordingLine(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name).resolve()
+
+    def test_dead_tickets_from_crashes_and_later_slots_are_cleaned_up(self):
+        line = self.tmp / "suite.lock.line"
+        line.mkdir()
+        for name in ("0-00000000000000000001-1-000000", "0-99999999999999999999-2-000000",
+                     "1-99999999999999999999-3-000000"):
+            (line / name).write_text("")
+        stale = line / ".0-00000000000000000001-4-000000"
+        stale.write_text("")
+        old = time.time() - 120
+        os.utime(stale, (old, old))
+        fresh = line / ".0-99999999999999999999-5-000000"
+        fresh.write_text("")
+        (line / "sub").mkdir()
+        with ceo_records.recording(self.tmp, "suite.lock") as waited:
+            self.assertFalse(waited)
+        self.assertEqual(sorted(p.name for p in line.iterdir()), [fresh.name, "sub"])
+
+    def test_clock_set_back_does_not_reorder_waiters(self):
+        plain = claim(self.tmp / "suite.lock")
+        self.assertIsNotNone(plain)
+        gone = []
+        self.addCleanup(lambda: gone or os.close(plain))
+        line, order, errors = self.tmp / "suite.lock.line", [], []
+        wall = iter([2_000_000_000_000_000_000, 1_000_000_000_000_000_000])
+
+        def waiter(name):
+            try:
+                with ceo_records.recording(self.tmp, "suite.lock") as waited:
+                    self.assertTrue(waited)
+                    order.append(name)
+            except BaseException as err:
+                errors.append(err)
+
+        with patch.object(ceo_records.time, "time_ns", side_effect=lambda: next(wall)):
+            first = threading.Thread(target=waiter, args=("first",))
+            first.start()
+            deadline = time.monotonic() + 10
+            while not (line.is_dir() and [p for p in line.iterdir() if not p.name.startswith(".")]):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+            second = threading.Thread(target=waiter, args=("second",))
+            second.start()
+            deadline = time.monotonic() + 10
+            while len([p for p in line.iterdir() if not p.name.startswith(".")]) < 2:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+            gone.append(1)
+            os.close(plain)
+            first.join(10)
+            second.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual(order, ["first", "second"])
+        self.assertEqual(list(line.iterdir()), [])
+
+    def test_same_moment_waiters_on_record_lock_take_turns_without_colliding(self):
+        plain = claim(self.tmp / ".ceo" / "record.lock")
+        self.assertIsNotNone(plain)
+        gone = []
+        self.addCleanup(lambda: gone or os.close(plain))
+        line, spans, errors = self.tmp / ".ceo" / "record.lock.line", [], []
+
+        def waiter(name):
+            try:
+                with ceo_records.recording(self.tmp) as waited:
+                    self.assertTrue(waited)
+                    spans.append(f"{name} start")
+                    time.sleep(0.05)
+                    spans.append(f"{name} end")
+            except BaseException as err:
+                errors.append(err)
+
+        with patch.object(ceo_records.time, "monotonic_ns", return_value=123456789):
+            threads = []
+            for count, name in enumerate(("a", "b", "c"), 1):
+                thread = threading.Thread(target=waiter, args=(name,))
+                thread.start()
+                threads.append(thread)
+                deadline = time.monotonic() + 10
+                while not (line.is_dir() and len([p for p in line.iterdir() if not p.name.startswith(".")]) >= count):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+            gone.append(1)
+            os.close(plain)
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual(spans, ["a start", "a end", "b start", "b end", "c start", "c end"])
+        self.assertEqual(list(line.iterdir()), [])

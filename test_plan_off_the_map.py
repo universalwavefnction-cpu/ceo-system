@@ -38,12 +38,15 @@ class PlanOffTheMap(TickCase):
         said = {name: [line for line in held if line.startswith(f"- `{name}` ")] for name in PLANS}
         bells = [json.loads(path.read_text()) for path in (self.repo / ".ceo" / "bells").glob("*.json")]
         self.assertEqual([one for one in bells if "plans/" in one["key"] + one["line"]], [], "a bell named a plan")
-        board = self.ceo("board", "--name", "scratch")
-        self.assertEqual(board.returncode, 0, board.stderr)
-        listed = json.loads(board.stdout)["unmapped"]
+        listed = self.off_map()
         self.assertEqual(sorted("- " + one["line"] for one in listed), sorted(line for name in PLANS for line in said[name]),
                          "the status file and STATUS.md say different plans")
         return said, {one["path"]: "- " + one["line"] for one in listed}
+
+    def off_map(self):
+        """The plans and intents STATUS.md says are off the map, as its lines stand."""
+        lines = (self.repo / "STATUS.md").read_text().splitlines()
+        return [dict(path=found[1], line=line[2:]) for line in lines if (found := ceo.UNMAPPED.fullmatch(line))]
 
     def test_a_plan_no_open_intent_names_is_said_each_pass_and_listed_until_it_is_named_and_never_rung(self):
         said, listed = self.passes()
@@ -72,7 +75,7 @@ class PlanOffTheMap(TickCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "an open intent draws no stage")
         self.idle_tick()
-        listed = json.loads(self.ceo("board", "--name", "scratch").stdout)["unmapped"]
+        listed = self.off_map()
         self.assertEqual(sorted(one["path"] for one in listed),
                          ["intents/live.md", "plans/closed-only.md", "plans/loose.md", "plans/named.md"])
         status = (self.repo / "STATUS.md").read_text().splitlines()
@@ -95,7 +98,7 @@ class PlanOffTheMap(TickCase):
                        {"order": "orders/003-loose.md", "head": head, "state": "done", "pr": 1})
         ceo.write_json(self.run_dir("003-loose") / "review.json", {"commit": head, "verdict": "survives"})
         self.idle_tick()
-        listed = json.loads(self.ceo("board", "--name", "scratch").stdout)["unmapped"]
+        listed = self.off_map()
         self.assertEqual(sorted(one["path"] for one in listed), ["plans/loose.md", "plans/release`notes.md"],
                          "a reviewed round was dropped, a backtick cut the path, or a .md.bak link was read as an order")
 

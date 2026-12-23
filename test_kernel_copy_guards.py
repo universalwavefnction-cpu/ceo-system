@@ -138,7 +138,6 @@ exec '{shutil.which("git")}' "$@"
         self.addCleanup(resume.touch)
         self.wait_for(ready.exists, "tick finished imports with a failed startup listing", timeout=10)
         try:
-            self.assertTrue(failed.exists(), "the startup listing never failed")
             board = self.kernel_ceo(self.kernel, "board", "--name", "p", "--host", "h")
             self.assertEqual(board.returncode, 0, board.stderr)
             self.assertEqual(self.head(self.kernel), target)
@@ -146,6 +145,7 @@ exec '{shutil.which("git")}' "$@"
             resume.touch()
         self.wait_for(lambda: "tools update after failed listing loaded" in out.read_text(),
                       "tick restarted onto the tools update", timeout=15)
+        self.assertTrue(failed.exists(), "the startup listing never failed")
         status = self.repo / "STATUS.md"
         self.wait_for(status.exists, "tick passed", timeout=10)
         last_tick = lambda: next((line for line in status.read_text().splitlines() if line.startswith("Last tick:")), "")

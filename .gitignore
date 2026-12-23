@@ -7,3 +7,4 @@ STATUS.md
 app/src-tauri/target/
 app/src-tauri/gen/
 app/src-tauri/icons/
+app/src-tauri/listen/listen

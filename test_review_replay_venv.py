@@ -276,6 +276,8 @@ class ReplayVenv(unittest.TestCase):
         self.assertEqual(why, "", out)
         self.assertEqual([(r["exit"], r["counts"]) for r in rec["findings"]], [(0, False), (0, False)], out)
 
+    @unittest.skipIf(sys.platform == "darwin" and sysconfig.get_config_var("PYTHONFRAMEWORK"),
+                     "a copy of a macOS framework Python still finds the framework it was built in")
     def test_venv_runtime_is_found_from_its_home_by_name_never_from_where_its_links_lead(self):
         # CPython's prefix search starts at pyvenv.cfg's home and walks it up by name: an executable the venv links
         # into another installation, or a folder link in home, never makes that other installation the runtime.

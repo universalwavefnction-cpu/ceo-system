@@ -12,7 +12,7 @@ import time
 from unittest import mock
 
 import ceo
-import ceo_recheck
+import ceo_refusal
 from test_ceo import order_text
 from test_door import DoorCase
 from test_tick import CEO
@@ -183,7 +183,7 @@ class Signal(DoorCase):
         self.assertEqual([row["cause"] for row in self.signals(slug)], ["signal"] * 3, result)
         self.assertEqual(result["door_refusal"]["cause"], "signal", result)
         self.assertIn("3 checks in a row were cut off", result["attention"])
-        self.assertTrue(ceo_recheck.held(result), result)
+        self.assertTrue(ceo_refusal.held(result), result)
         self.assertNotIn("door_failures", result)
         self.assertEqual((self.main(), self.orders_on_origin()), (before, orders))
         self.assertFalse(self.taken_again_by_door(slug), "a held piece is taken again by the door")
@@ -207,7 +207,7 @@ class Signal(DoorCase):
             code, said = self.door_cut_off("done")
             self.assertEqual(code, 2, said)
             self.assertEqual(len(self.signals(slug)), rows, self.read(slug))
-        self.assertTrue(ceo_recheck.due(self.read(slug)), self.read(slug))
+        self.assertTrue(ceo_refusal.due(self.read(slug)), self.read(slug))
         worker = self.ceo_bg("run", "orders/" + other + ".md", "--worker",
                              self.model("wait", str(self.tmp / "started"), str(self.release)))
         try:

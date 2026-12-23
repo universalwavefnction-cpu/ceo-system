@@ -241,7 +241,7 @@ let markup = "";
 const col = {classList: {toggle() {}}, insertAdjacentHTML(_, html) { markup += html; }};
 globalThis.document = {documentElement: {toggleAttribute() {}}, getElementById: () => main,
   addEventListener(name, fn, capture = false) { listeners.push({name, fn, capture}); },
-  querySelector: q => q === ".give input" ? field : q === "#main .col" ? col : null};
+  querySelector: q => q === "#main .give input" ? field : q === "#main .col" ? col : null};
 globalThis.window = {addEventListener() {}, __TAURI__: {core: {async invoke(name, args) {
   if (name === "feed") return JSON.stringify({files: [{name: "kernel.json", text: JSON.stringify({ceo: "kernel", status: {}, wave: {}})}]});
   calls.push(name); return "1"; }}}};
@@ -256,14 +256,14 @@ const pinOf = mark => { const open = [];  // the innermost part around the first
     if (tag.startsWith("</")) open.pop(); else if (tag.includes(mark)) return [...open, tag].reverse().map(t => t.match(/data-pin="([^"]+)"/)?.[1]).find(Boolean) ?? null;
     else if (!tag.startsWith("<input")) open.push(tag); } return null; };
 """ % json.dumps((ROOT / "app" / "ui" / "view.js").as_uri())
-        # the board read asks for the line's staff; only what a click sends counts here
+        # only what a click sends counts here
         got = self.node("""field.value = "Draft message"; dispatch("input", field);
 markup = ""; dispatch("keydown", {}, "p");
 const ids = ['class="to"', 'placeholder="One line"', 'class="kbd"'].map(pinOf);
 markup = "";
 dispatch("click", {closest: q => q === "[data-pin]" ? {dataset: {pin: ids[0]}} : q.includes(".give button.to") ? {matches: s => s === ".to"} : null});
 await new Promise(setImmediate);
-return [ids, markup.includes('class="chooser"'), calls.filter(name => name !== "staff")];""", page)
+return [ids, markup.includes('class="chooser"'), calls];""", page)
         self.assertEqual(got, [["line", "line", "line"], False, []])
 
 
@@ -292,7 +292,7 @@ class DisabledPill(unittest.TestCase):
         head = "".join(f'<link rel="stylesheet" href="{(c.UI / n).as_uri()}">' for n in re.findall(r'href="([^"]+\.css)"', index))
         script = """<script type="module">import {model} from "__UI__/model.js"; import {calm} from "__UI__/calm.js";
 const main = document.getElementById("main"), out = [];
-main.innerHTML = calm(model(__FEED__, __NOW__), __NOW__, {open: new Set(["shop"]), lanes: new Set(), olds: false});
+main.innerHTML = calm(model(__FEED__, __NOW__), __NOW__, {open: new Set(["shop"]), more: true, lanes: new Set(), olds: false});
 for (const pinning of [true, false]) {
   document.documentElement.toggleAttribute("data-pinning", pinning);
   for (const b of main.querySelectorAll("[data-pin] .pill:disabled")) { const r = b.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
@@ -315,7 +315,7 @@ class Tell(test_tell_line.Tell):
     """tell.rs carries a pin's arguments, as main.rs's `pin` hands them, each whole."""
     test_a_call_passes_each_argument_alone_with_ceo_home_and_returns_what_it_printed = None
     test_a_failed_run_returns_its_last_stderr_line_with_its_exit = None
-    test_the_kernel_is_the_absolute_path_in_app_kernel_whose_tools_reach_py_is_a_file = None
+    test_the_line_its_thread_and_a_pin_find_the_kernel_as_every_other_command_does = None
 
     def test_a_pin_reaches_reach_py_whole_and_its_number_comes_back(self):
         said, calls = self.run_try("pin", "north", "--where", "need/north/1", "--", "-it's $(x); y", out="ceo: recorded pin 2.\n2\n")

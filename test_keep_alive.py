@@ -196,7 +196,7 @@ class Keeper(KeepAliveCase):
     def test_on_linux_the_keeper_is_a_systemd_user_unit_quoted_as_systemd_reads_it(self):
         worker = """sh -c 'echo "50%" $HOME'"""
         self.looping("--every", "60", "--worker", worker)
-        linux = ("import os, runpy, sys; sys.platform = 'linux'; sys.path.insert(0, os.path.dirname(sys.argv[1])); sys.argv = [sys.argv[1], 'keep']; "
+        linux = ("import os, runpy, sys, zoneinfo; sys.platform = 'linux'; sys.path.insert(0, os.path.dirname(sys.argv[1])); sys.argv = [sys.argv[1], 'keep']; "
                  "runpy.run_path(sys.argv[0], run_name='__main__')")
         kept = subprocess.run([sys.executable, "-c", linux, str(CEO)], cwd=self.repo, env=self.env,
                               capture_output=True, text=True, timeout=60)
@@ -248,7 +248,7 @@ class Keeper(KeepAliveCase):
                                  {**plist["EnvironmentVariables"], "HOME": str(self.home)})
             self.assertEqual({name: keeper.get(name) for name in ROUTING},
                              {name: hand.get(name) for name in ROUTING})
-        linux = ("import os, runpy, sys; sys.platform = 'linux'; sys.path.insert(0, os.path.dirname(sys.argv[1])); sys.argv = [sys.argv[1], 'keep']; "
+        linux = ("import os, runpy, sys, zoneinfo; sys.platform = 'linux'; sys.path.insert(0, os.path.dirname(sys.argv[1])); sys.argv = [sys.argv[1], 'keep']; "
                  "runpy.run_path(sys.argv[0], run_name='__main__')")
         subprocess.run([sys.executable, "-c", linux, str(CEO)], cwd=self.repo, env=env, check=True,
                        capture_output=True, timeout=60)

@@ -1,18 +1,15 @@
 """A kernel copy's rollout, the review of its first run: the kernel's own tick releases a commit a review ran on,
-whenever that review started; every project a shared copy runs gets its own trial, in copies of the project; a
-project without a gate is tried with its latest merge; any failed pass goes back, until a first review there ended
-unblocked; and going back never writes over a file Git does not keep."""
+whenever that review started; every project a shared copy runs gets its own trial; a tick that dies in every pass still
+fetches the release that mends it; and a move never writes over a file Git does not keep."""
 import json
-import time
 import unittest
 
 import ceo
-import ceo_rollout
+import ceo_judged
 import test_ceo
 import test_rollout
 from test_rollout import stamp
 
-NO_REPLAY = "the replay sandbox starts again, so the next pass runs the review again: the finding replay could not start: "
 TICK_EVERY = '    if args.command == "tick" and args.every'
 
 
@@ -84,27 +81,27 @@ class Findings(test_rollout.RolloutBase):
         self.ticks(own)
         released = self.released()  # the commit it runs, or one more report the tick itself committed on main
         self.assertNotEqual(released, before, "a clean review of the same code left released on the old")
-        self.assertTrue(ceo_rollout._same_code(own, code, released), released)
+        self.assertTrue(ceo_judged._same_code(own, code, released), released)
 
     def test_a_review_during_which_main_gains_only_a_record_ran_its_code_unchanged(self):
         before, own = self.released(), self.kernel
         code = self.own()
-        start = ceo_rollout.ran(own)
+        start = ceo_judged.ran(own)
         (own / "book.jsonl").write_text('{"row": 1}\n')  # a book row lands on main while the review runs
         self.g(own, "add", "book.jsonl")
         self.g(own, "commit", "-qm", "a book row")
         row = self.head(own)
-        self.assertEqual(ceo_rollout.ran(own, start), {"kernel": code, "kernel_changes": []})
+        self.assertEqual(ceo_judged.ran(own, start), {"kernel": code, "kernel_changes": []})
         (own / "ceo.py").write_text((own / "ceo.py").read_text() + "\n# Code that lands mid-review\n")
         self.g(own, "commit", "-qam", "new kernel code")
         moved = self.head(own)
-        self.assertEqual(ceo_rollout.ran(own, start), {"kernel": code, "kernel_changes": [f"HEAD {moved}"]})
+        self.assertEqual(ceo_judged.ran(own, start), {"kernel": code, "kernel_changes": [f"HEAD {moved}"]})
         self.g(own, "reset", "-q", "--hard", row)
         self.g(own, "push", "-q", "origin", "main")
-        self.review(own, "001-row", "survives", stamp(-60), **ceo_rollout.ran(own, start))
+        self.review(own, "001-row", "survives", stamp(-60), **ceo_judged.ran(own, start))
         self.ticks(own)
         self.assertNotEqual(self.released(), before, "a clean review that saw only a book row left released on the old")
-        self.assertTrue(ceo_rollout._same_code(own, code, self.released()), self.released())
+        self.assertTrue(ceo_judged._same_code(own, code, self.released()), self.released())
 
     # 2. Each project using a shared copy gets its own trial before it runs the incoming release.
     def shared(self, mark):
@@ -147,172 +144,21 @@ class Findings(test_rollout.RolloutBase):
         self.assertEqual(self.head(self.kernel), old)
         self.assertEqual([row for row in ceo.events(other)[0] if row["event"] == "kernel"], [], "tried again")
 
-    # 3. A trial's commands leave the live project's files and local edits as they are.
-    def test_a_refused_trial_leaves_the_live_projects_files_and_edits(self):
-        old = self.fetching()
-        board = self.repo / "board.json"
-        board.write_text('{"screen": "project defaults"}\n')
-        self.git("add", "board.json")
-        self.git("commit", "-qm", "track the project board settings")
-        local = '{"screen": "unsaved project settings"}\n'
-        board.write_text(local)
-        new = self.in_kernel("ceo.py", TICK_EVERY, "    if args.command == 'board':\n"
-                             "        Path('board.json').write_text('{}\\n')\n"
-                             "        Path('trial-output.json').write_text('{}\\n')\n"
-                             "        raise SystemExit(7)\n" + TICK_EVERY)
-        self.ticks()
-        self.assertEqual(self.head(self.kernel), old)
-        self.assertEqual(len(self.kernel_rows("trial", new[:12], "board")), 1, self.kernel_rows())
-        self.assertEqual((board.read_text(), (self.repo / "trial-output.json").exists()), (local, False))
-
-    def test_a_passing_trial_that_writes_and_deletes_leaves_the_live_project_as_it_was(self):
+    # 3. A tick that dies in every pass still fetches and moves to the release that mends it.
+    def test_a_tick_that_dies_in_every_pass_still_moves_its_copy_on_to_the_release_that_mends_it(self):
         self.fetching()
-        kept = self.repo / "kept.txt"
-        kept.write_text("committed\n")
-        self.git("add", "kept.txt")
-        self.git("commit", "-qm", "a tracked file")
-        kept.write_text("a local edit\n")
-        self.ticks()  # what any tick leaves
-        before, ceo_dir = self.status(), sorted(p.name for p in (self.repo / ".ceo").iterdir())
-        new = self.in_kernel("ceo.py", TICK_EVERY, "    if args.command == 'status':\n"
-                             "        Path('kept.txt').unlink()\n"
-                             "        Path('.ceo', 'trial-note').write_text('x')\n"
-                             "        Path('trial-output.json').write_text('{}')\n" + TICK_EVERY)
+        line = "                ring(repo, snapshot, cache=cache)  # last: an idle intent's bell counts from its wake"
+        broken = self.in_kernel("ceo_tick.py", line, "                raise KeyError('no bell')")
         self.ticks()
-        self.assertEqual(self.head(self.kernel), new, self.kernel_rows())
-        self.assertEqual(kept.read_text(), "a local edit\n")
-        self.assertFalse((self.repo / "trial-output.json").exists())
-        self.assertFalse((self.repo / ".ceo" / "trial-note").exists())
-        self.assertEqual(self.status(), before)
-        self.assertLessEqual(set(p.name for p in (self.repo / ".ceo").iterdir()) - set(ceo_dir), {"pull.log"})
-
-    # 4. A project without a gate is tried with the done-when of its most recently merged order.
-    def merges(self, *slugs, said=None):
-        """Merge the orders in turn, each with its own file; said: what a result.json gives instead of the commit."""
-        for slug in slugs:
-            self.commit_order(slug + ".md", test_ceo.order_text(f"test -f {slug}"))
-        for slug in slugs:
-            (self.repo / slug).touch()
-            self.git("add", slug)
-            self.git("commit", "-qm", f"merge {slug}")
-            run = self.run_dir(slug)
-            run.mkdir(parents=True, exist_ok=True)
-            (run / "result.json").write_text(json.dumps({"merged": (said or {}).get(slug, self.head(self.repo))}))
-        clone = self.tmp / "clean-project"
-        self.g(self.tmp, "clone", "-q", "--branch", "main", str(self.repo), str(clone))
-        return ceo_rollout.project_command(self.repo, clone).strip()
-
-    def test_a_project_without_a_gate_is_tried_with_its_newest_merge_not_its_highest_number(self):
-        self.fetching()
-        self.assertEqual(self.merges("002-merged-first", "001-merged-last"), "test -f 001-merged-last")
-
-    def test_an_unreadable_merge_record_does_not_hide_the_newest_readable_merge(self):
-        self.fetching()
-        said = {"003-unread": "abc"}
-        self.assertEqual(self.merges("002-early", "001-late", "003-unread", said=said), "test -f 001-late")
-
-    # 5. Any failed tick pass under a watched release sends the copy back.
-    def failing_pass(self, line, raised):
-        old = self.fetching()
-        new = self.in_kernel("ceo_tick.py", line, f"                raise {raised}")
+        self.assertEqual(self.head(self.kernel), broken)
+        self.assertNotEqual(self.kernel_ceo(self.kernel, "tick").returncode, 0)
+        self.assertEqual(self.head(self.kernel), broken, "the copy went back")
+        mended = self.in_kernel("ceo_tick.py", "                raise KeyError('no bell')", line)
+        self.assertNotEqual(self.kernel_ceo(self.kernel, "tick").returncode, 0)
+        self.assertEqual(self.head(self.kernel), mended)
         self.ticks()
-        self.assertEqual(self.head(self.kernel), new)
-        done = self.kernel_ceo(self.kernel, "tick")
-        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertEqual(self.head(self.kernel), old, done.stderr)
-        self.assertEqual(len(self.kernel_rows("went back", new[:12], old[:12], "a tick pass failed")), 1,
-                         self.kernel_rows())
 
-    def test_a_pass_that_dies_reading_its_stalls_sends_the_copy_back(self):
-        self.failing_pass("                spell = idle_spell(repo, snapshot := watch_stalls(repo), time.time())",
-                          "RuntimeError('cannot refresh stalls')")
-
-    def test_a_pass_that_dies_ringing_its_bells_sends_the_copy_back(self):
-        self.failing_pass("                ring(repo, snapshot)  # last: an idle intent's bell counts from its wake",
-                          "KeyError('no bell')")
-
-    # 6. The project's first completed unblocked review on the release ends the watch.
-    def test_a_pass_that_fails_after_a_first_review_there_survived_keeps_the_copy(self):
-        _, new = self.moved_on()
-        self.commit_order("001-small.md")
-        self.assertEqual(self.built_and_reviewed(self.kernel)["verdict"], "survives")
-        with (self.repo / "ceo.toml").open("a") as conf:
-            conf.write("not valid toml\n")
-        done = self.kernel_ceo(self.kernel, "tick")
-        self.assertIn("this pass stopped early", done.stderr)
-        self.assertEqual(self.head(self.kernel), new, self.kernel_rows("went back"))
-
-    def test_a_first_review_there_that_failed_after_a_stray_block_keeps_the_copy_when_a_pass_then_fails(self):
-        _, new = self.moved_on()
-        self.review(self.repo, "001-api", "blocked", stamp(0), "the reviewer met an api error")  # not an end
-        time.sleep(1.1)
-        self.review(self.repo, "002-small", "fails", stamp(0))  # the first end there, though not a pass
-        with (self.repo / "ceo.toml").open("a") as conf:
-            conf.write("not valid toml\n")
-        for _ in range(2):
-            done = self.kernel_ceo(self.kernel, "tick")
-            self.assertIn("this pass stopped early", done.stderr)
-        self.assertEqual(self.head(self.kernel), new, self.kernel_rows())
-        self.assertEqual(self.kernel_rows("went back"), [])
-
-    def test_once_a_first_review_there_ended_unblocked_a_later_block_and_failed_pass_keep_the_copy(self):
-        _, new = self.moved_on()
-        self.review(self.repo, "001-small", "fails", stamp(0))
-        self.tick_stays(new, times=1)
-        self.review(self.repo, "001-small", "retry", stamp(1), NO_REPLAY + "the box cannot see the project")
-        with (self.repo / "ceo.toml").open("a") as conf:
-            conf.write("not valid toml\n")
-        done = self.kernel_ceo(self.kernel, "tick")
-        self.assertIn("this pass stopped early", done.stderr)
-        self.assertEqual(self.head(self.kernel), new)
-        self.assertEqual(self.kernel_rows("went back"), [])
-
-    # 7. Going back keeps local files, and leaves the copy where it is when it would write over one.
-    def gone_file(self, name, ignored):
-        """The copy moved from a commit that tracks name to one that does not (and ignores it when asked): (old, new)."""
-        self.fetching()
-        (self.pusher / name).write_text('setting = "default"\n')
-        self.g(self.pusher, "add", name)
-        self.g(self.pusher, "commit", "-qm", f"ship a tracked {name}")
-        self.g(self.pusher, "push", "-q", "origin", "main", "main:released")
-        self.g(self.kernel, "fetch", "-q", "origin", "released")
-        self.g(self.kernel, "checkout", "-q", "--detach", "FETCH_HEAD")
-        old = self.head(self.kernel)
-        self.g(self.pusher, "rm", "-q", name)
-        if ignored:
-            (self.pusher / ".gitignore").write_text(name + "\n")
-            self.g(self.pusher, "add", ".gitignore")
-        new = self.push_new()
-        self.ticks()
-        self.assertEqual(self.head(self.kernel), new)
-        time.sleep(1.1)
-        return old, new
-
-    def test_going_back_after_a_failed_pass_keeps_an_ignored_file_the_old_commit_tracks(self):
-        name = "local-settings.toml"
-        old, new = self.gone_file(name, ignored=True)
-        local = 'setting = "project-specific edit"\n'
-        (self.kernel / name).write_text(local)
-        self.g(self.kernel, "check-ignore", name)
-        with (self.repo / "ceo.toml").open("a") as conf:
-            conf.write("not valid toml\n")
-        self.ticks(times=2)
-        self.assertEqual((self.kernel / name).read_text(), local, f"going back to {old[:12]} wrote over it")
-        self.assertEqual(self.head(self.kernel), new)
-        self.assertEqual(len(self.kernel_rows("did not go back", name)), 1, self.kernel_rows())
-
-    def test_going_back_after_a_blocked_replay_keeps_an_untracked_file_the_old_commit_tracks(self):
-        name = "notes.md"
-        old, new = self.gone_file(name, ignored=False)
-        (self.kernel / name).write_text("my notes\n")
-        self.review(self.repo, "001-small", "retry", stamp(0), NO_REPLAY + "the box cannot see the project")
-        self.tick_stays(new)
-        self.assertEqual((self.kernel / name).read_text(), "my notes\n")
-        self.assertEqual(len(self.kernel_rows("did not go back", new[:12], old[:12], name)), 1, self.kernel_rows())
-        (self.kernel / name).unlink()  # out of the way: it goes back on the next pass
-        self.tick_stays(old, times=1)
-        self.assertEqual((self.kernel / name).read_text(), 'setting = "default"\n')
-
+    # 4. A move leaves the copy where it is when it would write over a local file.
     def test_a_move_that_would_write_over_an_ignored_file_leaves_the_copy_and_says_so_once(self):
         self.fetching()
         (self.pusher / ".gitignore").write_text("mine.toml\n")

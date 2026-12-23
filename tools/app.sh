@@ -12,8 +12,9 @@
 # Without an identity the build is unsigned and local. The build maps this home folder to /build and this checkout to
 # /src in the paths rustc writes into the binary. The bundle is built once, unsigned, and checked: one that still holds
 # either path stops there, before anything is signed, and codesign signs only that checked bundle. After the build it runs tools/menubar.sh, which puts the menu bar's plugin (app/menubar/) where SwiftBar
-# runs it, so the app and its menu bar come from one commit. The app finds the kernel at run time by kernel-checkout and
-# app-kernel in the CEO home, which this script writes; no path of it is built in. It ends by printing the .app's path; nothing is published.
+# runs it, so the app and its menu bar come from one commit. The app finds the kernel at run time by kernel-checkout
+# in the CEO home, which install.sh writes, and this script where it names no kernel yet; no path
+# of it is built in. It ends by printing the .app's path; nothing is published.
 set -euo pipefail
 
 TAURI_CLI=2.12.4  # the one tauri-cli this app is built with
@@ -140,6 +141,8 @@ refuse_build_paths() {
 # the app this build made.
 bundles="$root/app/src-tauri/target/release/bundle/macos"
 rm -rf "$bundles"
+# The helper that hears him goes into the bundle too (tauri.conf.json, files). Built for older Macs as well: there it says that it needs macOS 26.
+swiftc -target "$(uname -m)-apple-macos12.0" -o src-tauri/listen/listen src-tauri/listen/listen.swift
 cargo tauri build --bundles app --no-sign
 app=$(ls -d "$bundles"/*.app | head -1)
 refuse_build_paths
@@ -148,7 +151,9 @@ local_note="a locally built app carries no quarantine and opens on the Mac that 
 if [ -z "$identity" ]; then
   echo "An unsigned local build: this keychain holds no Developer ID Application identity; $local_note."
 else
-  codesign --force --options runtime --timestamp --sign "$identity" "$app"
+  for part in "$app/Contents/MacOS/listen" "$app"; do  # what stands inside first; both hold the right to the microphone
+    codesign --force --options runtime --timestamp --entitlements src-tauri/entitlements.plist --sign "$identity" "$part"
+  done
   codesign --verify --deep --strict "$app"
   if xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1; then
     zipped="$(mktemp -d)/app.zip"
@@ -163,12 +168,17 @@ else
 fi
 # The app finds the kernel it runs tools/reach.py from when it runs, never by a path built into it: this checkout, in
 # kernel-checkout of the CEO home ($CEO_HOME, an empty one counting as unset, else ~/.ceo, as ceo_base.home() reads it).
+# A file that already names a kernel stays: this checkout may be a scratch clone, and install.sh names the lasting one.
 ceo_home=${CEO_HOME:-$HOME/.ceo}
 case $ceo_home in "~") ceo_home=$HOME ;; "~/"*) ceo_home=$HOME/${ceo_home#"~/"} ;; esac
 mkdir -p "$ceo_home"
-printf '%s\n' "$checkout" > "$ceo_home/.kernel-checkout.$$"
-mv -f "$ceo_home/.kernel-checkout.$$" "$ceo_home/kernel-checkout"
-printf '%s\n' "$checkout" > "$ceo_home/.app-kernel.$$"  # app-kernel, where the line to a CEO (tell.rs) finds it
-mv -f "$ceo_home/.app-kernel.$$" "$ceo_home/app-kernel"
+name=kernel-checkout
+named=$(cat "$ceo_home/$name" 2>/dev/null || true)
+if [ "$named" != "$checkout" ] && [ "${named#/}" != "$named" ] && [ -f "$named/tools/reach.py" ]; then
+  echo "$ceo_home/$name still names $named: to use this checkout instead, run $checkout/install.sh."
+else
+  printf '%s\n' "$checkout" > "$ceo_home/.$name.$$"
+  mv -f "$ceo_home/.$name.$$" "$ceo_home/$name"
+fi
 "$root/tools/menubar.sh"
 echo "$app"

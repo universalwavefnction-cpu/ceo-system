@@ -4,7 +4,7 @@ TRAIN = 10  # the most pieces one check holds
 SUITE = "suite.lock"  # in $CEO_HOME: held by a door's check and by each run of a night's: never two full suites on one host
 FIX_SINCE = datetime(2026, 10, 25, tzinfo=timezone.utc)  # older failed reviews keep the CEO's path: no first-pass burst
 # The check's own machinery, by file name: a piece changing one rides alone; changed only by order, which rides alone.
-ALONE = ("gate.sh", "oversize.txt", "ceo_door.py", "ceo_recheck.py", "ceo_refusal.py", "ceo_train.py", "ceo_stage.py", "test_door.py", "test_door_refusal.py", "test_tick.py", "test_ceo.py")
+ALONE = ("gate.sh", "oversize.txt", "ceo_door.py", "ceo_refusal.py", "ceo_train.py", "ceo_stage.py", "test_door.py", "test_door_refusal.py", "test_tick.py", "test_ceo.py")
 def door(args):
     """Settle each eligible run's merged pull request; check the open ones, oldest review first, in one train."""
     repo = toplevel()
@@ -13,7 +13,7 @@ def door(args):
     sign(lock)
     if origin(repo) is None: raise Refused("the repository has no origin, where pull requests merge")
     signal.signal(signal.SIGTERM, on_sigterm)
-    if ceo_red.any_parked(repo): main_fetched(repo, lock)  # a parked piece is passed by only on main as it is now
+    if ceo_refusal.any_parked(repo): main_fetched(repo, lock)  # a parked piece is passed by only on main as it is now
     waiting = []
     for slug, result in door_runs(repo):
         result = rearm(repo, slug, result) if again(repo, result) else result  # main moved since its red: taken again
@@ -25,31 +25,44 @@ def door(args):
 def couple(repo, runs, lock, timeout):
     """One check (Couple, blueprint/Work.tla): the oldest piece alone if it rides alone, else it and the pieces after it that
     do not, at most TRAIN; red, its first half now and its second next (Split), so a bad piece is found alone at last."""
-    if not main_fetched(repo, lock): return later(runs[0][1], "origin's main, where a cut may stand, could not be fetched")
-    main, cache = "refs/remotes/origin/main", {}  # each check, a red one's halves too, read as order_active(repo, slug, main, for_merge=True) and
-    reads = [(orders, order_families(orders)) for orders in (order_snapshot(repo), order_snapshot(repo, main, cache))]  # a cut file on main or in the folder, its order there or not
-    runs = [(slug, result) for slug, result in runs for order in [result.get("order") or f"orders/{slug}.md"] for cut in [str(Path(order).with_suffix(".cut"))]  # the record's file: its slug may not spell it
-            if cut not in source_orders(repo, main, cache) and not (repo / cut).exists() and all(round_active(*read, order, for_merge=True) for read in reads)]
-    solo, waits = {slug: alone(repo, slug, result, lock) for slug, result in runs}, {slug for slug, result in runs if not carried_landed(repo, result, "refs/remotes/origin/main", (lock,))}
-    def behind(slug, result):  # it, then right behind it each piece built on its head that may ride with others (Rides)
-        return [(slug, result), *(piece for one, found in runs if one in waits and not solo[one] and (found["carries"].get("slug"),
-                found["carries"].get("head")) == (slug, result["head"]) for piece in behind(one, found))]
-    leaders = [run for run in runs if run[0] not in waits]  # a piece carrying a head not on main leads none
-    if not leaders: return 0
-    train = leaders[:1] if solo[leaders[0][0]] else [piece for run in [run for run in leaders if not solo[run[0]]][:TRAIN] for piece in behind(*run)]
-    while len(train) > TRAIN:  # full: the youngest other piece waits, else the youngest dependent; never one without its parent
-        riding = {found["carries"]["slug"] for one, found in train if one in waits}
-        train.remove(next((run for run in reversed(train) if run[0] not in waits | riding), train[-1]))
-    with recording(home(), SUITE):  # waited for before any check's clock starts; free again before a red one's halves
-        code = merge(repo, *train[0], lock, timeout, riders=train[1:])
-    if not isinstance(code, tuple):
-        red = train[0][1].get("red_main")  # a piece waiting on its red main, rechecked or parked now, holds no other piece's pass
-        if isinstance(red, dict) and not red.get("spent") and not train[0][1].get("merged") and (rest := [run for run in runs if run[0] != train[0][0]]):
-            return max(code or 0, couple(repo, rest, lock, timeout) or 0)
-        return code
-    code, held = code  # RED and the pieces its check held: a rider that could not join waits for a later door
+    main, worst, holding, held = "refs/remotes/origin/main", 0, False, None
+    with contextlib.ExitStack() as stack:  # suite.lock is taken once the leader fits, and freed again before a red one's halves
+        def turn():
+            nonlocal holding
+            if holding: return False
+            waited = stack.enter_context(recording(home(), SUITE))
+            holding = True
+            return waited
+        while runs:
+            if not main_fetched(repo, lock): return max(worst, later(runs[0][1], "origin's main, where a cut may stand, could not be fetched"))
+            cache = {}  # each check, a red one's halves too, read as order_active(repo, slug, main, for_merge=True) and
+            reads = [(orders, order_families(orders)) for orders in (order_snapshot(repo), order_snapshot(repo, main, cache))]  # a cut file on main or in the folder, its order there or not
+            runs = [(slug, result) for slug, result in runs for order in [result.get("order") or f"orders/{slug}.md"] for cut in [str(Path(order).with_suffix(".cut"))]  # the record's file: its slug may not spell it
+                    if cut not in source_orders(repo, main, cache) and not (repo / cut).exists() and all(round_active(*read, order, for_merge=True) for read in reads)]
+            solo, waits = {slug: alone(repo, slug, result, lock) for slug, result in runs}, {slug for slug, result in runs if not carried_landed(repo, result, main, (lock,))}
+            def behind(slug, result):  # it, then right behind it each piece built on its head that may ride with others (Rides)
+                return [(slug, result), *(piece for one, found in runs if one in waits and not solo[one] and (found["carries"].get("slug"),
+                        found["carries"].get("head")) == (slug, result["head"]) for piece in behind(one, found))]
+            leaders = [run for run in runs if run[0] not in waits]  # a piece carrying a head not on main leads none
+            if not leaders: return worst
+            train = leaders[:1] if solo[leaders[0][0]] else [piece for run in [run for run in leaders if not solo[run[0]]][:TRAIN] for piece in behind(*run)]
+            while len(train) > TRAIN:  # full: the youngest other piece waits, else the youngest dependent; never one without its parent
+                riding = {found["carries"]["slug"] for one, found in train if one in waits}
+                train.remove(next((run for run in reversed(train) if run[0] not in waits | riding), train[-1]))
+            code = merge(repo, *train[0], lock, timeout, riders=train[1:], suite=turn)
+            if code == (REJOIN,): continue  # main or a cut moved during the suite wait: join again on the same turn
+            if isinstance(code, tuple) and code[0] == SKIP:  # leader could not join or already settled: move to the rest
+                worst, runs = max(worst, code[1] or 0), [run for run in runs if run[0] != train[0][0]]
+                continue
+            if isinstance(code, tuple): held = code[1]; break  # RED and the pieces its check held: a rider that could not join waits
+            red = train[0][1].get("red_main")  # a piece waiting on its red main, rechecked or parked now, holds no other piece's pass
+            if isinstance(red, dict) and not red.get("spent") and not train[0][1].get("merged"):
+                worst, runs = max(worst, code or 0), [run for run in runs if run[0] != train[0][0]]
+                continue
+            return max(worst, code or 0)
+        if not held: return worst
     half = len(held) // 2
-    return max(couple(repo, held[:half], lock, timeout) or 0, couple(repo, held[half:], lock, timeout) or 0)
+    return max(worst, couple(repo, held[:half], lock, timeout) or 0, couple(repo, held[half:], lock, timeout) or 0)
 def alone(repo, slug, result, lock):
     """Whether a piece rides alone: it holds a red at the door (its retry a check of its own) or a red main's park, or its changes touch ALONE or cannot be read."""
     changed = git("diff", "--name-only", "--no-renames", f"refs/remotes/origin/main...{result['head']}", cwd=repo, pass_fds=(lock,))
@@ -67,45 +80,13 @@ def rebuild_moves(repo, cache=None):
     if not (runs and (reading := parent_reading(repo))): return  # none carries, or origin's main is unread: the next pass
     source, cap = rev(repo, "refs/remotes/origin/main") or rev(repo, "refs/heads/main"), settings(repo).get("round_cap", 3)
     for slug, found in runs.items():
-        orders, carried = order_snapshot(repo, source, cache), found["carries"]
+        (orders, families), carried = order_reading(repo, source, cache), found["carries"]
         if reading(carried.get("order"), carried.get("head"))[0] not in ("merged", "cut") or found["order"] not in orders or type(cap) is not int or not order_active(repo, slug, source, cache=cache): continue
-        if orders[found["order"]]["round"] >= cap or join_count(orders, order_families(orders)[found["order"]]["members"]) > JOIN_CAP:  # the CEO's path: a yes it holds is spent, so it stalls, never queues
+        if orders[found["order"]]["round"] >= cap or join_count(orders, families[found["order"]]["members"]) > JOIN_CAP:  # the CEO's path: a yes it holds is spent, so it stalls, never queues
             if ceo_merge_pending(found) or not found.get("attention"): attention(repo, slug, found, f"the work it carries, {carried.get('order')}'s, will not land, and it is at round_cap")
             continue
         with contextlib.suppress(Refused):  # the next pass tries again
             record_on_main(repo, f"the rebuild of {slug}", rebuilding(repo, found, orders[found["order"]]))
-def recheck_moves(repo, timeout):
-    """Each run whose done-when failed on the approved head it carries, once that head is on origin's main: its done-when
-    once more, on its head joined with that main (bug 191), before its failure counts (stall_snapshot holds it while its
-    parent holds the yes); passing, it is done and its pull request opens. Once a run; a cut parent leaves rebuild_moves()."""
-    main = "refs/remotes/origin/main"
-    for path in sorted((repo / ".ceo" / "runs").glob("*/result.json")):
-        slug, found = path.parent.name, read_json(path)
-        wt, block = repo / ".ceo" / "wt" / slug, read_json(repo / ".ceo" / "locks" / f"{slug}.json").get("done_when")
-        if (found.get("state") != "failed" or found.get("reason") or found.get("rechecked") or not found.get("carries") or not block
-                or not carried_landed(repo, found, main) or not (wt / ".git").is_file() or rev(wt, "HEAD") != found.get("head")
-                or not order_active(repo, slug, rev(repo, main))) or (lock := claim(repo / ".ceo" / "locks" / f"{slug}.run")) is None:
-            continue  # a process of the run, or another recheck, holds its lock
-        try:
-            sign(lock)
-            fields, checked, survivors = {"rechecked": now()}, {}, []
-            with open(path.parent / "worker.log", "a+b", buffering=0) as log:
-                mark(log, "recheck: the head it carries is on origin's main; its done-when on its head joined with that main")
-                dirt = git(*CHANGES, "--", ":(glob,exclude)**/__pycache__/**", ":(glob,exclude)**/*.pyc", cwd=wt).stdout.strip()
-                joined = None if dirt else git("merge", "-q", "--no-edit", "-m", f"Join main into order/{slug}", main, cwd=wt, pass_fds=(lock,))
-                if joined is None or joined.returncode:
-                    git("merge", "--abort", cwd=wt, pass_fds=(lock,)) if joined else None
-                    mark(log, f"recheck: left failed: {'its worktree is not clean' if dirt else ' '.join(joined.stderr.split())}")
-                else:
-                    completion_checks(repo, block, [(wt, log, checked)], timeout, survivors, keep=(lock,))
-                    fields.update(checked, head=rev(wt, "HEAD"), survivors=[*found.get("survivors", []), *survivors])
-                    if checked["done_when_exit"] == 0 and not checked["uncommitted"]:
-                        ensure_pr(repo, slug, done := {**found, **fields, "state": "done"})
-                        fields.update(state="done", pr=done.get("pr"), reason=done.get("reason", ""))
-            edit_record(path, lambda record: {**record, **fields})
-            if fields.get("state") == "done": event(repo, "done", slug, f"{found.get('title')}: built, and its test passes.")
-        finally:
-            os.close(lock)
 def rebuilding(repo, found, row):
     """A change for record_on_main(): the next round of found's order, built again on a base of its own, never on the
     head it carried (routines/rebuild.md), its done-when the order's own block, filed."""
@@ -123,23 +104,30 @@ def rebuilding(repo, found, row):
 def header(text, name, default=""):
     found = re.search(rf"^{name}:[ \t]*(\S.*?)[ \t\r]*$", text.split("\n## ", 1)[0], re.M)
     return found[1] if found else default
+FILED_EVER = "\0orders filed"  # a snapshot's key: every order or draft path its history ever held, one a line
+def filed_ever(repo, base):
+    """Every order or draft path base holds or its history ever held, one a line: no number is taken twice (bug 260)."""
+    gone = git("log", "--full-history", "-m", "--format=", "--name-only", "-z", base, "--", "orders", "drafts/orders", cwd=repo, check=True).stdout
+    return listed(repo, base, "orders", "drafts/orders") + gone.replace("\0", "\n")
 def next_number(files):
-    """The next free three-digit order number of files, drafts and filed plans too."""
-    taken = {int(m[1]) for name in files if (m := re.match(r"(?:drafts/)?orders/(\d+)-", name))}
+    """The next order number, above every one files, drafts, filed plans and the history under FILED_EVER name."""
+    names = [*files, *(files.get(FILED_EVER) or "").splitlines()] if isinstance(files, dict) else files
+    taken = {int(m[1]) for name in names if (m := re.match(r"(?:drafts/)?orders/(\d+)-", name))}
     planned = ({int(n) for name, text in files.items() if re.fullmatch(r"plans/[^/]+\.md", name) and isinstance(text, str)
                 for n in plan_afters({name: text})[1]} if isinstance(files, dict) else set())
-    used = taken | planned
-    number = max((one for one in taken if one < 1000), default=0) + 1  # plans name three digits; 4-digit legacy stays out
-    while number <= 999 and number in used: number += 1
-    if number > 999: number = next((one for one in range(1, 1000) if one not in used), 0)
-    if not number: raise Refused("no three-digit order number is free")
-    return number
+    return max(taken | planned, default=0) + 1
+def free_number(repo, base):
+    """The number of the next order any filer adds on base: next_number() of every order and draft base's history ever
+    held, those on disk, and the lines of base's plans, whose numbers wait for their own orders."""
+    disk = (str(p.relative_to(repo)) for folder in ("orders", "drafts/orders") for p in (Path(repo) / folder).glob("*"))
+    plans = {p: (raw or b"").decode("utf-8", errors="surrogateescape") for p, raw in source_orders(repo, base, folder="plans").items()}
+    return next_number({**dict.fromkeys([*filed_ever(repo, base).splitlines(), *disk], ""), **plans})
 def revise_plans(files, family, target, number, after=None):
     """Plan updates for a revision: join family lines into target and renumber family afters, committing only when every
     plan stays valid and acyclic across all plans; broken plans naming none of family stay untouched."""
     if after is not None:
-        if not isinstance(after, list) or any(not isinstance(n, str) or not re.fullmatch(r"[0-9]{3}", n) for n in after):
-            raise Refused("`after` must be a list of three-digit order numbers")
+        if not isinstance(after, list) or any(not isinstance(n, str) or not re.fullmatch(r"[0-9]{3,}", n) for n in after):
+            raise Refused("`after` must be a list of three-digit or longer order numbers")
         after = list(dict.fromkeys(after))
     raw = {n: p for n, p in files.items() if re.fullmatch(r"plans/[^/]+\.md", n)}
     before, plans, writes, new_num = plan_afters(raw)[1], {}, {}, f"{number:03d}"
@@ -149,7 +137,7 @@ def revise_plans(files, family, target, number, after=None):
             if hits := [f"{name}: {l.strip()}" for l in plan.splitlines() if any(re.search(rf"^- {re.escape(one)}(?:\s|$)", l) for one in family)]:
                 raise Refused(f"{why}: {'; '.join(hits)}")
     replaced = {row["number"] for rows in plans.values() for row in rows if row["path"] in family}
-    if replaced: replaced |= {m[1] for p in family if (m := re.match(r"orders/([0-9]{3})-", p))}
+    if replaced: replaced |= {m[1] for p in family if (m := re.match(r"orders/([0-9]{3,})-", p))}
     elif after: raise Refused("`after` names dependencies for an order no plan lists")
     others = {r["number"] for rows in plans.values() for r in rows if r["path"] not in family}
     def moved(rows, n):  # what an after n waits on once family is target: a namesake it names stays named
@@ -169,7 +157,7 @@ def revise_plans(files, family, target, number, after=None):
                 items.append((new_num, ext, f"- {target}{' after ' + ', '.join(ext) if ext else ''}{' — ' + sent if sent else ''}"))
             else:
                 afters = list(dict.fromkeys(m for n in row["after"] for m in moved(rows, n)))
-                if afters != list(dict.fromkeys(row["after"])): body = re.sub(r"^(- \S+ after )([0-9]{3}(?:, *[0-9]{3})*)", lambda m: m[1] + ", ".join(afters), body)
+                if afters != list(dict.fromkeys(row["after"])): body = re.sub(r"^(- \S+ after )([0-9]{3,}(?:, *[0-9]{3,})*)", lambda m: m[1] + ", ".join(afters), body)
                 items.append((row["number"], afters, body))
         in_plan, pending, ordered, done = {n for n, _, _ in items}, list(items), [], set()
         while ready := next((item for item in pending if set(item[1]) & in_plan <= done), None):
@@ -212,8 +200,7 @@ def fix_moves(repo, cache=None):
         if not (fresh and review.get("verdict") == "fails" and review.get("commit") == found.get("head")
                 and found.get("state") == "done" and not any(found.get(key) for key in ("merged", "ceo_merge"))
                 and not stalled_current(ceo / "stalls" / f"{slug}.json", path)): continue
-        orders, order = order_snapshot(repo, source, cache), found.get("order")
-        families, cap = order_families(orders), settings(repo).get("round_cap", 3)
+        (orders, families), order, cap = order_reading(repo, source, cache), found.get("order"), settings(repo).get("round_cap", 3)
         family = families.get(order)
         if not (family and type(cap) is int and cap >= 1 and order_active(repo, slug, source, cache=cache)): continue
         if ceo_asks.holds(ceo, slug) and not ceo_asks.ended_row(
@@ -276,8 +263,7 @@ def revising(repo, found, review):
         title, block, worker = parse_order(row["text"])
         first_title = re.sub(r": round [0-9]+, its review's findings fixed$", "", order_title(orders[first]["text"]) or title)
         plans = {p: (raw or b"").decode("utf-8", errors="surrogateescape") for p, raw in source_orders(repo, base, folder="plans").items() if p.endswith(".md") and raw is not None}
-        number = next_number({**dict.fromkeys([*listed(repo, base, "orders", "drafts/orders").splitlines(),
-                              *(str(p.relative_to(repo)) for folder in ("orders", "drafts/orders") for p in (repo / folder).glob("*"))], ""), **plans})
+        number = free_number(repo, base)
         new = f"orders/{number:03d}-{slugify(first_title)[:52].rstrip('-') or 'order'}-revised.md"
         made = fix_text(repo, base, "routines/revise.md", {"title": first_title, "number": f"{number:03d}", "order": order, "first": first, "head": found["head"]}, counting, worker, block)
         return ({f"{order[:-3]}.cut": f"cut after round {row['round']} failed its review, and the kernel filed its one revision `{new}`.\n",

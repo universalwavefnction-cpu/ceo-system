@@ -118,9 +118,6 @@ class Plans(TickCase):
                 self.save_plan(text)
                 self.assertNotIn("started the run", self.tick(*work))
                 self.assertIn(f"- `plans/steps.md` steps: {why}", (self.repo / "STATUS.md").read_text())
-                screen = (self.repo / "RETURN.md").read_text().splitlines()
-                self.assertNotEqual(screen[0], "# repo: done")
-                self.assertIn(f"- `plans/steps.md` steps: {why}", screen)
                 self.assertEqual(sorted(decide_plans(plan_snapshot(self.repo))["members"]), [A, B, C])
         self.assertFalse((self.repo / ".ceo" / "runs").exists())
 

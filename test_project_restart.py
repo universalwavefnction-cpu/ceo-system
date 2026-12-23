@@ -1,5 +1,7 @@
 import os, shlex, shutil, signal, subprocess, sys, unittest
+from unittest.mock import patch
 import ceo
+import ceo_release
 from test_tick import CEO, TickCase
 SAID = "the kernel's code changed (ceo.py), so this tick restarts"
 # A git that, once armed, moves one kernel file aside at a pass's first call, as a pull caught between git's
@@ -120,6 +122,50 @@ class ProjectTick(TickCase):
         self.assertEqual(self.restarted(), [], out.read_text())
         self.assertIsNone(proc.poll(), out.read_text())
         self.assertNotIn("Traceback", out.read_text())
+    def test_a_routine_or_a_lazy_module_the_new_code_drops_stops_one_pass_at_most_and_never_the_tick(self):
+        movers = self.kernel / "ceo_movers.py"
+        new = movers.read_bytes()
+        for name, old in (("routines/gone.md", b"    (KERNEL.parent / 'routines' / 'gone.md').read_text()\n"),
+                          ("ceo_gone.py", b"    sys.modules.pop('ceo_gone', None)\n    import ceo_gone\n")):
+            with self.subTest(name):
+                (self.kernel / name).write_text("")
+                movers.write_bytes(new + b"\nimport sys\nfrom ceo_base import KERNEL\n"
+                                   b"def redraft(repo, children):\n" + old)
+                before = len(self.restarted())
+                proc, out = self.start()
+                self.passes()
+                (self.kernel / name).unlink()  # as a pull that brings a slimmer kernel does
+                movers.write_bytes(new)
+                self.wait_for(lambda: len(self.restarted()) > before or proc.poll() is not None, "the tick restarted")
+                self.assertIsNone(proc.poll(), out.read_text())
+                self.passes(3)
+                text = out.read_text()
+                self.assertLessEqual(text.count("this pass stopped early"), 1, text)
+                self.assertNotIn("Traceback", text)
+                self.assertEqual(len(self.restarted()), before + 1)
+                self.stop(proc)
+    def test_a_pass_a_missing_file_stopped_reads_the_code_twice_itself_and_never_runs_it_mid_write(self):
+        (self.repo / ".ceo").mkdir(exist_ok=True)
+        path, gone = self.kernel / "ceo_scale.py", FileNotFoundError(2, "No such file or directory", "gone.md")
+        with patch.object(ceo_release, "KERNEL", self.kernel / "ceo.py"), patch.object(os, "execv") as execute, \
+                patch.object(ceo_release.time, "sleep") as pause:
+            started, seen = ceo_release.started_code(), []
+            end = lambda *stops: ceo_release.restart_kernel(self.repo, {}, started, set(), seen, stops)
+            end()
+            end(gone)
+            self.assertFalse(pause.called or execute.called, "unchanged code was read again or run")
+            path.write_bytes(path.read_bytes() + b"# new\n")
+            end(ceo.Refused("ceo.toml cannot be read"))
+            self.assertFalse(pause.called or execute.called, "a stop no dropped file made was taken for one")
+            path.write_bytes(path.read_bytes() + b"# newer\n")
+            pause.side_effect = lambda _: path.write_bytes(path.read_bytes() + b"# still being written\n")
+            end(gone)
+            self.assertTrue(pause.called)
+            execute.assert_not_called()
+            path.write_bytes(path.read_bytes() + b"# written\n")
+            pause.side_effect = None
+            end(ceo.Refused("another stop"), ModuleNotFoundError("No module named 'ceo_gone'"))
+            execute.assert_called_once()
     def test_a_one_shot_projects_tick_never_restarts(self):
         shim, mark = self.tmp / "shim", self.tmp / "changed"
         shim.mkdir()

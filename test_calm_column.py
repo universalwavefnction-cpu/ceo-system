@@ -1,7 +1,7 @@
 """The calm column the Mac app opens on (app/ui/calm.js, calm.css, view.js): calm.js run by Node on status files, the real
 `ceo.py board --name` one included; every text ink of calm.css measured in Playwright's headless Chromium on the ground
 it is drawn on; and the old front screen, its page, drawers, chat and thumbs, gone for good. open.rs, the link opener,
-is read in test_calm_column_open_link.py with RUSTC from here."""
+is read in test_calm_column_open_link.py with RUSTC from here; the narrowest window's layout in test_calm_narrowest.py."""
 import json
 import os
 import shutil
@@ -26,11 +26,10 @@ RUSTC = shutil.which("rustc") or shutil.which("rustc", path=str(CARGO))
 NOW = int(time.time())
 MIN, HOUR, DAY = 60, 3600, 86400
 NEED_LINK = "the-needs-list-holds-only-taste-a-blocker-or-a-try"
-ASK_LINK = "the-kernel-refuses-an-ask-that-is-not-taste-a-blocker-or-a-try"
 DRAW = """let text = ""; for await (const part of process.stdin) text += part;
 const [feed, now, ui] = JSON.parse(text);
 const {model} = await import(process.argv[1] + "/model.js"), {calm} = await import(process.argv[1] + "/calm.js");
-process.stdout.write(calm(model(feed, now), now, {open: new Set(ui.open), lanes: new Set(ui.lanes), olds: ui.olds}));"""
+process.stdout.write(calm(model(feed, now), now, {open: new Set(ui.open), more: true, lanes: new Set(ui.lanes), olds: ui.olds}));"""
 
 
 def stamp(ago):
@@ -53,12 +52,13 @@ def book(needs=(), intents=(), checked=None, verdict="honest", fixes=(0, 0)):
 def status(name, b, asks=()):
     rows = [dict(slug=f"0{n}-ask", order=f"orders/0{n}-ask.md", state="waiting", question=q, since=stamp(ago), **more)
             for n, (q, ago, more) in enumerate(asks, 10)]
-    return dict(ceo=name, host="here", time=stamp(30), last_tick=stamp(60), main="0" * 40, wave={}, maps=[],
+    return dict(ceo=name, host="here", time=stamp(30), last_tick=stamp(60), main="0" * 40, wave={},
+                maps=[dict(intent=i["intent"], stages=i.get("steps", [])) for i in (b or {}).get("intents", ())],  # each goal's orders, as its own map holds them
                 status=dict(rows=rows, agents=[]), **({} if b is None else {"book": b}))
 
 
-def need(kind, what, ago, **more):
-    return dict(id=1, kind=kind, what=what, intent=None, at=stamp(ago), **more)
+def need(kind, what, ago, intent=None, **more):
+    return dict(id=1, kind=kind, what=what, intent=intent, at=stamp(ago), **more)
 
 
 def feed(*files, modified=NOW):
@@ -191,7 +191,7 @@ class Column(unittest.TestCase):
             ("taste", "Pick the look", ("Pick", False, good)), ("blocker", "No act", ("Unblock", True, None)),
             ("blocker", "Two lines", ("Unblock", True, None)), ("blocker", "Act", ("Add the key", True, None))])
         self.assertTrue(all(len(b) == 1 for *_, b in got), "a line ends in more than one button")
-        self.assertEqual({b[0][3].removeprefix(f"{b[0][0]}. ") for k, _, _, b in got if b[0][1]}, {f"Its link comes with {ASK_LINK}"})
+        self.assertEqual({b[0][3].removeprefix(f"{b[0][0]}: ") for k, _, _, b in got if b[0][1]}, {"it has no link"})
         self.assertEqual([b[0][3] for _, _, _, b in got if not b[0][1] and b[0][2]], ["Open and try", "Pick"], "a label cut short is not said whole")
         self.assertEqual({b[0] for k, _, _, b in got if k == "try" and not b[0][2]}, {("Open as it says", False, None, "Not a web page: open it as the line says")}, "a try with no web address is a plain label")
         self.assertEqual(len(lines(every(self.draw(board)[1], "lanes")[0])), 3, "a lane shows more than its oldest until unfolded")
@@ -246,7 +246,7 @@ class RealBoard(TickCase):
 
 
 def load_tests(loader, tests, pattern):  # this file's own tests, never what RealBoard inherits from TickCase
-    suite = unittest.TestSuite(loader.loadTestsFromTestCase(case) for case in (Column, Contrast, Narrowest, OldScreen))
+    suite = unittest.TestSuite(loader.loadTestsFromTestCase(case) for case in (Column, Contrast, OldScreen))
     suite.addTests(map(RealBoard, sorted(n for n in vars(RealBoard) if n.startswith("test_"))))
     return suite
 
@@ -274,12 +274,16 @@ MEASURE = """<script type="module">
 import {model} from "__UI__/model.js";  // static, so the load Chromium waits for holds them
 import {calm} from "__UI__/calm.js";
 const m = model(__FEED__, __NOW__), main = document.getElementById("main");
-main.innerHTML = calm(m, __NOW__, {open: new Set(["harbor"]), lanes: new Set(["try", "taste", "blocker"]), olds: true});
+const {open, ...more} = __STATE__;
+main.innerHTML = calm(m, __NOW__, {open: new Set(open), lanes: new Set(["try", "taste", "blocker"]), ...more});
+const list = main.querySelector(".plist"), sight = list.getBoundingClientRect();
+if (more.more) list.scrollTop = list.scrollHeight;
 const out = [];
 for (const el of main.querySelectorAll("*")) {
   const runs = [...el.childNodes].filter(n => n.nodeType === 3 && n.textContent.trim());
   if (!runs.length || !el.getClientRects().length) continue;
   const range = document.createRange(), boxes = runs.flatMap(n => { range.selectNodeContents(n); return [...range.getClientRects()]; });
+  if (list.contains(el) && !boxes.some(b => b.top >= sight.top && b.bottom <= sight.bottom)) continue;  // scrolled away: no text on that ground
   let opacity = 1;
   for (let at = el; at; at = at.parentElement) opacity *= Number(getComputedStyle(at).opacity);
   out.push({what: el.className || el.tagName, text: runs.map(n => n.textContent.trim()).join(" "), color: getComputedStyle(el).color, opacity,
@@ -334,16 +338,32 @@ class Contrast(unittest.TestCase):
     def test_every_text_ink_holds_four_and_a_half_to_one_on_the_ground_it_is_drawn_on(self):
         """Each text's colour (its opacity folded in) against the mean of what lies under its glyph boxes once every text is
         transparent: its kind's wash, a button, or the glass, over the aurora. The stamp and a disabled button are exempt."""
+        kinds, weak = set(), []
+        for state in ({"open": ["harbor"], "olds": False}, {"open": ["harbor"], "more": True, "olds": True}, {"open": [], "olds": True}):
+            seen, thin = self.inks(state)
+            kinds, weak = kinds | seen, weak + thin
+        self.assertTrue({"lk", "pj", "lt", "pill try", "pill taste", "pill press", "pf", "pc", "pu fresh", "pn", "oldt", "t", "w", "pq", "hs1", "nc", "glass oldform",
+                         "what", "mv", "np", "wi", "Q", "B", "SMALL", "SPAN", "who"} <= kinds, kinds)
+        self.assertEqual(weak, [], "a text ink holds less than 4.5:1 on its ground")
+
+    def inks(self, state):
+        """What one state of the column writes, by class, and each text there whose ink is too weak."""
         index = (UI / "index.html").read_text()
-        board = feed(status("harbor", book(needs=[need("try", "Blocks by the half hour", DAY, shows="https://h.test/a"),
-                                                  need("try", "Feedback pins", HOUR), need("blocker", "Sign in", HOUR, act="Sign in")],
-                                           intents=[intent("The week", 8, 11, HOUR, grew=3, grew_at=stamp(DAY)), intent("Done", 4, 4, DAY, cut=1)],
-                                           checked=MIN, fixes=(3, 1)), asks=[("The budget room", HOUR, dict(kind="taste"))]),
+        harbor = status("harbor", book(needs=[need("try", "Blocks by the half hour", DAY, shows="https://h.test/a", intent="intents/the-week.md"),
+                                                  need("try", "Feedback pins", HOUR), need("blocker", "Sign in", HOUR, act="Sign in"),
+                                                  need("press", "Sends the post to the list", HOUR)],
+                                           intents=[intent("The week", 8, 11, HOUR, grew=3, grew_at=stamp(DAY), wishes=[
+                                               dict(said="Half-hour blocks on the wall", answered=True, answer="built: Blocks (its proof passed)")]), intent("Done", 4, 4, DAY, cut=1, unproven=[
+                                               dict(key="#q1", line="It reads calmly", state="failed", mover="ceo", said="two texts too faint")])],
+                                           checked=MIN, fixes=(3, 1)), asks=[("The budget room", HOUR, dict(kind="taste"))])
+        harbor["staff"] = [dict(name="watch", trade="checker"), dict(name="poster", trade="poster", working=stamp(MIN))]
+        harbor["status"]["agents"] = [dict(role=role, slug=role, started=stamp(5 * MIN)) for role in ("worker", "reviewer")]
+        board = feed(harbor,
                      # a book of an older kernel, no count, and an ask of an old kind: the list stays within its 500px
                      status("older", book(needs=[need("eye", "Look", HOUR)], intents=[intent("Uncounted")])), status("quarry", book()))
-        head = "".join(f'<link rel="stylesheet" href="{(UI / name).as_uri()}">' for name in ("app.css", "front.css", "calm.css"))
+        head = "".join(f'<link rel="stylesheet" href="{(UI / name).as_uri()}">' for name in ("app.css", "front.css", "calm.css", "place.css"))
         body = index.split("<body>", 1)[1].split("</body>", 1)[0]
-        script = MEASURE.replace("__UI__", UI.as_uri()).replace("__FEED__", json.dumps(board)).replace("__NOW__", str(NOW * 1000))
+        script = MEASURE.replace("__UI__", UI.as_uri()).replace("__FEED__", json.dumps(board)).replace("__NOW__", str(NOW * 1000)).replace("__STATE__", json.dumps(state))
         with tempfile.TemporaryDirectory() as work:
             shown, bare, shot = Path(work, "shown.html"), Path(work, "bare.html"), Path(work, "bare.png")
             shown.write_text(f'<!doctype html><html><head><meta charset="utf-8">{head}{script}</head><body>{body}</body></html>')
@@ -355,7 +375,6 @@ class Contrast(unittest.TestCase):
             width, height, grid = pixels(shot.read_bytes())
         self.assertEqual((width, height), (1440, 900))
         kinds = {t["what"] for t in texts}
-        self.assertTrue({"lk", "pj", "lt", "pill try", "pill taste", "pf", "pc", "pu fresh", "pn", "oldt", "t", "w", "pq", "hs1", "nc", "glass oldform"} <= kinds, kinds)
         weak = []
         for text in texts:
             under = [grid[y][x] for x0, y0, x1, y1 in text["boxes"] for y in range(max(0, int(y0)), min(height, int(y1)))
@@ -366,57 +385,7 @@ class Contrast(unittest.TestCase):
             ink = tuple(parts[i] * alpha + ground[i] * (1 - alpha) for i in range(3))
             if contrast(ink, ground) < 4.5 and not text["exempt"]:
                 weak.append(f"{text['what']} {text['text']!r}: {contrast(ink, ground):.2f}:1, {text['color']} on {tuple(round(v) for v in ground)}")
-        self.assertEqual(weak, [], "a text ink holds less than 4.5:1 on its ground")
-
-
-NARROW = """<script type="module">
-import {model} from "__UI__/model.js";
-import {calm} from "__UI__/calm.js";
-const main = document.getElementById("main"), box = el => el.getBoundingClientRect();
-main.innerHTML = calm(model(__FEED__, __NOW__), __NOW__, {open: new Set(["rhythm"]), lanes: new Set(["try", "taste", "blocker"]), olds: false});
-const out = [...main.querySelectorAll(".ln")].filter(ln => ln.getClientRects().length && ln.querySelector(".pill")).map(ln => {
-  const lane = box(ln), pill = ln.querySelector(".pill"), b = box(pill), words = box(ln.querySelector(".lw"));
-  return {where: ln.closest(".dasks") ? "opened" : "lanes", what: ln.querySelector(".lt").textContent, title: pill.title, text: pill.textContent,
-    lane: [lane.left, lane.right], pill: [b.left, b.right], words: words.width, cut: pill.scrollWidth > pill.clientWidth};
-});
-document.body.insertAdjacentHTML("beforeend", `<pre id="measured">${JSON.stringify({lines: out, wide: document.documentElement.scrollWidth})
-  .replace(/&/g, "&amp;").replace(/</g, "&lt;")}</pre>`);
-</script>"""
-
-
-@unittest.skipUnless(CHROME and NODE, "Playwright's headless Chromium is not here (npx playwright install chromium-headless-shell), "
-                                      "and the column's narrowest is measured in it")
-class Narrowest(unittest.TestCase):
-    def test_at_the_windows_narrowest_a_long_act_leaves_its_words_room_and_its_button_stays_in_its_line(self):
-        """At tauri.conf.json's minWidth (960 px), in the lanes and in an opened project alike: every button ends inside
-        its line, the words beside it keep 300 px or more, and a label cut short is still said whole in its title."""
-        window = json.loads((ROOT / "app" / "src-tauri" / "tauri.conf.json").read_text())["app"]["windows"][0]["minWidth"]
-        acts = ["Open the signing console on the build host, rotate the distribution certificate and upload the new profile",
-                "Approve the payment provider's merchant agreement for the European storefront before Friday's launch"]
-        board = feed(status("rhythm", book(needs=[need("blocker", "Renew the signing certificate", 2 * HOUR, act=acts[0], shows="https://r.test/sign"),
-                                                  need("try", "The new player", 3 * HOUR, shows="https://r.test/try")],
-                                           intents=[intent("App shipping", 1, 3, HOUR)], checked=MIN),
-                            asks=[("Can the storefront open?", HOUR, dict(kind="blocker", act=acts[1]))]))
-        head = "".join(f'<link rel="stylesheet" href="{(UI / name).as_uri()}">' for name in ("app.css", "front.css", "calm.css"))
-        body = (UI / "index.html").read_text().split("<body>", 1)[1].split("</body>", 1)[0]
-        script = NARROW.replace("__UI__", UI.as_uri()).replace("__FEED__", json.dumps(board)).replace("__NOW__", str(NOW * 1000))
-        with tempfile.TemporaryDirectory() as work:
-            page = Path(work, "page.html")
-            page.write_text(f'<!doctype html><html><head><meta charset="utf-8">{head}{script}</head><body>{body}</body></html>')
-            with tempfile.TemporaryDirectory() as profile:
-                dumped = subprocess.run([CHROME, "--no-sandbox", "--disable-gpu", "--no-first-run", "--disable-extensions", f"--user-data-dir={profile}",
-                                         "--allow-file-access-from-files", "--hide-scrollbars", f"--window-size={window},560", "--virtual-time-budget=10000",
-                                         "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=600, env=CHROME_ENV).stdout
-        self.assertIn('<pre id="measured">{', dumped, "Chromium drew no column to measure")
-        got = json.loads(dumped.rsplit('<pre id="measured">', 1)[1].split("</pre>", 1)[0].replace("&lt;", "<").replace("&amp;", "&"))
-        self.assertLessEqual(got["wide"], window, "the column spills at the window's narrowest")
-        lines_ = got["lines"]
-        self.assertEqual(sorted((one["where"], one["text"]) for one in lines_ if one["text"] in acts),
-                         sorted((where, act) for where in ("lanes", "opened") for act in acts), lines_)
-        for one in lines_:
-            self.assertTrue(one["lane"][0] <= one["pill"][0] and one["pill"][1] <= one["lane"][1], f"a button leaves its line: {one}")
-            self.assertGreaterEqual(one["words"], 300, f"the words beside a button lose their room: {one}")
-            self.assertEqual((one["cut"], one["title"].startswith(one["text"])), (one["text"] in acts, True), one)
+        return kinds, weak
 
 
 class OldScreen(unittest.TestCase):
@@ -428,8 +397,8 @@ class OldScreen(unittest.TestCase):
         self.assertEqual([p for p in gone if (ROOT / p).exists()], [], "a part of the old screen is back")
         index = (UI / "index.html").read_text()
         self.assertEqual([line.split('"')[3] for line in index.splitlines() if 'rel="stylesheet"' in line],
-                         ["app.css", "front.css", "calm.css", "tell.css", "pin.css", "staff.css"])
-        self.assertIn("generate_handler![feed, open_link, remove, tell, tell_thread, pin, staff, staff_run, staff_made, staff_agent]", (ROOT / "app" / "src-tauri" / "src" / "main.rs").read_text())
+                         ["app.css", "front.css", "calm.css", "tell.css", "pin.css", "staff.css", "place.css", "side.css"])
+        self.assertIn("generate_handler![feed, open_link, remove, tell, tell_thread, pin, staff, staff_run, staff_made, staff_assign, staff_dismiss, talk, listen, hush, piece, press]", (ROOT / "app" / "src-tauri" / "src" / "main.rs").read_text())
 
 
 if __name__ == "__main__":

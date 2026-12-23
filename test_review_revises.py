@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import ceo_reread
+import ceo_judged
 import ceo_review
 
 ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": "2",
@@ -64,7 +64,7 @@ class Revises(unittest.TestCase):
     def test_a_revision_counts_only_what_it_adds_past_the_head_its_revised_order_was_reviewed_at(self):
         self.reviewed("877-round-3", "fails")
         raw = order("Revises: orders/877-round-3.md")
-        self.assertEqual(ceo_reread.reviewed_head(self.repo, raw, self.held), self.head)
+        self.assertEqual(ceo_judged.reviewed_head(self.repo, raw, self.held), self.head)
         self.assertEqual(ceo_review.earlier_head(self.repo, raw, self.held), self.head)
         self.assertEqual(self.size(self.held, raw), "")
         grown = self.commit({"fix.py": code("fix", 301)})
@@ -74,19 +74,19 @@ class Revises(unittest.TestCase):
         self.reviewed("879-round-3", "blocked")
         for name in ("879-round-3", "880-round-3"):
             raw = order(f"Revises: orders/{name}.md")
-            self.assertIsNone(ceo_reread.reviewed_head(self.repo, raw, self.held))
+            self.assertIsNone(ceo_judged.reviewed_head(self.repo, raw, self.held))
             self.assertEqual(self.size(self.held, raw), "adds 420 lines: split it")
         self.git("checkout", "-qb", "fresh", "main")
         fresh = self.commit({"reviewed.py": code("reviewed", 400), "fix.py": code("fix", 20)})
         self.reviewed("877-round-3", "survives")
         raw = order("Revises: orders/877-round-3.md")
-        self.assertIsNone(ceo_reread.reviewed_head(self.repo, raw, fresh))
+        self.assertIsNone(ceo_judged.reviewed_head(self.repo, raw, fresh))
         self.assertEqual(self.size(fresh, raw), "adds 420 lines: split it")
 
     def test_a_revises_line_below_the_header_is_not_read(self):
         self.reviewed("877-round-3", "fails")
         raw = b"# A first run\n\n## Goal\nRevises: orders/877-round-3.md\n"
-        self.assertIsNone(ceo_reread.reviewed_head(self.repo, raw, self.held))
+        self.assertIsNone(ceo_judged.reviewed_head(self.repo, raw, self.held))
         self.assertEqual(self.size(self.held, raw), "adds 420 lines: split it")
 
 

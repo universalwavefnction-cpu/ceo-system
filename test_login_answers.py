@@ -58,13 +58,27 @@ WORKER, REVIEWER = "claude -p", "claude -p --model sonnet"
 WORK = ("--worker", WORKER, "--reviewer", REVIEWER)
 
 
+def scratch_parent():
+    """Keep the entire fixture outside projects. Even an empty /tmp/.git would disqualify TEMP
+    and make every forbidden TMPDIR look like a project for the same reason."""
+    for candidate in (tempfile.gettempdir(), "/tmp", "/var/tmp"):
+        base = Path(candidate).resolve()
+        if not base.is_dir() or not os.access(base, os.W_OK | os.X_OK):
+            continue
+        if not any((at / name).exists() for at in (base, *base.parents) for name in (".git", "CLAUDE.md")):
+            return str(base)
+    raise RuntimeError("The login tests need a writable temporary directory outside any project")
+
+
 class LoginAnswers(KeepAliveCase):
     commit_order = TickCase.commit_order  # nothing is pushed: this project has no origin
 
     def setUp(self):
-        super().setUp()
+        with patch.object(tempfile, "tempdir", scratch_parent()):  # only while TickCase makes its scratch project
+            super().setUp()
         self.git("remote", "remove", "origin")
         (self.tmp / "agents" / "claude").write_text(f"#!{sys.executable}\nERROR = {API_ERROR!r}\n{CLAUDE}")
+        self.env["HOME"] = str(self.tmp / "home")
         self.temp = self.tmp / "temp"
         self.temp.mkdir()
         self.env["TMPDIR"] = self.env["TEMP"] = str(self.temp)
@@ -267,19 +281,22 @@ class LoginAnswers(KeepAliveCase):
         self.assertEqual(len(self.probes()), 2)
 
     def test_a_tmpdir_in_the_project_home_or_ceo_home_never_holds_a_probes_folder(self):
-        home, other, notes = self.tmp / "home", self.tmp / "other-project", self.tmp / "notes"
+        home, other, notes = Path(self.env["HOME"]), self.tmp / "other-project", self.tmp / "notes"
         for project in (other, notes):  # a different project: its repository, and a folder with only its CLAUDE.md
             project.mkdir()
             (project / "CLAUDE.md").write_text("Instructions of a different project\n")
         subprocess.run(["git", "init", "-q", str(other)], env=self.env, check=True)
-        self.env["HOME"] = str(home)
-        for own in (self.repo, home, Path(self.env["CEO_HOME"]), other, notes):
+        marked = self.tmp / "marked"
+        (marked / ".git").mkdir(parents=True)  # an empty marker alone, as on the affected host
+        for count, own in enumerate((self.repo, home, Path(self.env["CEO_HOME"]), other, notes, marked), 1):
             with self.subTest(own.name):
                 inside = own / "its-temp"
                 inside.mkdir(parents=True)
                 self.env["TMPDIR"] = str(inside)
                 self.tick(*WORK)
-                self.assertEqual(self.probes()[-1]["cwd"], str(self.folder))  # in TEMP's, not the machine's /tmp
+                probes = self.probes()
+                self.assertEqual(len(probes), count)
+                self.assertEqual(probes[-1]["cwd"], str(self.folder))  # in TEMP's, not the machine's /tmp
                 self.assertEqual(os.listdir(inside), [])
                 inside.rmdir()  # the project's own would be uncommitted work
                 self.age("login.json")

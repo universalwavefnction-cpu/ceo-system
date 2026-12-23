@@ -7,10 +7,10 @@ import time
 import unittest
 from pathlib import Path
 
-import book
 import ceo
 import ceo_trial
 from ceo_base import Refused
+from test_ceo import hand
 from test_trial import SHOP, TrialCase, order
 
 PROBE = ("import json, subprocess, sys\nfor line in sys.stdin.read().splitlines():\n"
@@ -53,12 +53,12 @@ class TrialRules(TrialCase):
     def test_2_need_try_waits_for_a_trial_that_passed_on_main_even_while_a_step_is_still_unbuilt(self):
         two = SHOP.replace("  - The cart #p1\n", "  - The cart #p1\n  - The till #p2\n")
         self.scene("fail_nocmd", files={"intents/shop.md": two})
-        refused = self.ceo("need", "try", "Shop is ready for a first look", "--intent", "intents/shop.md")
+        refused = self.ceo(*hand(self, "Shop is ready for a first look", "--intent", "intents/shop.md"))
         self.assertNotEqual(refused.returncode, 0, refused.stdout)
         self.assertIn("no trial passed", refused.stderr)
         self.assertEqual([r for r in self.rows() if r.get("need") == "try"], [])
         self.verdict_on(self.git("rev-parse", "main"))
-        took = self.ceo("need", "try", "Shop is ready for a first look", "--intent", "intents/shop.md")
+        took = self.ceo(*hand(self, "Shop is ready for a first look", "--intent", "intents/shop.md"))
         self.assertEqual(took.returncode, 0, took.stderr)
         self.assertEqual([r["what"] for r in self.rows() if r.get("need") == "try"], ["Shop is ready for a first look"])
 
@@ -72,12 +72,12 @@ class TrialRules(TrialCase):
         self.tick()
         verdict = self.wait_verdict("shop")
         self.assertEqual((verdict["valid"], verdict["runs"]), (False, False), verdict)
-        self.assertIsNone(ceo_trial.passed(self.repo, "intents/shop.md", verdict["main"]))
+        self.assertIsNone(ceo_trial.passed(self.repo, "intents/shop.md", verdict["main"], (), {}))
         self.tick()
         self.assertIsNone(self.show("intents/shop.closed"))
         self.assertEqual([r for r in self.rows() if r.get("need") == "try"], [])
 
-    def test_4_two_earlier_tries_both_shut_when_the_trial_closes_the_intent_and_one_try_carries_its_words(self):
+    def test_4_two_earlier_tries_with_no_use_hold_it_open_and_both_shut_when_its_ceo_hands_it_over(self):
         self.scene("pass")
         main = self.git("rev-parse", "main")
         rows = [{"need": "try", "id": n, "what": f"Preview {n}", "intent": "intents/shop.md",
@@ -86,12 +86,16 @@ class TrialRules(TrialCase):
         self.tick()
         self.wait_verdict("shop")
         self.tick()
+        self.assertIsNone(self.show("intents/shop.closed"), "a try that says no use closed it")
+        done = self.ceo(*hand(self, "Shop — ready for you to try", "--intent", "intents/shop.md"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.git("rev-list", "--count", f"{main}..main"), "2", "the earlier tries were not shut in the try's own commit")
+        self.tick()
         self.assertIsNotNone(self.show("intents/shop.closed"))
         shut = {r["done"] for r in self.rows() if "done" in r}
         self.assertTrue({1, 2} <= shut, self.rows())
         open_tries = [r["what"] for r in self.rows() if r.get("need") == "try" and r["id"] not in shut]
-        self.assertEqual(open_tries, ["Shop — ready for you to try: open http://127.0.0.1:8000/shop — "
-                                      "Cart accepted one item and paid cleanly."])
+        self.assertEqual(open_tries, ["Shop — ready for you to try"])
 
     def test_5_an_invalid_trial_runs_again_by_hand_only_after_a_merge_under_its_intent(self):
         self.scene("bad_json")
@@ -156,23 +160,30 @@ class TrialRules(TrialCase):
         (self.repo / "shop.sh").write_text("exit 0\n")
         self.assertTrue(self.passes(gate), "the tested build's own copy of the script did not fail there")
 
-    def test_10_a_single_line_opening_keeps_its_tabs_and_spaces_and_a_multiline_one_becomes_one_line(self):
-        fresh = {"title": "Shop"}
-        for how in ("bash 'Shop  Demo.sh'", "open 'a\tb  c'"):
-            self.assertIn(f": {how} — ", book.try_what(fresh, "intents/shop.md", {"how_to_open": how, "saw": "ran"}))
-        got = book.try_what(fresh, "intents/shop.md", {"how_to_open": "cd shop\n  ./run", "saw": "ran"})
-        self.assertEqual(got, "Shop — ready for you to try: cd shop ./run — ran")
+    def test_10_a_try_opens_by_its_trials_own_words_tabs_spaces_and_lines_kept(self):
+        self.file({"intents/shop.md": SHOP})
+        main = self.git("rev-parse", "main")
+        for how in ("bash 'Shop  Demo.sh'", "open 'a\tb  c'", "cd shop\n  ./run"):
+            self.verdict_on(main, how_to_open=how)
+            self.assertEqual(ceo_trial.opens_of(self.repo, {"main": main}, "intents/shop.md", ()), how)
 
-    def test_11_every_stage_proof_line_is_quoted_whole_and_no_plan_line_is(self):
+    def test_11_every_stage_proof_line_holds_the_trial_back_and_none_is_quoted_in_its_brief(self):
         text = (SHOP + "### Ship\n- plans/ship.md — the ship\n"
                 "- Refunds land the same day — measured on the bank's statement, not the shop's #q2\n"
                 "- Receipts reach the inbox #q3\n")
         prompt = ceo_trial.brief("intents/shop.md", "main", text).decode()
         data = json.loads(prompt.rsplit("Quoted records:\n", 1)[1])
-        self.assertEqual(data["stage_proof_lines"], [
-            "Build: Checkout finishes under two seconds #q1",
-            "Ship: Refunds land the same day — measured on the bank's statement, not the shop's #q2",
-            "Ship: Receipts reach the inbox #q3"])
+        self.assertEqual((sorted(data), data["proof_lines"]), (["intent", "main", "proof_lines", "title"], [
+            "Proof: a shopper pays for one item", "Proof: receipt totals match the cart"]))
+        self.scene("pass", files={"intents/shop.md": text})
+        for key, left in (("#q3", ["#q2"]), ("#q2", [])):
+            self.assertEqual(self.ceo("trial", "intents/shop.md").returncode, 0)
+            self.assertEqual(self.trials(), [], f"tried while {key} had not passed")
+            self.assertEqual(self.ceo("proof", "intents/shop.md", key, "true").returncode, 0)
+            _, _, info = ceo_trial._counted(self.repo, self.git("rev-parse", "main"), "intents/shop.md")
+            self.assertEqual([p["key"] for p in ceo_trial.owes(info)], left)
+        self.assertEqual(self.ceo("trial", "intents/shop.md").returncode, 0)
+        self.assertEqual(len(self.trials()), 1, "the proven intent was not tried")
 
     def test_12_two_failed_trials_on_two_mains_are_both_kept_with_what_each_saw(self):
         answers = self.tmp / "answers.json"
@@ -223,6 +234,9 @@ class TrialRules(TrialCase):
         self.verdict_on(older, saw="Paid at the till on the older build.")
         (self.repo / ".ceo" / "trials" / "shop.verdicts").mkdir(exist_ok=True)  # written before this main was archived
         self.file({"README.md": "newer main\n"}, "main moves on")
+        self.assertEqual((self.ceo("trial", "intents/shop.md").returncode, self.trials()), (0, []), "unrelated work ran a passing trial again")
+        self.file({"orders/002-more.md": order("More", "intents/shop.md on top")}, "more under the intent")
+        self.land("002-more")
         tested = self.git("rev-parse", "main")
         self.assertEqual(self.ceo("trial", "intents/shop.md").returncode, 0)
         newer = self.wait_verdict("shop")

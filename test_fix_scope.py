@@ -10,6 +10,7 @@ import ceo_orders
 import ceo_scope
 import ceo_train
 import ceo_workspace
+from ceo_base import Refused
 
 
 def git(repo, *args):
@@ -229,149 +230,6 @@ class FixScope(unittest.TestCase):
         self.assertEqual(code, 1, said)
         self.assertIn("finding 1 of the review still holds", said)
 
-    def test_inferred_path_git_diffs_scope_without_double_dash_while_preserving_two_rev_diffs(self):
-        # Add an extra file and an extensionless file on main0, untouched by round 2 and updated on main1.
-        git(self.repo, "switch", "-qc", "order/002-extra", self.main1)
-        main1_extra = commit(self.repo, {"other.py": "v1\n", "Makefile": "all:\n\techo main1\n"}, "main1 adds extra files")
-        git(self.repo, "switch", "-q", "main")
-        git(self.repo, "merge", "-q", "--ff-only", main1_extra)
-        self.main1 = git(self.repo, "rev-parse", "HEAD")
-        git(self.repo, "tag", "v1", self.head1)
-
-        alone = self.worktree("inf-alone", self.head2)
-        bad_alone = self.worktree("inf-bad-alone", self.bad2)
-        joined = self.worktree("inf-joined", self.head2, self.main1)
-        bad_joined = self.worktree("inf-bad-joined", self.bad2, self.main1)
-        round_two = self.worktree("inf-on-main1", self.main1, self.head2)
-        bad_round_two = self.worktree("inf-bad-on-main1", git(round_two, "rev-parse", "HEAD"))
-        commit(bad_round_two, {"keep.py": self.keep1.replace("def one(): pass", "def one(): assert 4")}, "dirty keep.py")
-
-        variants = (
-            ("single-inferred-path", f"git diff --exit-code {self.main0} keep.py"),
-            ("multi-inferred-paths", f"git diff --exit-code {self.main0} keep.py work.txt"),
-            ("inferred-head-caret", "git diff --exit-code HEAD^ keep.py"),
-            ("inferred-symbolic-main", "git diff --exit-code main keep.py"),
-            ("inferred-var-path", f'f=keep.py; git diff --exit-code {self.main0} "$f"'),
-            ("inferred-cached", f"git diff --cached --exit-code {self.main0} keep.py"),
-            ("inferred-ignore-arg", f"git diff -I nevermatch --exit-code {self.main0} keep.py"),
-            ("blob-diff", f"git diff --exit-code {self.main0}:keep.py HEAD:keep.py"),
-        )
-        fills = {"title": "Scope", "number": "001", "round": "2", "order": "orders/001-work.md",
-                 "first": "orders/001-work.md", "head": self.head1, "door": ""}
-        for routine in ("routines/fix.md", "routines/revise.md"):
-            for name, cmd in variants:
-                with self.subTest(routine=routine, variant=name):
-                    finding = {"claim": "keep.py changed.", "command": cmd, "rule": "Leave keep.py alone.", "counts": True}
-                    text = ceo_train.fix_text(self.repo, self.main1, routine, fills, [finding], "neon-high", "test -f work.txt\n")
-                    block = ceo_orders.parse_order(text)[1]
-                    self.assertEqual(ceo_scope.scope_block(block), block)
-                    # multi-inferred-paths includes work.txt which this family legitimately changed, so only test pure keep.py variants against clean trees.
-                    if name == "multi-inferred-paths":
-                        self.assertIn("CEO_ORDER_BASE", block)
-                        continue
-                    for label, tree, want in (("alone", alone, 0), ("bad_alone", bad_alone, 1),
-                                              ("round_two", round_two, 0), ("bad_round_two", bad_round_two, 1)):
-                        code, said = run_check(self.repo, tree, block)
-                        self.assertEqual(code, want, f"{label}: {said}")
-                        if want:
-                            self.assertIn("finding 1 of the review still holds", said)
-                    for label, tree, want in (("joined", joined, 0), ("bad_joined", bad_joined, 1)):
-                        code, said = run_door(self.repo, tree, self.main1, git(tree, "rev-parse", "HEAD"), block)
-                        self.assertEqual(code, want, f"{label}: {said}")
-                        if want:
-                            self.assertIn("finding 1 of the review still holds", said)
-
-        # Extensionless inferred path (Makefile) and multiple unchanged inferred paths (keep.py, Makefile) pass on main1 & join.
-        for cmd in (f"git diff --exit-code {self.main0} Makefile", f"git diff --exit-code {self.main0} keep.py Makefile"):
-            with self.subTest(extensionless=cmd):
-                finding = {"claim": "Unrelated files changed.", "command": cmd, "counts": True}
-                block = ceo_orders.parse_order(ceo_train.fix_text(self.repo, self.main1, "routines/fix.md", fills, [finding], "", "test -f work.txt\n"))[1]
-                self.assertEqual(run_check(self.repo, round_two, block)[0], 0)
-                self.assertEqual(run_door(self.repo, joined, self.main1, git(joined, "rev-parse", "HEAD"), block)[0], 0)
-                if "keep.py" in cmd:
-                    self.assertEqual(run_check(self.repo, bad_round_two, block)[0], 1)
-                    self.assertEqual(run_door(self.repo, bad_joined, self.main1, git(bad_joined, "rev-parse", "HEAD"), block)[0], 1)
-
-        # Two-revision diff against a tag without `--` still compares the two fixed commits (v1 != main0 -> exits 1).
-        tag_finding = {"claim": "main0 differs from v1.", "command": f"git diff --exit-code {self.main0} v1 keep.py", "counts": True}
-        tag_block = ceo_orders.parse_order(ceo_train.fix_text(self.repo, self.main1, "routines/fix.md", fills, [tag_finding], "", "test -f work.txt\n"))[1]
-        self.assertEqual(run_check(self.repo, round_two, tag_block)[0], 1)
-        self.assertEqual(run_door(self.repo, joined, self.main1, git(joined, "rev-parse", "HEAD"), tag_block)[0], 1)
-
-        # Legacy un-rescoped block with inferred path is scoped directly by both completion_checks and door_check.
-        legacy = (
-            f"git merge-base --is-ancestor {self.head1} HEAD || {{ echo \"the run's head {self.head1} is not merged into this head\"; exit 1; }}\n"
-            f"bash -c 'git diff --exit-code {self.main0} keep.py' || {{ echo \"finding 1 of the review still holds\"; exit 1; }}\n"
-            "test -f work.txt\n"
-        )
-        self.assertEqual(run_check(self.repo, round_two, legacy)[0], 0)
-        self.assertEqual(run_check(self.repo, bad_round_two, legacy)[0], 1)
-        self.assertEqual(run_door(self.repo, joined, self.main1, git(joined, "rev-parse", "HEAD"), legacy)[0], 0)
-        self.assertEqual(run_door(self.repo, bad_joined, self.main1, git(bad_joined, "rev-parse", "HEAD"), legacy)[0], 1)
-
-    def test_ceo_order_base_fallback_pins_judge_only_familys_change_on_workers_head_and_door(self):
-        alone = self.worktree("base-alone", self.head2)
-        bad_alone = self.worktree("base-bad-alone", self.bad2)
-        joined = self.worktree("base-joined", self.head2, self.main1)
-        bad_joined = self.worktree("base-bad-joined", self.bad2, self.main1)
-        round_two = self.worktree("base-on-main1", self.main1, self.head2)
-        bad_round_two = self.worktree("base-bad-on-main1", git(round_two, "rev-parse", "HEAD"))
-        commit(bad_round_two, {"keep.py": self.keep1.replace("def one(): pass", "def one(): assert 5")}, "dirty keep.py")
-
-        variants = (
-            ("colon-dash", f'git diff --exit-code "${{CEO_ORDER_BASE:-{self.main0}}}" HEAD -- keep.py'),
-            ("dash-only", f'git diff --exit-code "${{CEO_ORDER_BASE-{self.main0}}}" HEAD -- keep.py'),
-            ("unquoted-inferred-path", f"git diff --exit-code ${{CEO_ORDER_BASE:-{self.main0}}} keep.py"),
-            ("omitted-head", f'git diff --exit-code "${{CEO_ORDER_BASE:-{self.main0}}}" -- keep.py'),
-            ("range-inside-quotes", f'git diff --exit-code "${{CEO_ORDER_BASE:-{self.main0}}}..HEAD" -- keep.py'),
-            ("three-dot-inferred", f'git diff --exit-code "${{CEO_ORDER_BASE:-{self.main0}}}"...HEAD keep.py'),
-            ("ref-fallback", 'git diff --exit-code "${CEO_ORDER_BASE:-HEAD^}" HEAD -- keep.py'),
-            ("var-assigned", f'base="${{CEO_ORDER_BASE:-{self.main0}}}"; git diff --exit-code "$base" HEAD -- keep.py'),
-            ("self-assigned", f'CEO_ORDER_BASE="${{CEO_ORDER_BASE:-{self.main0}}}"; git diff --exit-code "$CEO_ORDER_BASE" HEAD -- keep.py'),
-            ("colon-assign", f': "${{CEO_ORDER_BASE:={self.main0}}}"; git diff --exit-code "$CEO_ORDER_BASE" HEAD -- keep.py'),
-            ("if-else-base", f'if [ -n "${{CEO_ORDER_BASE:-}}" ]; then base="$CEO_ORDER_BASE"; else base={self.main0}; fi; git diff --exit-code "$base" HEAD -- keep.py'),
-            ("blob-fallback", f'git diff --exit-code "${{CEO_ORDER_BASE:-{self.main0}}}:keep.py" HEAD:keep.py'),
-        )
-        fills = {"title": "Scope", "number": "001", "round": "2", "order": "orders/001-work.md",
-                 "first": "orders/001-work.md", "head": self.head1, "door": ""}
-        for name, cmd in variants:
-            with self.subTest(variant=name):
-                once = ceo_scope.scope_command(cmd)
-                self.assertEqual(ceo_scope.scope_command(once), once)
-                finding = {"claim": "Round 1 changed keep.py.", "command": cmd, "rule": "Leave keep.py alone.", "counts": True}
-                order = ceo_train.fix_text(self.repo, self.main1, "routines/fix.md", fills, [finding], "", "test -f work.txt\n")
-                block = ceo_orders.parse_order(order)[1]
-                for label, tree, want in (("alone", alone, 0), ("bad_alone", bad_alone, 1),
-                                          ("round_two", round_two, 0), ("bad_round_two", bad_round_two, 1)):
-                    code, said = run_check(self.repo, tree, block)
-                    self.assertEqual(code, want, f"{label}: {said}")
-                    if want:
-                        self.assertIn("finding 1 of the review still holds", said)
-                for label, tree, want in (("joined", joined, 0), ("bad_joined", bad_joined, 1)):
-                    code, said = run_door(self.repo, tree, self.main1, git(tree, "rev-parse", "HEAD"), block)
-                    self.assertEqual(code, want, f"{label}: {said}")
-                    if want:
-                        self.assertIn("finding 1 of the review still holds", said)
-
-        # Inherited `${CEO_ORDER_BASE:-<main0>}` check and direct legacy completion_checks both judge only this family's change on round_two.
-        legacy_pin = (
-            f"git merge-base --is-ancestor {self.head1} HEAD || {{ echo \"the run's head {self.head1} is not merged into this head\"; exit 1; }}\n"
-            f"bash -c 'git diff --exit-code \"${{CEO_ORDER_BASE:-{self.main0}}}\" HEAD -- keep.py' || {{ echo \"finding 1 of the review still holds\"; exit 1; }}\n"
-            "test -f work.txt\n"
-        )
-        self.assertEqual(run_check(self.repo, round_two, legacy_pin)[0], 0)
-        self.assertEqual(run_check(self.repo, bad_round_two, legacy_pin)[0], 1)
-        inherited = ceo_orders.parse_order(ceo_train.fix_text(
-            self.repo, self.main1, "routines/revise.md", fills,
-            [{"claim": "work.txt", "command": "test -f work.txt", "counts": True}], "", legacy_pin))[1]
-        self.assertEqual(run_check(self.repo, round_two, inherited)[0], 0)
-        self.assertEqual(run_check(self.repo, bad_round_two, inherited)[0], 1)
-
-        # Even with a stale refs/remotes/origin/main at main0 while refs/heads/main is at main1, round_two picks main1.
-        git(self.repo, "update-ref", "refs/remotes/origin/main", self.main0)
-        self.assertEqual(run_check(self.repo, round_two, inherited)[0], 0)
-        self.assertEqual(run_check(self.repo, bad_round_two, inherited)[0], 1)
-
     def test_non_target_diffs_and_own_done_when_stay_untouched_and_scoping_is_idempotent(self):
         sha1, sha2 = self.main0, self.head1
         untouched = (
@@ -433,6 +291,54 @@ class FixScope(unittest.TestCase):
         code, said = run_door(self.repo, joined, self.main1, git(joined, "rev-parse", "HEAD"),
                               f"bash -c {ceo_scope.bash_quote(scratch_cmd)} || {{ echo \"finding 1 of the review still holds\"; exit 1; }}\n")
         self.assertEqual(code, 0, said)
+
+    def test_carried_commands_from_the_records_are_scoped_accepted_or_refused(self):
+        sha = self.main0
+        diff = f"git diff --exit-code {sha} HEAD -- keep.py"
+        scoped = (  # the first five as orders 475, 503, 781 and the book carried them, then the site project's
+            diff,
+            f"git diff --numstat {sha}^ HEAD -- keep.py work.txt | awk '{{ lines += $1 - $2 }} END {{ print lines \" net\"; exit (lines > 24) }}'",
+            "git diff --numstat HEAD^ HEAD | awk '{ lines += $1 - $2 } END { exit (lines >= 300) }'",
+            f"git diff --exit-code {sha[:8]} HEAD -- keep.py",
+            "git diff --numstat HEAD^ HEAD -- keep.py | awk '$1 > 10 { print $1 \" added lines in \" $3; exit 1 }'",
+            f"git diff --no-ext-diff --no-color --unified=0 {sha} HEAD -- keep.py | awk '/^\\+.*x/ {{ c = 1 }} END {{ exit c }}'",
+            f'base={sha}; git diff --exit-code "$base" HEAD -- keep.py',
+            f'base={sha}; git diff --exit-code "${{base}}"...HEAD -- keep.py',
+            f"cat <<'A B'\nit's\nA B\n{diff}", f"echo $((1<<2))\n{diff}", f"cd app && {diff}",
+        )
+        for cmd in scoped:
+            with self.subTest(scoped=cmd):
+                once = ceo_scope.scope_command(cmd)
+                self.assertEqual(once.count("b=${CEO_ORDER_BASE:-}; "), 1)
+                self.assertEqual(ceo_scope.scope_command(once), once)
+                ceo_scope.check_carried(once)
+                self.assertRaises(Refused, ceo_scope.check_carried, cmd)
+        refused = (  # the first two as orders 810 and 813 carried them
+            "pin=$(awk '$1 == \"git\" && $2 == \"diff\" {print $4}' orders/799-fix.md) && test -n \"$pin\" && "
+            'git diff --exit-code "$pin" HEAD -- keep.py',
+            'ref=origin/main; git rev-parse -q --verify "$ref^{commit}" >/dev/null || ref=main; '
+            'base=$(git merge-base "$ref" HEAD) || exit 1; git diff --exit-code "$base" HEAD -- keep.py',
+            f"unset CEO_ORDER_BASE\n{diff}", f"env -u CEO_ORDER_BASE {diff}", f"CEO_ORDER_BASE= {diff}", f"env -i {diff}",
+            f"bash -c '{diff}'", f'eval "{diff}"', f"bash <<'E'\n{diff}\nE", f"x=`{diff}`", f"timeout 9 {diff}",
+            f'"$tool" diff {sha} HEAD', f"git diff {sha} keep.py", f"git diff {sha}:keep.py HEAD:keep.py", f"git diff {sha}^!",
+            f'if true; then base={sha}; fi; git diff "$base" HEAD', f'base={sha}; read base; git diff "$base" HEAD',
+            f'base={sha}; base=main; git diff "$base" HEAD', f'a=({sha} HEAD); git diff "${{a[@]}}"',
+            f'cd "$where"; {diff}', f"cd ..; {diff}", f"true && cd /tmp; {diff}", f"git init -q new; cd new; {diff}",
+            "(" * 3000 + diff,
+        )
+        for cmd in refused:
+            with self.subTest(refused=cmd[:200]):
+                self.assertRaises(Refused, ceo_scope.check_carried, ceo_scope.scope_command(cmd))
+        accepted = (
+            "test -f work.txt", "git diff --check", 'git diff --exit-code HEAD -- "$f"', f"git diff {sha} {self.head1} -- keep.py",
+            f'git diff --exit-code "${{CEO_ORDER_BASE:-{sha}}}" HEAD -- keep.py', f"grep -q 'git diff {sha} HEAD' work.txt",
+            'd=$(mktemp -d) && git init -q "$d" && cd "$d" && git diff --exit-code HEAD^ HEAD',
+            f"bash -s <<'E'\ngrep -q 'git diff {sha} HEAD' work.txt\nE",
+        )
+        for cmd in accepted:
+            with self.subTest(accepted=cmd):
+                self.assertEqual(ceo_scope.scope_command(cmd), cmd)
+                ceo_scope.check_carried(cmd)
 
 
 if __name__ == "__main__":

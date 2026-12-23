@@ -478,14 +478,14 @@ with open("child-lock", "w") as lock:
                 self.assertFalse(self.board.exists())
         self.assertEqual(self.commands(), [], "a command ran")
 
-    def test_install_writes_the_five_minute_job_and_never_loads_it(self):
+    def test_install_writes_the_thirty_second_job_and_never_loads_it(self):
         agents = self.tmp / "Library" / "LaunchAgents"
         done, lines = self.run_tool("install", str(agents))
         self.assertEqual(done.returncode, 0, lines)
         log = str(self.board / "fleet.log")
         self.assertEqual(plistlib.loads((agents / "ceo-kernel.fleet.plist").read_bytes()), dict(
-            Label="ceo-kernel.fleet", ProgramArguments=[os.path.abspath(sys.executable), str(TOOL), "pull"],
-            StartInterval=300, EnvironmentVariables={"CEO_HOME": str(self.home)}, StandardOutPath=log,
+            Label="ceo-kernel.fleet", ProgramArguments=[os.path.abspath(sys.executable), str(TOOL), "pull", "--scheduled"],
+            StartInterval=30, EnvironmentVariables={"CEO_HOME": str(self.home)}, StandardOutPath=log,
             StandardErrorPath=log))
         self.assertEqual(lines[-1], f"launchctl bootstrap gui/$(id -u) {agents / 'ceo-kernel.fleet.plist'}")
         self.assertTrue(self.board.is_dir(), "launchd would have no folder to log in")

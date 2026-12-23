@@ -1,12 +1,12 @@
-"""A new kernel reaches one project first: released moves from the kernel's own tick only, a copy follows it after
-a trial on its own project, and goes back by itself when its project then blocks or fails on it."""
+"""A new kernel reaches one project first: released moves from the kernel's own tick only, and a copy follows it after
+a trial on each project it runs, and never goes back."""
 import json
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
 
 import ceo
-import ceo_rollout
+import ceo_release
 import test_ceo
 import test_kernel_copy
 
@@ -129,87 +129,49 @@ class Rollout(RolloutBase):
         rows = self.kernel_rows("trial", bad[:12])
         self.assertEqual(len(rows), 1, self.kernel_rows())
         self.assertIn("status --json` exits 7", rows[0])
-        self.assertEqual(ceo_rollout.refused(self.kernel / ".git"), {bad})
+        self.assertEqual(ceo_release.refused_commits(self.kernel / ".git"), {bad})
         self.assertFalse((self.kernel / ".git" / "ceo-trial").exists(), "the trial's scratch stayed")
         self.assertEqual(self.status(), before, "the trial left something in the project")
         # The trial's own commands fetched nothing: three ticks, three fetches, all by the copy's own tick.
         self.assertEqual(len(log.read_text().splitlines()), 3, log.read_text())
 
     def test_a_step_that_fails_under_both_kernels_does_not_hold_the_move(self):
-        old = self.fetching()
-        (self.repo / "gate.sh").write_text("#!/bin/sh\nexit 1\n")
-        (self.repo / "gate.sh").chmod(0o755)
-        self.git("add", "gate.sh")
-        self.git("commit", "-qm", "a gate")
+        self.fetching()
+        path = self.pusher / "ceo.py"
+        path.write_text(path.read_text().replace("\nimport ", "\nimport sys as _s\n_s.exit(7) if _s.argv[1:2] == "
+                                                 "['status'] else None\nimport ", 1))
+        old = self.push_new("whose status fails, as it did before")
+        self.g(self.kernel, "fetch", "-q", "origin", "released")
+        self.g(self.kernel, "checkout", "-q", "--detach", old)
+        self.assertEqual(self.kernel_ceo(self.kernel, "status", "--json").returncode, 7)
         new = self.push_new()
         self.assertEqual(self.kernel_ceo(self.kernel, "tick").returncode, 0)
         self.assertEqual(self.head(self.kernel), new)
-        self.assertNotEqual(old, new)
         self.assertEqual(self.kernel_rows(), [])
         self.assertFalse((self.kernel / ".git" / "ceo-trial").exists())
-
-    def test_a_trial_names_the_project_gate_else_its_newest_merged_orders_done_when(self):
-        folder = self.tmp / "checkout"
-        folder.mkdir()
-        self.assertIsNone(ceo_rollout.project_command(self.repo, folder))
-        for name, check in (("001-one.md", "test -f one"), ("002-two.md", "test -f two"), ("003-three.md", "true")):
-            (self.repo / "orders" / name).write_text(test_ceo.order_text(check))
-        for slug in ("001-one", "002-two"):
-            (self.repo / ".ceo" / "runs" / slug).mkdir(parents=True)
-            (self.repo / ".ceo" / "runs" / slug / "result.json").write_text(json.dumps({"merged": "abc"}))
-        self.assertEqual(ceo_rollout.project_command(self.repo, folder).strip(), "test -f two")
-        (folder / "gate.sh").write_text("#!/bin/sh\n")
-        self.assertEqual(ceo_rollout.project_command(self.repo, folder), "./gate.sh")
 
     def test_a_trials_own_commands_never_fetch_try_or_move_a_kernel_copy(self):
         self.fetching()
         new = self.push_new()
         env, log = self.fetch_counter()
         for cmd in (("tick",), ("board", "--name", "trial")):
-            done = self.kernel_ceo(self.kernel, *cmd, env={**env, ceo_rollout.TRIAL: "1"})
+            done = self.kernel_ceo(self.kernel, *cmd, env={**env, ceo_release.TRIAL: "1"})
             self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotEqual(self.head(self.kernel), new)
         self.assertFalse(log.exists() and log.read_text(), "a trial's command fetched")
 
-    def test_a_review_blocked_because_its_replay_could_not_start_sends_the_copy_back_for_good(self):
-        old, new = self.moved_on()
-        self.review(self.repo, "001-earlier", "blocked", stamp(-60), "the finding replay could not start: before")
-        self.tick_stays(new)  # a review that started before the move ran the old code
-        # heal() turns the block into a retry before a pass ends: it still says the replay could not start.
-        self.review(self.repo, "002-small", "retry", stamp(0), "the replay sandbox starts again, so the next pass "
+    def test_a_copy_that_moved_stays_when_a_pass_fails_there_and_a_replay_could_not_start(self):
+        _, new = self.moved_on()
+        self.review(self.repo, "001-small", "retry", stamp(0), "the replay sandbox starts again, so the next pass "
                     "runs the review again: the finding replay could not start: the box cannot see the project")
-        self.tick_stays(old, times=3)
-        rows = self.kernel_rows("went back", new[:12], old[:12])
-        self.assertEqual(len(rows), 1, self.kernel_rows())
-        self.assertIn("the box cannot see the project", rows[0])
-        self.assertIn(new, ceo_rollout.refused(self.kernel / ".git"))
-        self.assertFalse((self.kernel / ".git" / "ceo-kernel-watch").exists())
-
-    def test_a_copy_stays_once_its_projects_first_review_there_ends_unblocked(self):
-        old, new = self.moved_on()
-        self.review(self.repo, "001-api", "blocked", stamp(0), "the reviewer met an api error")  # not an end
-        self.tick_stays(new, times=1)
-        self.assertTrue((self.kernel / ".git" / "ceo-kernel-watch").exists())
-        self.review(self.repo, "002-small", "fails", stamp(0))
-        self.tick_stays(new, times=1)
-        self.assertFalse((self.kernel / ".git" / "ceo-kernel-watch").exists(), "the watch outlived the first review")
-        self.review(self.repo, "003-later", "blocked", stamp(1), "the finding replay could not start: later")
+        self.tick_stays(new)
+        with (self.repo / "ceo.toml").open("a") as conf:
+            conf.write("this is not toml\n")
+        done = self.kernel_ceo(self.kernel, "tick")
+        self.assertIn("this pass stopped early", done.stderr)
         self.tick_stays(new)
         self.assertEqual(self.kernel_rows(), [])
-
-    def test_a_tick_pass_that_fails_on_the_new_kernel_sends_the_copy_back_and_a_dirty_copy_is_left_alone(self):
-        old, new = self.moved_on()
-        good = (self.repo / "ceo.toml").read_text()
-        (self.repo / "ceo.toml").write_text(good + "this is not toml\n")
-        (self.kernel / "NOTES.txt").write_text("a local edit\n")
-        self.tick_stays(new, times=1)  # local changes: left alone, as on every move
-        self.g(self.kernel, "checkout", "-q", "--", "NOTES.txt")
-        self.tick_stays(old, times=1)
-        rows = self.kernel_rows("went back", new[:12], old[:12], "a tick pass failed")
-        self.assertEqual(len(rows), 1, self.kernel_rows())
-        (self.repo / "ceo.toml").write_text(good)
-        self.tick_stays(old)
-        self.assertEqual(len(self.kernel_rows("went back")), 1)
+        self.assertEqual(ceo_release.refused_commits(self.kernel / ".git"), set())
 
 
 if __name__ == "__main__":
